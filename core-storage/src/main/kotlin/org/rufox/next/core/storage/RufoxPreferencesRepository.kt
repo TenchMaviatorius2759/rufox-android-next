@@ -48,8 +48,8 @@ class RufoxPreferencesRepository(private val context: Context) {
             containers = decodeOrDefault(prefs, keyContainers, RufoxDefaults.containers),
             homeFolders = decodeOrDefault(prefs, keyFolders, RufoxDefaults.homeFolders),
             homeShortcuts = decodeOrDefault(prefs, keyShortcuts, RufoxDefaults.homeShortcuts),
-            bookmarks = decodeOrDefault(prefs, keyBookmarks, emptyList()),
-            history = decodeOrDefault(prefs, keyHistory, emptyList())
+            bookmarks = decodeOrDefault<List<RufoxBookmark>>(prefs, keyBookmarks, emptyList()),
+            history = decodeOrDefault<List<RufoxHistoryItem>>(prefs, keyHistory, emptyList())
         )
     }
 
@@ -81,7 +81,7 @@ class RufoxPreferencesRepository(private val context: Context) {
 
     suspend fun updateBookmarks(transform: (List<RufoxBookmark>) -> List<RufoxBookmark>) {
         context.rufoxDataStore.edit { prefs ->
-            val current = decodeOrDefault(prefs, keyBookmarks, emptyList())
+            val current = decodeOrDefault<List<RufoxBookmark>>(prefs, keyBookmarks, emptyList())
             prefs[keyBookmarks] = json.encodeToString(transform(current))
         }
     }
@@ -89,7 +89,7 @@ class RufoxPreferencesRepository(private val context: Context) {
     suspend fun addHistoryEntry(item: RufoxHistoryItem) {
         if (item.url.isBlank() || item.url.startsWith("about:")) return
         context.rufoxDataStore.edit { prefs ->
-            val current = decodeOrDefault(prefs, keyHistory, emptyList())
+            val current = decodeOrDefault<List<RufoxHistoryItem>>(prefs, keyHistory, emptyList())
             val filtered = current.filterNot { it.url == item.url && it.contextId == item.contextId }
             val updated = (listOf(item) + filtered).take(500)
             prefs[keyHistory] = json.encodeToString(updated)
@@ -118,7 +118,7 @@ class RufoxPreferencesRepository(private val context: Context) {
             val mergedShortcuts = existingShortcuts + payload.homeShortcuts.filter { shortcutUrls.add(it.url) }
             prefs[keyShortcuts] = json.encodeToString(mergedShortcuts)
 
-            val existingBookmarks = decodeOrDefault(prefs, keyBookmarks, emptyList())
+            val existingBookmarks = decodeOrDefault<List<RufoxBookmark>>(prefs, keyBookmarks, emptyList())
             val bookmarkUrls = existingBookmarks.map { it.url }.toMutableSet()
             val mergedBookmarks = existingBookmarks + payload.bookmarks.filter { bookmarkUrls.add(it.url) }
             prefs[keyBookmarks] = json.encodeToString(mergedBookmarks)

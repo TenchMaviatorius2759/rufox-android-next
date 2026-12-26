@@ -123,6 +123,7 @@ object RufoxTabGroupName {
 
     fun suggestFromUrls(urls: List<String>, existingNames: Set<String>): String {
         for (url in urls) {
+            if (!url.startsWith("http://") && !url.startsWith("https://")) continue
             val host = RufoxUrlResolver.extractHost(url)
             if (host.isNotEmpty()) {
                 val labels = host.split('.').filter { it.isNotEmpty() }

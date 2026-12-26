@@ -110,7 +110,7 @@ fun SettingsHubScreen(
             item {
                 RufoxSectionLabel("Интерфейс и изоляция")
                 RufoxSegmentedGroup {
-                    val itemsList = buildList {
+                    val itemsList = buildList<Triple<SettingsDestination, String, String>> {
                         if (matches("Внешний вид", "Панель (3 режима), Тёмная, AMOLED, Светлая")) {
                             add(Triple(SettingsDestination.APPEARANCE, "Внешний вид", "Панель (3 режима), Тёмная, AMOLED, Светлая"))
                         }
