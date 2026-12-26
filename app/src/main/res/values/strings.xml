@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Rufox Next</string>
+    <string name="shortcut_new_tab">Новая вкладка</string>
+    <string name="shortcut_new_private_tab">Приватная вкладка</string>
+</resources>

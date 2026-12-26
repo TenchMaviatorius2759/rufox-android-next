@@ -1,0 +1,51 @@
+package org.rufox.next.core.model
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DomainLogicTest {
+    @Test
+    fun autoNameExtractsKnownBrandsAndFallback() {
+        assertEquals("YouTube", RufoxTabGroupName.suggestFromUrls(listOf("https://m.youtube.com/watch?v=1"), emptySet()))
+        assertEquals("GitHub", RufoxTabGroupName.suggestFromUrls(listOf("https://github.com/org/repo"), emptySet()))
+        assertEquals("СберБанк", RufoxTabGroupName.suggestFromUrls(listOf("https://online.sberbank.ru"), emptySet()))
+        assertEquals("Группа 1", RufoxTabGroupName.suggestFromUrls(listOf("about:blank"), emptySet()))
+        assertEquals("Группа 2", RufoxTabGroupName.suggestFromUrls(listOf("about:blank"), setOf("Группа 1")))
+    }
+
+    @Test
+    fun ministryPolicyDetectsOverlapsAndRejectsIp() {
+        val cfg = MinistryCertConfig(
+            zoneRuEnabled = true,
+            zoneRfEnabled = true,
+            zoneSuEnabled = false,
+            customDomains = listOf("bank.com", "online.sberbank.ru")
+        )
+        assertTrue(MinistryCertPolicy.coveringRules("online.sberbank.ru", cfg).contains("Зона .ru"))
+        assertTrue(MinistryCertPolicy.coveringRules("bank.com", cfg).isEmpty())
+        assertTrue(MinistryCertPolicy.validateNewDomain("192.168.1.1", cfg) is MinistryCertPolicy.DomainValidation.Invalid)
+        assertTrue(MinistryCertPolicy.validateNewDomain("test.ru", cfg) is MinistryCertPolicy.DomainValidation.Invalid)
+        assertTrue(MinistryCertPolicy.validateNewDomain("tochka.com", cfg) is MinistryCertPolicy.DomainValidation.Valid)
+        assertFalse(MinistryCertPolicy.isEnabled(MinistryCertConfig(false, false, false, emptyList())))
+    }
+
+    @Test
+    fun tabPartitionIsolatesContainersAndPrunesEmptyGroups() {
+        val tabs = listOf(
+            RufoxTab("t1", "https://github.com", "GH", groupId = "g1", createdAt = 1),
+            RufoxTab("t2", "https://4pda.to", "4PDA", createdAt = 2),
+            RufoxTab("t3", "https://github.com/a", "Act", groupId = "g1", createdAt = 3),
+            RufoxTab("t4", "https://sberbank.ru", "SB", contextId = "bank", createdAt = 4)
+        )
+        val groups = listOf(
+            RufoxTabGroup("g1", "GitHub", 0xFFC5B8FF),
+            RufoxTabGroup("g2", "Empty", 0xFFF28B82)
+        )
+        assertEquals(3, TabPartitionLogic.countableNormalTabs(tabs).size)
+        val swipeOrder = TabPartitionLogic.orderedSwipeTabs(tabs, groups, tabs[0])
+        assertEquals(listOf("t1", "t3", "t2"), swipeOrder.map { it.id })
+        assertEquals(listOf("g1"), TabPartitionLogic.pruneEmptyGroups(tabs, groups).map { it.id })
+    }
+}

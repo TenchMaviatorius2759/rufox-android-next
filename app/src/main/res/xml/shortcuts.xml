@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_tab"
+        android:shortcutId="rufox_new_tab"
+        android:shortcutLongLabel="@string/shortcut_new_tab"
+        android:shortcutShortLabel="@string/shortcut_new_tab">
+        <intent
+            android:action="org.rufox.next.ACTION_NEW_TAB"
+            android:targetClass="org.rufox.next.MainActivity"
+            android:targetPackage="org.rufox.next" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_private"
+        android:shortcutId="rufox_private_tab"
+        android:shortcutLongLabel="@string/shortcut_new_private_tab"
+        android:shortcutShortLabel="@string/shortcut_new_private_tab">
+        <intent
+            android:action="org.rufox.next.ACTION_NEW_PRIVATE_TAB"
+            android:targetClass="org.rufox.next.MainActivity"
+            android:targetPackage="org.rufox.next" />
+    </shortcut>
+</shortcuts>

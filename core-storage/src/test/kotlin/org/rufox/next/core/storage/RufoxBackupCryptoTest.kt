@@ -1,0 +1,56 @@
+package org.rufox.next.core.storage
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.rufox.next.core.model.BrowserSettings
+import org.rufox.next.core.model.HomeFolder
+import org.rufox.next.core.model.HomeShortcut
+import org.rufox.next.core.model.RufoxBackupPayload
+import org.rufox.next.core.model.RufoxBookmark
+
+class RufoxBackupCryptoTest {
+    @Test
+    fun roundTripAes256GcmAndPlainJson() {
+        val payload = RufoxBackupPayload(
+            exportedAtMillis = 1_700_000_000_000L,
+            settings = BrowserSettings(homeTileScalePercent = 125),
+            homeFolders = listOf(HomeFolder("f1", "Dev")),
+            homeShortcuts = listOf(HomeShortcut("s1", "GitHub", "https://github.com", "GH", 0xFF343A46)),
+            bookmarks = listOf(RufoxBookmark("b1", "Rufox", "https://github.com/org/rufox"))
+        )
+        val encrypted = RufoxBackupCrypto.exportToJson(payload, "s3cr3t-pass!")
+        assertTrue(RufoxBackupCrypto.isEncryptedBackup(encrypted))
+        assertFalse(encrypted.contains("github.com"))
+        val restored = RufoxBackupCrypto.importFromJson(encrypted, "s3cr3t-pass!")
+        assertEquals(payload, restored)
+
+        val plain = RufoxBackupCrypto.exportToJson(payload, null)
+        assertFalse(RufoxBackupCrypto.isEncryptedBackup(plain))
+        assertEquals(payload, RufoxBackupCrypto.importFromJson(plain, null))
+    }
+
+    @Test
+    fun importPreviewCountsDuplicatesAccurately() {
+        val incoming = RufoxBackupPayload(
+            exportedAtMillis = 1L,
+            settings = BrowserSettings(),
+            homeFolders = listOf(HomeFolder("f1", "Вайбкодинг"), HomeFolder("f2", "Новости")),
+            bookmarks = listOf(
+                RufoxBookmark("b1", "GitHub", "https://github.com"),
+                RufoxBookmark("b2", "Habr", "https://habr.com")
+            )
+        )
+        val stats = RufoxBackupCrypto.computeImportPreview(
+            incoming = incoming,
+            existingBookmarks = listOf(RufoxBookmark("e1", "GitHub", "https://github.com")),
+            existingFolders = listOf(HomeFolder("ef1", "Вайбкодинг")),
+            existingShortcuts = emptyList()
+        )
+        assertEquals(1, stats.newBookmarks)
+        assertEquals(1, stats.newFolders)
+        assertEquals(1, stats.duplicatesSkipped)
+        assertTrue(stats.includesSettings)
+    }
+}

@@ -1,0 +1,408 @@
+package org.rufox.next.core.design
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+
+object RufoxShapes {
+    val Card = RoundedCornerShape(20.dp)
+    val Tile = RoundedCornerShape(16.dp)
+    val Dialog = RoundedCornerShape(28.dp)
+    val SheetCompact = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    val Pill = CircleShape
+
+    fun segmented(index: Int, count: Int): Shape {
+        val outer = 20.dp
+        val inner = 6.dp
+        return when {
+            count <= 1 -> RoundedCornerShape(outer)
+            index == 0 -> RoundedCornerShape(topStart = outer, topEnd = outer, bottomStart = inner, bottomEnd = inner)
+            index == count - 1 -> RoundedCornerShape(topStart = inner, topEnd = inner, bottomStart = outer, bottomEnd = outer)
+            else -> RoundedCornerShape(inner)
+        }
+    }
+}
+
+@Composable
+fun RufoxTopTitle(
+    title: String,
+    subtitle: String? = null,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (!subtitle.isNullOrBlank()) {
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+fun RufoxSectionLabel(
+    text: String,
+    muted: Boolean = false,
+    trailing: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 4.dp, end = 4.dp, top = 12.dp, bottom = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (muted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary
+        )
+        if (trailing != null) {
+            trailing()
+        }
+    }
+}
+
+@Composable
+fun RufoxSegmentedGroup(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+        content = content
+    )
+}
+
+@Composable
+fun RufoxSegmentedRow(
+    title: String,
+    subtitle: String? = null,
+    shape: Shape = RufoxShapes.Card,
+    icon: ImageVector? = null,
+    iconTint: Color = MaterialTheme.colorScheme.onSurface,
+    iconBackground: Color = MaterialTheme.colorScheme.surfaceContainer,
+    trailing: (@Composable () -> Unit)? = null,
+    showChevron: Boolean = false,
+    hapticsEnabled: Boolean = true,
+    onClick: (() -> Unit)? = null
+) {
+    val view = LocalView.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val clickableModifier = if (onClick != null) {
+        Modifier.clickable(
+            interactionSource = interactionSource,
+            indication = null
+        ) {
+            RufoxHaptics.tap(view, hapticsEnabled)
+            onClick()
+        }
+    } else {
+        Modifier
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .rufoxPressScale(interactionSource, pressedScale = 0.985f)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .then(clickableModifier)
+            .defaultMinSize(minHeight = 56.dp)
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (icon != null) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(iconBackground),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        if (trailing != null) {
+            trailing()
+        } else if (showChevron) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun RufoxSwitchRow(
+    title: String,
+    subtitle: String? = null,
+    checked: Boolean,
+    shape: Shape = RufoxShapes.Card,
+    icon: ImageVector? = null,
+    hapticsEnabled: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    RufoxSegmentedRow(
+        title = title,
+        subtitle = subtitle,
+        shape = shape,
+        icon = icon,
+        hapticsEnabled = hapticsEnabled,
+        onClick = { onCheckedChange(!checked) },
+        trailing = {
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                    checkedTrackColor = MaterialTheme.colorScheme.primary,
+                    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    uncheckedBorderColor = MaterialTheme.colorScheme.outline
+                )
+            )
+        }
+    )
+}
+
+@Composable
+fun RufoxStatusPill(
+    text: String,
+    tone: StatusTone = StatusTone.PRIMARY,
+    modifier: Modifier = Modifier
+) {
+    val ext = LocalRufoxColors.current
+    val (bg, fg) = when (tone) {
+        StatusTone.OK -> ext.okSoft to ext.ok
+        StatusTone.WARN -> ext.warnSoft to ext.warn
+        StatusTone.DANGER -> ext.dangerSoft to ext.danger
+        StatusTone.PRIMARY -> ext.primarySoft to MaterialTheme.colorScheme.primary
+    }
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(bg)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = fg,
+            maxLines = 1
+        )
+    }
+}
+
+enum class StatusTone {
+    PRIMARY,
+    OK,
+    WARN,
+    DANGER
+}
+
+@Composable
+fun RufoxBottomDock(
+    onBack: () -> Unit,
+    hapticsEnabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    topContent: (@Composable () -> Unit)? = null,
+    content: @Composable RowScope.() -> Unit = {}
+) {
+    val view = LocalView.current
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+                .navigationBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (topContent != null) {
+                topContent()
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                RufoxCircleButton(
+                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Назад",
+                    hapticsEnabled = hapticsEnabled,
+                    onClick = {
+                        RufoxHaptics.tap(view, hapticsEnabled)
+                        onBack()
+                    }
+                )
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+fun RufoxCircleButton(
+    icon: ImageVector,
+    contentDescription: String,
+    hapticsEnabled: Boolean = true,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    onClick: () -> Unit
+) {
+    val view = LocalView.current
+    val interactionSource = remember { MutableInteractionSource() }
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .rufoxPressScale(interactionSource)
+            .clip(CircleShape)
+            .background(containerColor)
+            .clickable(interactionSource = interactionSource, indication = null) {
+                RufoxHaptics.tap(view, hapticsEnabled)
+                onClick()
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = contentColor,
+            modifier = Modifier.size(21.dp)
+        )
+    }
+}
+
+@Composable
+fun RufoxPillButton(
+    text: String,
+    primary: Boolean = true,
+    danger: Boolean = false,
+    hapticsEnabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val view = LocalView.current
+    val ext = LocalRufoxColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val bg = when {
+        danger -> ext.dangerSoft
+        primary -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val fg = when {
+        danger -> ext.danger
+        primary -> MaterialTheme.colorScheme.onPrimary
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    Box(
+        modifier = Modifier
+            .defaultMinSize(minHeight = 44.dp)
+            .rufoxPressScale(interactionSource)
+            .clip(CircleShape)
+            .background(bg)
+            .border(
+                width = if (!primary && !danger) 1.dp else 0.dp,
+                color = if (!primary && !danger) MaterialTheme.colorScheme.outlineVariant else Color.Transparent,
+                shape = CircleShape
+            )
+            .clickable(interactionSource = interactionSource, indication = null) {
+                RufoxHaptics.tap(view, hapticsEnabled)
+                onClick()
+            }
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
