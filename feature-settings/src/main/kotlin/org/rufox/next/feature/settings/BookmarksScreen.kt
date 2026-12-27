@@ -1093,7 +1093,10 @@ fun BookmarksScreen(
             if (del.folderIds.isEmpty()) emptySet() else collectSubtreeFolderIds(del.folderIds)
         }
         val nestedBookmarksCount = remember(bookmarks, allRemovedFolders, del.bookmarkIds) {
-            bookmarks.count { it.id in del.bookmarkIds || (it.folderId != null && it.folderId in allRemovedFolders) }
+            bookmarks.count { bm ->
+                val fid = bm.folderId
+                bm.id in del.bookmarkIds || (fid != null && fid in allRemovedFolders)
+            }
         }
         val titleText = when {
             del.folderIds.size == 1 && del.bookmarkIds.isEmpty() -> {

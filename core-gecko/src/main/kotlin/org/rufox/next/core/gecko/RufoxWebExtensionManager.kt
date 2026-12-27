@@ -194,13 +194,6 @@ object RufoxWebExtensionManager {
                 }
             }
 
-            override fun onAllowedInPrivateBrowsingChanged(extension: WebExtension) {
-                if (isUserExtension(extension)) {
-                    registerUserExtension(extension)
-                    bumpRevision()
-                }
-            }
-
             override fun onInstallationFailed(
                 extension: WebExtension?,
                 installException: WebExtension.InstallException
@@ -582,6 +575,7 @@ object RufoxWebExtensionManager {
                     details: WebExtension.UpdateTabDetails
                 ): GeckoResult<AllowOrDeny> {
                     if (details.active == true) {
+                        closePopup()
                         tabBridge?.selectTabById(tabId)
                     }
                     return GeckoResult.fromValue(AllowOrDeny.ALLOW)
