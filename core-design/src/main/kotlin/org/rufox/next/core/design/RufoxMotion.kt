@@ -3,6 +3,7 @@ package org.rufox.next.core.design
 import android.content.Context
 import android.media.AudioAttributes
 import android.os.Build
+import android.os.SystemClock
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -50,7 +51,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import kotlin.math.roundToInt
 
 object RufoxMotion {
     private const val PROGRESS_THRESHOLD = 0.35f
@@ -266,28 +266,35 @@ object RufoxMotion {
 
 object RufoxHaptics {
     @Volatile
-    private var primitivesChecked: Boolean = false
-
-    @Volatile
-    private var primitivesAvailable: Boolean = false
+    private var lastEmitUptimeMs: Long = 0L
 
     fun tap(view: View, enabled: Boolean) {
         if (!enabled) return
-        if (!emitPrimitive(view.context, isClick = false, scale = 0.38f, fallbackMs = 5L)) {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastEmitUptimeMs < 24L) return
+        lastEmitUptimeMs = now
+        if (!emitPredefined(view.context, VibrationEffect.EFFECT_TICK)) {
             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         }
     }
 
     fun confirm(view: View, enabled: Boolean) {
         if (!enabled) return
-        if (!emitPrimitive(view.context, isClick = true, scale = 0.58f, fallbackMs = 10L)) {
-            view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+        lastEmitUptimeMs = SystemClock.uptimeMillis()
+        if (!emitPredefined(view.context, VibrationEffect.EFFECT_CLICK)) {
+            val fallback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                HapticFeedbackConstants.CONFIRM
+            } else {
+                HapticFeedbackConstants.CONTEXT_CLICK
+            }
+            view.performHapticFeedback(fallback)
         }
     }
 
     fun longPress(view: View, enabled: Boolean) {
         if (!enabled) return
-        if (!emitPrimitive(view.context, isClick = true, scale = 0.80f, fallbackMs = 18L)) {
+        lastEmitUptimeMs = SystemClock.uptimeMillis()
+        if (!emitPredefined(view.context, VibrationEffect.EFFECT_CLICK)) {
             view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         }
     }
@@ -302,46 +309,11 @@ object RufoxHaptics {
         }
     }
 
-    private fun supportsPrimitives(vibrator: Vibrator): Boolean {
-        if (primitivesChecked) return primitivesAvailable
-        var ok = false
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            ok = runCatching {
-                vibrator.hasVibrator() && vibrator.areAllPrimitivesSupported(
-                    VibrationEffect.Composition.PRIMITIVE_TICK,
-                    VibrationEffect.Composition.PRIMITIVE_CLICK
-                )
-            }.getOrDefault(false)
-        }
-        primitivesAvailable = ok
-        primitivesChecked = true
-        return ok
-    }
-
-    private fun emitPrimitive(
-        context: Context,
-        isClick: Boolean,
-        scale: Float,
-        fallbackMs: Long
-    ): Boolean {
+    private fun emitPredefined(context: Context, effectId: Int): Boolean {
         return runCatching {
             val vibrator = resolveVibrator(context) ?: return false
             if (!vibrator.hasVibrator()) return false
-            val effect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && supportsPrimitives(vibrator)) {
-                val prim = if (isClick) {
-                    VibrationEffect.Composition.PRIMITIVE_CLICK
-                } else {
-                    VibrationEffect.Composition.PRIMITIVE_TICK
-                }
-                VibrationEffect.startComposition().addPrimitive(prim, scale.coerceIn(0.05f, 1f)).compose()
-            } else {
-                val amp = if (vibrator.hasAmplitudeControl()) {
-                    (scale * 255f).roundToInt().coerceIn(1, 255)
-                } else {
-                    VibrationEffect.DEFAULT_AMPLITUDE
-                }
-                VibrationEffect.createOneShot(fallbackMs, amp)
-            }
+            val effect = VibrationEffect.createPredefined(effectId)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 vibrator.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH))
             } else {

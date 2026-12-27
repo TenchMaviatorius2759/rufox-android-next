@@ -26,6 +26,7 @@ import org.rufox.next.core.model.RufoxTabGroup
 import org.rufox.next.core.model.RufoxTabGroupName
 import org.rufox.next.core.model.RufoxUrlResolver
 import org.rufox.next.core.model.SearchEngineConfig
+import org.rufox.next.core.model.TabHistoryEntry
 import org.rufox.next.core.model.TabPartitionLogic
 import org.rufox.next.core.model.TrackingProtectionLevel
 import org.rufox.next.core.model.TranslatorConfig
@@ -52,10 +53,14 @@ data class BrowserEngineState(
     val tabs: List<RufoxTab> = emptyList(),
     val groups: List<RufoxTabGroup> = emptyList(),
     val activeTabId: String? = null,
-    val fullscreenTabId: String? = null
+    val fullscreenTabId: String? = null,
+    val tabHistory: Map<String, List<TabHistoryEntry>> = emptyMap()
 ) {
     val activeTab: RufoxTab?
         get() = tabs.firstOrNull { it.id == activeTabId }
+
+    val activeTabHistory: List<TabHistoryEntry>
+        get() = activeTabId?.let { tabHistory[it] }.orEmpty()
 
     val isInFullscreen: Boolean
         get() = fullscreenTabId != null && fullscreenTabId == activeTabId
@@ -347,6 +352,12 @@ class RufoxTabController(
         }
     }
 
+    fun gotoHistoryIndex(index: Int) {
+        val active = _state.value.activeTab ?: return
+        if (index < 0) return
+        sessions[active.id]?.gotoHistoryIndex(index)
+    }
+
     fun reloadOrStop() {
         val active = _state.value.activeTab ?: return
         val session = getSession(active.id) ?: return
@@ -496,15 +507,16 @@ class RufoxTabController(
         _state.value = cur.copy(
             tabs = remaining,
             groups = TabPartitionLogic.pruneEmptyGroups(remaining, cur.groups),
-            activeTabId = nextActive
+            activeTabId = nextActive,
+            tabHistory = cur.tabHistory - toRemove
         )
         updateSessionActivity(nextActive)
         persistCurrent()
     }
 
-    fun closeTab(tabId: String) {
+    fun closeTab(tabId: String): Boolean {
         val cur = _state.value
-        val target = cur.tabs.firstOrNull { it.id == tabId } ?: return
+        val target = cur.tabs.firstOrNull { it.id == tabId } ?: return false
         if (currentMediaState.tabId == tabId) {
             activeMediaSession = null
             currentMediaState = MediaPlaybackState()
@@ -515,8 +527,9 @@ class RufoxTabController(
         RufoxWebExtensionManager.detachSession(tabId)
         val remaining = cur.tabs.filterNot { it.id == tabId }
         val prunedGroups = TabPartitionLogic.pruneEmptyGroups(remaining, cur.groups)
+        val samePartition = TabPartitionLogic.tabsInPartition(remaining, target.isPrivate, target.contextId)
+        val emptiedActivePartition = cur.activeTabId == tabId && samePartition.isEmpty()
         val nextActiveId = if (cur.activeTabId == tabId) {
-            val samePartition = TabPartitionLogic.tabsInPartition(remaining, target.isPrivate, target.contextId)
             samePartition.lastOrNull()?.id ?: remaining.lastOrNull()?.id
         } else {
             cur.activeTabId
@@ -525,10 +538,12 @@ class RufoxTabController(
             tabs = remaining,
             groups = prunedGroups,
             activeTabId = nextActiveId,
-            fullscreenTabId = if (cur.fullscreenTabId == tabId) null else cur.fullscreenTabId
+            fullscreenTabId = if (cur.fullscreenTabId == tabId) null else cur.fullscreenTabId,
+            tabHistory = cur.tabHistory - tabId
         )
         updateSessionActivity(nextActiveId)
         persistCurrent()
+        return emptiedActivePartition
     }
 
     fun createGroupForTab(tabId: String): RufoxTabGroup? {
@@ -1223,6 +1238,30 @@ class RufoxTabController(
             override fun onScrollChanged(session: GeckoSession, scrollX: Int, scrollY: Int) {
                 if (tabId == _state.value.activeTabId) {
                     onActiveScrollChanged(scrollY)
+                }
+            }
+        }
+
+        session.historyDelegate = object : GeckoSession.HistoryDelegate {
+            override fun onHistoryStateChange(
+                session: GeckoSession,
+                historyList: GeckoSession.HistoryDelegate.HistoryList
+            ) {
+                val curIdx = historyList.currentIndex
+                val entries = List(historyList.size) { idx ->
+                    val item = historyList[idx]
+                    val uri = item.uri
+                    val label = item.title.takeIf { it.isNotBlank() }
+                        ?: RufoxUrlResolver.extractHost(uri).ifBlank { uri }
+                    TabHistoryEntry(
+                        index = idx,
+                        title = label,
+                        url = uri,
+                        isCurrent = idx == curIdx
+                    )
+                }
+                _state.update { cur ->
+                    cur.copy(tabHistory = cur.tabHistory + (tabId to entries))
                 }
             }
         }

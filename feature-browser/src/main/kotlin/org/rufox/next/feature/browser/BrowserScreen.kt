@@ -15,6 +15,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -91,6 +92,7 @@ import org.mozilla.geckoview.GeckoSession
 import org.rufox.next.core.design.LocalRufoxColors
 import org.rufox.next.core.design.RufoxAnimatedDownloadIcon
 import org.rufox.next.core.design.RufoxHaptics
+import org.rufox.next.core.design.RufoxIcons
 import org.rufox.next.core.design.RufoxMotion
 import org.rufox.next.core.design.RufoxTabCountIcon
 import org.rufox.next.core.design.rufoxFadeAbove
@@ -124,14 +126,19 @@ fun BrowserScreen(
     onFindPrev: () -> Unit,
     onCloseFindBar: () -> Unit,
     onGoBack: () -> Unit,
+    onLongPressBack: () -> Unit = {},
     onGoForward: () -> Unit,
+    onLongPressForward: () -> Unit = {},
     onReloadOrStop: () -> Unit,
     onOpenNewTab: () -> Unit,
+    onLongPressNewTab: () -> Unit = {},
     onOpenTabs: () -> Unit,
+    onLongPressTabs: () -> Unit = {},
     onOpenMenu: () -> Unit,
     onOpenDownloads: () -> Unit = {},
     onOpenSideDrawer: () -> Unit,
     onOpenAddressEdit: () -> Unit,
+    onLongPressAddressBar: () -> Unit = {},
     onOpenSiteInfo: () -> Unit,
     onSwipeTab: (Int) -> Unit
 ) {
@@ -246,19 +253,26 @@ fun BrowserScreen(
                         onOpenSideDrawer = onOpenSideDrawer,
                         onOpenSiteInfo = onOpenSiteInfo,
                         onOpenAddressEdit = onOpenAddressEdit,
+                        onLongPressAddressBar = onLongPressAddressBar,
                         onOpenDownloads = onOpenDownloads,
                         onReloadOrStop = onReloadOrStop,
                         onSwipeTab = onSwipeTab
                     )
                     BrowserNavRow(
+                        activeTab = activeTab,
+                        activeContainer = activeContainer,
                         canGoBack = activeTab?.canGoBack ?: false,
                         canGoForward = activeTab?.canGoForward ?: false,
                         tabCount = tabCount,
                         hapticsEnabled = hapticsEnabled,
                         onGoBack = onGoBack,
+                        onLongPressBack = onLongPressBack,
                         onGoForward = onGoForward,
+                        onLongPressForward = onLongPressForward,
                         onOpenNewTab = onOpenNewTab,
+                        onLongPressNewTab = onLongPressNewTab,
                         onOpenTabs = onOpenTabs,
+                        onLongPressTabs = onLongPressTabs,
                         onOpenMenu = onOpenMenu
                     )
                 }
@@ -467,6 +481,7 @@ private fun UrlCapsuleWithOutlineProgress(
     onOpenSideDrawer: () -> Unit,
     onOpenSiteInfo: () -> Unit,
     onOpenAddressEdit: () -> Unit,
+    onLongPressAddressBar: () -> Unit,
     onOpenDownloads: () -> Unit,
     onReloadOrStop: () -> Unit,
     onSwipeTab: (Int) -> Unit
@@ -631,10 +646,16 @@ private fun UrlCapsuleWithOutlineProgress(
                 Box(
                     modifier = Modifier
                         .weight(1f, fill = false)
-                        .clickable {
-                            RufoxHaptics.tap(view, hapticsEnabled)
-                            onOpenAddressEdit()
-                        }
+                        .combinedClickable(
+                            onClick = {
+                                RufoxHaptics.tap(view, hapticsEnabled)
+                                onOpenAddressEdit()
+                            },
+                            onLongClick = {
+                                RufoxHaptics.longPress(view, hapticsEnabled)
+                                onLongPressAddressBar()
+                            }
+                        )
                         .padding(vertical = 8.dp)
                 ) {
                     Text(
@@ -706,14 +727,20 @@ private fun UrlCapsuleWithOutlineProgress(
 
 @Composable
 private fun BrowserNavRow(
+    activeTab: RufoxTab?,
+    activeContainer: RufoxContainer?,
     canGoBack: Boolean,
     canGoForward: Boolean,
     tabCount: Int,
     hapticsEnabled: Boolean,
     onGoBack: () -> Unit,
+    onLongPressBack: () -> Unit,
     onGoForward: () -> Unit,
+    onLongPressForward: () -> Unit,
     onOpenNewTab: () -> Unit,
+    onLongPressNewTab: () -> Unit,
     onOpenTabs: () -> Unit,
+    onLongPressTabs: () -> Unit,
     onOpenMenu: () -> Unit
 ) {
     val view = LocalView.current
@@ -734,10 +761,19 @@ private fun BrowserNavRow(
                 .size(44.dp)
                 .rufoxPressScale(backInt, pressedScale = 0.94f)
                 .clip(RoundedCornerShape(14.dp))
-                .clickable(enabled = canGoBack, interactionSource = backInt, indication = null) {
-                    RufoxHaptics.tap(view, hapticsEnabled)
-                    onGoBack()
-                },
+                .combinedClickable(
+                    enabled = canGoBack,
+                    interactionSource = backInt,
+                    indication = null,
+                    onClick = {
+                        RufoxHaptics.tap(view, hapticsEnabled)
+                        onGoBack()
+                    },
+                    onLongClick = {
+                        RufoxHaptics.longPress(view, hapticsEnabled)
+                        onLongPressBack()
+                    }
+                ),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -753,10 +789,19 @@ private fun BrowserNavRow(
                 .size(44.dp)
                 .rufoxPressScale(fwdInt, pressedScale = 0.94f)
                 .clip(RoundedCornerShape(14.dp))
-                .clickable(enabled = canGoForward, interactionSource = fwdInt, indication = null) {
-                    RufoxHaptics.tap(view, hapticsEnabled)
-                    onGoForward()
-                },
+                .combinedClickable(
+                    enabled = canGoForward,
+                    interactionSource = fwdInt,
+                    indication = null,
+                    onClick = {
+                        RufoxHaptics.tap(view, hapticsEnabled)
+                        onGoForward()
+                    },
+                    onLongClick = {
+                        RufoxHaptics.longPress(view, hapticsEnabled)
+                        onLongPressForward()
+                    }
+                ),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -773,10 +818,18 @@ private fun BrowserNavRow(
                 .rufoxPressScale(addInt, pressedScale = 0.94f)
                 .clip(CircleShape)
                 .background(ext.primarySoft)
-                .clickable(interactionSource = addInt, indication = null) {
-                    RufoxHaptics.tap(view, hapticsEnabled)
-                    onOpenNewTab()
-                },
+                .combinedClickable(
+                    interactionSource = addInt,
+                    indication = null,
+                    onClick = {
+                        RufoxHaptics.tap(view, hapticsEnabled)
+                        onOpenNewTab()
+                    },
+                    onLongClick = {
+                        RufoxHaptics.longPress(view, hapticsEnabled)
+                        onLongPressNewTab()
+                    }
+                ),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -792,16 +845,38 @@ private fun BrowserNavRow(
                 .size(44.dp)
                 .rufoxPressScale(tabsInt, pressedScale = 0.94f)
                 .clip(RoundedCornerShape(14.dp))
-                .clickable(interactionSource = tabsInt, indication = null) {
-                    RufoxHaptics.tap(view, hapticsEnabled)
-                    onOpenTabs()
-                },
+                .combinedClickable(
+                    interactionSource = tabsInt,
+                    indication = null,
+                    onClick = {
+                        RufoxHaptics.tap(view, hapticsEnabled)
+                        onOpenTabs()
+                    },
+                    onLongClick = {
+                        RufoxHaptics.longPress(view, hapticsEnabled)
+                        onLongPressTabs()
+                    }
+                ),
             contentAlignment = Alignment.Center
         ) {
-            RufoxTabCountIcon(
-                count = tabCount,
-                tint = MaterialTheme.colorScheme.onSurface
-            )
+            when {
+                activeTab?.isPrivate == true -> Icon(
+                    imageVector = RufoxIcons.IncognitoMask,
+                    contentDescription = "Вкладки Инкогнито",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+                activeContainer != null -> Icon(
+                    imageVector = RufoxIcons.Container,
+                    contentDescription = "Вкладки контейнера",
+                    tint = Color(activeContainer.colorArgb),
+                    modifier = Modifier.size(21.dp)
+                )
+                else -> RufoxTabCountIcon(
+                    count = tabCount,
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
+            }
         }
 
         Box(

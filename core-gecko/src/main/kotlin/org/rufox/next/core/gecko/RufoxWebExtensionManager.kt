@@ -403,6 +403,30 @@ object RufoxWebExtensionManager {
         )
     }
 
+    fun updateExtensionById(
+        runtime: GeckoRuntime,
+        extensionId: String,
+        onDone: (updatedVersion: String?) -> Unit
+    ) {
+        val target = extensions[extensionId]
+        if (target == null) {
+            onDone(null)
+            return
+        }
+        runtime.webExtensionController.update(target).accept(
+            { updated ->
+                if (updated != null && isUserExtension(updated)) {
+                    registerUserExtension(updated)
+                    bumpRevision()
+                    onDone(updated.metaData.version)
+                } else {
+                    onDone(null)
+                }
+            },
+            { onDone(null) }
+        )
+    }
+
     fun installExtensionFromUri(
         runtime: GeckoRuntime,
         uri: String,

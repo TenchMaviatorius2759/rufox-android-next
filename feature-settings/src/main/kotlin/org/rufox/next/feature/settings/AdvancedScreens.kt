@@ -226,12 +226,14 @@ fun ExtensionsScreen(
 @Composable
 fun ExtensionDetailScreen(
     extension: InstalledExtensionInfo,
+    statusMessage: String? = null,
     listState: LazyListState = rememberLazyListState(),
     hapticsEnabled: Boolean,
     onToggleEnabled: (Boolean) -> Unit,
     onTogglePrivateBrowsing: (Boolean) -> Unit,
     onOpenOptionsPage: (String) -> Unit,
     onOpenPopupPanel: () -> Unit,
+    onCheckUpdate: () -> Unit = {},
     onOpenHomepage: (String) -> Unit,
     onUninstall: () -> Unit,
     onBack: () -> Unit
@@ -312,6 +314,9 @@ fun ExtensionDetailScreen(
                             }
                         }
                     }
+                    if (!statusMessage.isNullOrBlank()) {
+                        RufoxStatusPill(text = statusMessage, tone = StatusTone.PRIMARY)
+                    }
                 }
             }
 
@@ -320,16 +325,24 @@ fun ExtensionDetailScreen(
                     RufoxSwitchRow(
                         title = "Включено",
                         checked = extension.enabled,
-                        shape = RufoxShapes.segmented(0, 2),
+                        shape = RufoxShapes.segmented(0, 3),
                         hapticsEnabled = hapticsEnabled,
                         onCheckedChange = onToggleEnabled
                     )
                     RufoxSwitchRow(
                         title = "Разрешить в режиме Инкогнито",
                         checked = extension.allowedInPrivateBrowsing,
-                        shape = RufoxShapes.segmented(1, 2),
+                        shape = RufoxShapes.segmented(1, 3),
                         hapticsEnabled = hapticsEnabled,
                         onCheckedChange = onTogglePrivateBrowsing
+                    )
+                    RufoxSegmentedRow(
+                        title = "Проверить обновление",
+                        subtitle = "Текущая версия: ${extension.version}",
+                        shape = RufoxShapes.segmented(2, 3),
+                        icon = Icons.Rounded.Download,
+                        hapticsEnabled = hapticsEnabled,
+                        onClick = onCheckUpdate
                     )
                 }
             }

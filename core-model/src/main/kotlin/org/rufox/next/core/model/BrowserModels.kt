@@ -231,6 +231,13 @@ data class RufoxTab(
     val createdAt: Long = 0L
 )
 
+data class TabHistoryEntry(
+    val index: Int,
+    val title: String,
+    val url: String,
+    val isCurrent: Boolean
+)
+
 @Serializable
 data class RufoxTabGroup(
     val id: String,
