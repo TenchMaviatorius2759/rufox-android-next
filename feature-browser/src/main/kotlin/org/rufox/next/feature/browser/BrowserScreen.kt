@@ -98,6 +98,7 @@ import org.rufox.next.core.design.RufoxTabCountIcon
 import org.rufox.next.core.design.rufoxFadeAbove
 import org.rufox.next.core.design.rufoxPressScale
 import org.rufox.next.core.gecko.RufoxGeckoSurface
+import org.rufox.next.core.model.PageTranslationState
 import org.rufox.next.core.model.RufoxContainer
 import org.rufox.next.core.model.RufoxTab
 import org.rufox.next.core.model.RufoxUrlResolver
@@ -118,6 +119,7 @@ fun BrowserScreen(
     hapticsEnabled: Boolean,
     isFullscreen: Boolean = false,
     isInPipMode: Boolean = false,
+    translationState: PageTranslationState? = null,
     findBarOpen: Boolean,
     findQuery: String,
     findMatchText: String,
@@ -125,6 +127,10 @@ fun BrowserScreen(
     onFindNext: () -> Unit,
     onFindPrev: () -> Unit,
     onCloseFindBar: () -> Unit,
+    onRestoreTranslation: () -> Unit = {},
+    onRetryTranslation: () -> Unit = {},
+    onOpenTranslateSheet: () -> Unit = {},
+    onDismissTranslationBanner: () -> Unit = {},
     onGoBack: () -> Unit,
     onLongPressBack: () -> Unit = {},
     onGoForward: () -> Unit,
@@ -332,31 +338,54 @@ fun BrowserScreen(
             )
 
             if (dynamicOverlayMode) {
-                Surface(
-                    color = toolbarSurfaceColor,
+                Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .onSizeChanged { size ->
-                            if (size.height > 0) {
-                                toolbarHeightPx = size.height
-                            }
-                        }
                         .graphicsLayer {
                             translationY = effectiveHiddenPx
                         }
-                        .rufoxFadeAbove(
-                            color = toolbarSurfaceColor,
-                            height = 20.dp,
-                            alpha = 0.72f * visibleFraction
-                        )
                 ) {
-                    renderToolbarContent()
+                    RufoxTranslationBanner(
+                        state = translationState,
+                        visible = !findBarOpen,
+                        hapticsEnabled = hapticsEnabled,
+                        onOpenSheet = onOpenTranslateSheet,
+                        onRestore = onRestoreTranslation,
+                        onRetry = onRetryTranslation,
+                        onDismiss = onDismissTranslationBanner
+                    )
+                    Surface(
+                        color = toolbarSurfaceColor,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onSizeChanged { size ->
+                                if (size.height > 0) {
+                                    toolbarHeightPx = size.height
+                                }
+                            }
+                            .rufoxFadeAbove(
+                                color = toolbarSurfaceColor,
+                                height = 20.dp,
+                                alpha = 0.72f * visibleFraction
+                            )
+                    ) {
+                        renderToolbarContent()
+                    }
                 }
             }
         }
 
         if (!hideChrome && !dynamicOverlayMode) {
+            RufoxTranslationBanner(
+                state = translationState,
+                visible = !findBarOpen,
+                hapticsEnabled = hapticsEnabled,
+                onOpenSheet = onOpenTranslateSheet,
+                onRestore = onRestoreTranslation,
+                onRetry = onRetryTranslation,
+                onDismiss = onDismissTranslationBanner
+            )
             Surface(
                 color = toolbarSurfaceColor,
                 modifier = Modifier.fillMaxWidth()

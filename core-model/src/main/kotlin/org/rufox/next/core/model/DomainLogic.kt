@@ -199,13 +199,7 @@ object RufoxUrlResolver {
     }
 
     fun targetLanguageCode(languageName: String): String {
-        return when (languageName.lowercase(Locale.ROOT)) {
-            "english" -> "en"
-            "deutsch" -> "de"
-            "español" -> "es"
-            "français" -> "fr"
-            else -> "ru"
-        }
+        return RufoxTranslationLanguages.effectiveTargetCode(languageName)
     }
 
     private val twoPartPublicSuffixes: Set<String> = setOf(
@@ -246,6 +240,109 @@ object RufoxUrlResolver {
         val root = parts.takeLast(2).joinToString(".")
         val prefix = parts.dropLast(2).joinToString(".") + "."
         return prefix to root
+    }
+}
+
+object RufoxTranslationLanguages {
+    private val languageTagRegex = Regex("[a-z]{2,3}(?:[-_][a-z0-9]{1,8})*")
+
+    val popularCodes: List<String> = listOf(
+        "ru", "en", "uk", "be", "kk", "de", "fr", "es",
+        "it", "pt", "zh", "ja", "ko", "tr", "pl", "ar",
+        "nl", "cs", "sv", "vi", "th", "id", "hi", "he"
+    )
+
+    private val legacyNamesToCodes: Map<String, String> = mapOf(
+        "русский" to "ru",
+        "russian" to "ru",
+        "english" to "en",
+        "английский" to "en",
+        "deutsch" to "de",
+        "немецкий" to "de",
+        "español" to "es",
+        "испанский" to "es",
+        "français" to "fr",
+        "французский" to "fr",
+        "italiano" to "it",
+        "português" to "pt",
+        "українська" to "uk",
+        "беларуская" to "be",
+        "қазақ" to "kk",
+        "中文" to "zh",
+        "日本語" to "ja",
+        "한국어" to "ko",
+        "türkçe" to "tr",
+        "polski" to "pl"
+    )
+
+    fun normalizeCode(raw: String?): String? {
+        val trimmed = raw?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (trimmed.isEmpty()) return null
+        legacyNamesToCodes[trimmed]?.let { return it }
+        if (!languageTagRegex.matches(trimmed)) return null
+        val code = trimmed.substringBefore('-').substringBefore('_')
+        return code.takeUnless { it == "und" || it == "mul" }
+    }
+
+    fun effectiveTargetCode(preference: String?): String {
+        return normalizeCode(preference)
+            ?: normalizeCode(Locale.getDefault().language)
+            ?: "ru"
+    }
+
+    fun displayName(code: String): String {
+        val norm = normalizeCode(code) ?: return code
+        val displayLocale = Locale.getDefault()
+        val raw = Locale.forLanguageTag(norm).getDisplayLanguage(displayLocale).ifBlank { norm }
+        return raw.replaceFirstChar { ch ->
+            if (ch.isLowerCase()) ch.titlecase(displayLocale) else ch.toString()
+        }
+    }
+
+    fun nativeName(code: String): String {
+        val norm = normalizeCode(code) ?: return code
+        val targetLocale = Locale.forLanguageTag(norm)
+        val raw = targetLocale.getDisplayLanguage(targetLocale).ifBlank { norm }
+        return raw.replaceFirstChar { ch ->
+            if (ch.isLowerCase()) ch.titlecase(targetLocale) else ch.toString()
+        }
+    }
+
+    fun hostOf(url: String?): String? {
+        if (url.isNullOrBlank()) return null
+        if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
+            return null
+        }
+        val host = RufoxUrlResolver.extractHost(url).removePrefix("www.")
+        return host.takeIf { it.isNotEmpty() && it.length <= 253 }
+    }
+
+    fun isNeverTranslateHost(url: String?, neverHosts: List<String>): Boolean {
+        val host = hostOf(url) ?: return false
+        return neverHosts.any { raw ->
+            val clean = raw.trim().lowercase(Locale.ROOT).removePrefix("www.")
+            clean.isNotEmpty() && (host == clean || host.endsWith(".$clean"))
+        }
+    }
+
+    fun isNeverTranslateLanguage(code: String?, neverLanguages: List<String>): Boolean {
+        val norm = normalizeCode(code) ?: return false
+        return neverLanguages.any { normalizeCode(it) == norm }
+    }
+
+    fun allAvailableCodes(engineSupported: List<String> = emptyList()): List<String> {
+        val fromEngine = engineSupported.mapNotNull(::normalizeCode).distinct()
+        if (fromEngine.isNotEmpty()) {
+            val priority = popularCodes.filter { it in fromEngine }
+            val rest = fromEngine.filterNot { it in priority }.sortedBy { displayName(it).lowercase(Locale.getDefault()) }
+            return priority + rest
+        }
+        val extra = Locale.getISOLanguages()
+            .mapNotNull(::normalizeCode)
+            .distinct()
+            .filterNot { it in popularCodes }
+            .sortedBy { displayName(it).lowercase(Locale.getDefault()) }
+        return popularCodes + extra
     }
 }
 

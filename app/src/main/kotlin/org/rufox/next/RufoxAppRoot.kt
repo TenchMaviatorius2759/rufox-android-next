@@ -6,11 +6,16 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -38,6 +43,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -79,14 +85,17 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -94,6 +103,7 @@ import org.mozilla.geckoview.GeckoRuntime
 import org.rufox.next.core.design.LocalRufoxColors
 import org.rufox.next.core.design.RufoxCircleButton
 import org.rufox.next.core.design.RufoxFaviconIcon
+import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.design.RufoxIcons
 import org.rufox.next.core.design.RufoxMotion
 import org.rufox.next.core.design.RufoxPillButton
@@ -124,6 +134,7 @@ import org.rufox.next.core.model.HomeShortcut
 import org.rufox.next.core.model.ImportPreviewStats
 import org.rufox.next.core.model.InstalledExtensionInfo
 import org.rufox.next.core.model.MinistryCertPolicy
+import org.rufox.next.core.model.PageTranslationState
 import org.rufox.next.core.model.PendingExtensionInstallPrompt
 import org.rufox.next.core.model.RufoxBackupPayload
 import org.rufox.next.core.model.RufoxBookmark
@@ -140,6 +151,7 @@ import org.rufox.next.core.model.TabPartitionLogic
 import org.rufox.next.core.model.TabsPage
 import org.rufox.next.core.model.TabsViewMode
 import org.rufox.next.core.model.TrackingProtectionLevel
+import org.rufox.next.core.model.TranslationPhase
 import org.rufox.next.core.model.WebPromptRequest
 import org.rufox.next.core.storage.RufoxBackupCrypto
 import org.rufox.next.core.storage.RufoxBookmarkHtmlCodec
@@ -154,6 +166,7 @@ import org.rufox.next.feature.browser.RufoxContextMenuSheet
 import org.rufox.next.feature.browser.RufoxExtensionPopupOverlay
 import org.rufox.next.feature.browser.RufoxMenuBottomSheet
 import org.rufox.next.feature.browser.RufoxSiteInfoSheet
+import org.rufox.next.feature.browser.RufoxTranslateSheet
 import org.rufox.next.feature.home.HomeScreen
 import org.rufox.next.feature.settings.AboutConfigScreen
 import org.rufox.next.feature.settings.AboutScreen
@@ -187,6 +200,8 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import kotlin.coroutines.resume
+import kotlin.math.abs
+import kotlin.math.sign
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONObject
 
@@ -207,6 +222,8 @@ fun RufoxAppRoot(
     tabController: RufoxTabController,
     siteCleaner: RufoxSiteCleaner,
     activeExtensionPopup: ActiveExtensionPopup?,
+    externalTranslation: PageTranslationState? = null,
+    supportedLocalLanguages: List<String> = emptyList(),
     activeScrollY: Int = 0,
     surfaceColorArgb: Int = 0xFF15141A.toInt(),
     isInPipMode: Boolean = false,
@@ -232,12 +249,19 @@ fun RufoxAppRoot(
     onUpdateSecureScreen: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val scope = rememberCoroutineScope()
 
     val backStack = remember { mutableStateListOf<AppRoute>(AppRoute.Home) }
     val currentRoute = backStack.last()
     var lastNavForward by remember { mutableStateOf(true) }
     val scrollStates = remember { mutableMapOf<SettingsDestination, LazyListState>() }
+
+    val predictiveProgress = remember { Animatable(0f) }
+    var predictiveActive by remember { mutableStateOf(false) }
+    var predictiveEdge by remember { mutableStateOf(BackEventCompat.EDGE_LEFT) }
+    var predictiveDy by remember { mutableStateOf(0f) }
+    val predictiveGestureEasing = remember { CubicBezierEasing(0.1f, 0.1f, 0f, 1f) }
 
     var restoredRouteApplied by remember { mutableStateOf(false) }
     var browserShownOnce by remember { mutableStateOf(false) }
@@ -256,6 +280,8 @@ fun RufoxAppRoot(
     var historySheetForward by remember { mutableStateOf<Boolean?>(null) }
     var addressMenuFromBrowser by remember { mutableStateOf<Boolean?>(null) }
     var tabButtonMenuCanClose by remember { mutableStateOf<Boolean?>(null) }
+    var translateSheetOpen by remember { mutableStateOf(false) }
+    var dismissedTranslationBannerKey by remember { mutableStateOf<String?>(null) }
 
     var pendingExportSelection by remember { mutableStateOf(BackupExportSelection()) }
     var pendingExportPassword by remember { mutableStateOf<String?>(null) }
@@ -285,6 +311,22 @@ fun RufoxAppRoot(
 
     val activeTab = engineState.activeTab
     val activeEngine = stored.settings.search.activeEngine()
+    val activeTranslationState: PageTranslationState? = remember(activeTab?.url, externalTranslation, engineState.activeLocalTranslation) {
+        val tabUrl = activeTab?.url
+        val extMatched = externalTranslation?.takeIf { !tabUrl.isNullOrBlank() && it.url == tabUrl }
+        extMatched ?: engineState.activeLocalTranslation
+    }
+    LaunchedEffect(activeTranslationState?.phase, activeTab?.id, activeTab?.url) {
+        if (activeTranslationState == null || activeTranslationState.phase == TranslationPhase.TRANSLATING) {
+            dismissedTranslationBannerKey = null
+        }
+    }
+    val visibleTranslationBanner = activeTranslationState?.takeIf {
+        val key = "${activeTab?.id}:${activeTab?.url}"
+        dismissedTranslationBannerKey != key
+    }
+    val isPageTranslated = activeTranslationState?.phase == TranslationPhase.TRANSLATED ||
+        activeTranslationState?.phase == TranslationPhase.TRANSLATING
     val activeDownloads = remember(stored.downloads) {
         stored.downloads.filter { it.status == DownloadStatus.IN_PROGRESS }
     }
@@ -877,23 +919,60 @@ fun RufoxAppRoot(
             sideDrawerOpen = false
             siteInfoOpen = false
             addressEditorOpen = false
+            translateSheetOpen = false
             historySheetForward = null
             addressMenuFromBrowser = null
             tabButtonMenuCanClose = null
         }
     }
 
+    val hasBlockingOverlay = engineState.isInFullscreen || activeExtensionPopup != null ||
+        addressEditorOpen || findBarOpen || sideDrawerOpen || menuOpen || siteInfoOpen ||
+        translateSheetOpen || historySheetForward != null || addressMenuFromBrowser != null ||
+        tabButtonMenuCanClose != null || contextMenuData != null || containerPickerUrl != null
+    val canPredictiveBackSettings = !hasBlockingOverlay && currentRoute is AppRoute.Settings && backStack.size > 1
+
+    PredictiveBackHandler(enabled = canPredictiveBackSettings) { backFlow ->
+        var initialY: Float? = null
+        var crossed = false
+        try {
+            backFlow.collect { event ->
+                val startY = initialY ?: event.touchY.also { initialY = it }
+                predictiveEdge = event.swipeEdge
+                predictiveActive = true
+                val p = event.progress.coerceIn(0f, 1f)
+                predictiveProgress.snapTo(p)
+                predictiveDy = event.touchY - startY
+                if (!crossed && p >= 0.18f) {
+                    crossed = true
+                    RufoxHaptics.tap(view, stored.settings.hapticsEnabled)
+                } else if (crossed && p < 0.10f) {
+                    crossed = false
+                }
+            }
+            predictiveActive = false
+            predictiveProgress.snapTo(0f)
+            predictiveDy = 0f
+            navigateBack()
+        } catch (_: CancellationException) {
+            predictiveProgress.animateTo(0f, tween(220, easing = RufoxMotion.emphasizedEasing))
+            predictiveDy = 0f
+            predictiveActive = false
+        }
+    }
+
     BackHandler(
-        enabled = engineState.isInFullscreen || activeExtensionPopup != null || addressEditorOpen || findBarOpen || sideDrawerOpen || menuOpen || siteInfoOpen ||
-            historySheetForward != null || addressMenuFromBrowser != null || tabButtonMenuCanClose != null ||
-            contextMenuData != null || containerPickerUrl != null ||
-            (currentRoute == AppRoute.Browser && activeTab?.canGoBack == true) ||
-            backStack.size > 1
+        enabled = !canPredictiveBackSettings && (
+            hasBlockingOverlay ||
+                (currentRoute == AppRoute.Browser && activeTab?.canGoBack == true) ||
+                backStack.size > 1
+            )
     ) {
         when {
             engineState.isInFullscreen -> tabController.exitFullScreen()
             activeExtensionPopup != null -> RufoxWebExtensionManager.closePopup()
             addressEditorOpen -> addressEditorOpen = false
+            translateSheetOpen -> translateSheetOpen = false
             historySheetForward != null -> historySheetForward = null
             addressMenuFromBrowser != null -> addressMenuFromBrowser = null
             tabButtonMenuCanClose != null -> tabButtonMenuCanClose = null
@@ -939,6 +1018,7 @@ fun RufoxAppRoot(
                     hapticsEnabled = stored.settings.hapticsEnabled,
                     isFullscreen = engineState.isInFullscreen,
                     isInPipMode = isInPipMode,
+                    translationState = visibleTranslationBanner,
                     findBarOpen = findBarOpen,
                     findQuery = findQuery,
                     findMatchText = findMatchText,
@@ -967,6 +1047,16 @@ fun RufoxAppRoot(
                         findQuery = ""
                         findMatchText = ""
                         tabController.clearFindInPage()
+                    },
+                    onRestoreTranslation = { tabController.restoreActiveTabTranslation() },
+                    onRetryTranslation = { tabController.translateActiveTabWith(stored.settings.translator) },
+                    onOpenTranslateSheet = { translateSheetOpen = true },
+                    onDismissTranslationBanner = {
+                        when (activeTranslationState?.phase) {
+                            TranslationPhase.TRANSLATING -> tabController.restoreActiveTabTranslation()
+                            TranslationPhase.ERROR -> tabController.clearActiveTranslationError()
+                            else -> dismissedTranslationBannerKey = "${activeTab.id}:${activeTab.url}"
+                        }
                     },
                     onGoBack = {
                         if (!tabController.goBack()) {
@@ -1014,18 +1104,7 @@ fun RufoxAppRoot(
             }
 
             if (!engineState.isInFullscreen && !isInPipMode) {
-            AnimatedContent(
-                targetState = currentRoute,
-                transitionSpec = {
-                    val bothSettings = initialState is AppRoute.Settings && targetState is AppRoute.Settings
-                    if (bothSettings) {
-                        RufoxMotion.sharedAxisX(forward = lastNavForward)
-                    } else {
-                        RufoxMotion.sharedAxisZ(enteringDeeper = lastNavForward)
-                    }
-                },
-                label = "rufoxRouteTransition"
-            ) { route ->
+            val renderOverlayRoute: @Composable (AppRoute) -> Unit = { route ->
                 if (route == AppRoute.Browser) {
                     if (activeTab == null) {
                         Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface))
@@ -1292,6 +1371,7 @@ fun RufoxAppRoot(
                                     )
                                     SettingsDestination.TRANSLATOR -> TranslatorSettingsScreen(
                                         settings = stored.settings,
+                                        supportedLocalCodes = supportedLocalLanguages,
                                         listState = listState,
                                         onUpdateSettings = { transform -> scope.launch { repository.updateSettings(transform) } },
                                         onBack = { navigateBack() }
@@ -1564,6 +1644,7 @@ fun RufoxAppRoot(
                                             },
                                             onConfirmImport = { selection ->
                                                 parsedImportPayload?.let { payload ->
+                                                    val statsSnapshot = importPreviewStats
                                                     scope.launch {
                                                         repository.applyBackupImport(payload, selection)
                                                         if (selection.includeSettings && payload.geckoPrefs.isNotEmpty()) {
@@ -1578,10 +1659,23 @@ fun RufoxAppRoot(
                                                         } else {
                                                             0
                                                         }
-                                                        backupStatus = if (writtenCookies > 0) {
-                                                            "Импорт выполнен (восстановлено cookie: $writtenCookies)"
+                                                        val newBm = statsSnapshot?.newBookmarks ?: 0
+                                                        val newSc = statsSnapshot?.newShortcuts ?: 0
+                                                        val parts = buildList<String> {
+                                                            if (writtenCookies > 0) add("cookie: $writtenCookies")
+                                                            if (selection.includeBookmarks && newBm > 0) add("закладок: $newBm")
+                                                            if (selection.includeHome && newSc > 0) add("ярлыков: $newSc")
+                                                            if (selection.includeContainers && payload.containers.isNotEmpty()) {
+                                                                add("контейнеров: ${payload.containers.size}")
+                                                            }
+                                                            if (selection.includeSettings && (payload.settings != null || payload.geckoPrefs.isNotEmpty())) {
+                                                                add("настройки")
+                                                            }
+                                                        }
+                                                        backupStatus = if (parts.isNotEmpty()) {
+                                                            "Импорт выполнен (${parts.joinToString(" · ")})"
                                                         } else {
-                                                            "Импорт успешно выполнен"
+                                                            "Импорт завершён (новых записей не найдено)"
                                                         }
                                                         parsedImportPayload = null
                                                         importPreviewStats = null
@@ -1836,6 +1930,62 @@ fun RufoxAppRoot(
                     }
                 }
             }
+
+            val rawBackProgress = predictiveProgress.value
+            val isPeekingBack = (predictiveActive || rawBackProgress > 0.001f) && currentRoute is AppRoute.Settings
+            val easedBack = if (isPeekingBack) predictiveGestureEasing.transform(rawBackProgress.coerceIn(0f, 1f)) else 0f
+            if (isPeekingBack) {
+                val peekRoute = backStack.getOrNull(backStack.lastIndex - 1)
+                if (peekRoute != null && peekRoute != AppRoute.Browser) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val s = 0.96f + 0.04f * easedBack
+                                scaleX = s
+                                scaleY = s
+                                alpha = 0.72f + 0.28f * easedBack
+                            }
+                    ) {
+                        renderOverlayRoute(peekRoute)
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        if (easedBack > 0.001f) {
+                            val scale = 1f - 0.12f * easedBack
+                            val maxShiftX = (0.06f * size.width - 8.dp.toPx()).coerceAtLeast(0f)
+                            val dir = if (predictiveEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
+                            val normDy = (abs(predictiveDy) / (size.height * 0.35f).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = dir * maxShiftX * easedBack
+                            translationY = sign(predictiveDy) * normDy * 24.dp.toPx() * easedBack
+                            shape = RoundedCornerShape((28f * easedBack).dp)
+                            clip = true
+                            shadowElevation = (12f * easedBack).dp.toPx()
+                        }
+                    }
+            ) {
+                AnimatedContent(
+                    targetState = currentRoute,
+                    transitionSpec = {
+                        val involvesSettings = initialState is AppRoute.Settings || targetState is AppRoute.Settings
+                        if (involvesSettings) {
+                            RufoxMotion.settingsTransition(forward = lastNavForward)
+                        } else {
+                            RufoxMotion.sharedAxisZ(enteringDeeper = lastNavForward)
+                        }
+                    },
+                    label = "rufoxRouteTransition"
+                ) { route ->
+                    renderOverlayRoute(route)
+                }
+            }
             }
 
             if (!engineState.isInFullscreen && !isInPipMode) {
@@ -1947,6 +2097,7 @@ fun RufoxAppRoot(
             RufoxMenuBottomSheet(
                 activeTab = activeTab,
                 isBookmarked = isBookmarked,
+                isPageTranslated = isPageTranslated,
                 activeExtensions = installedExtensions,
                 activeDownloadCount = activeDownloadCount,
                 activeDownloadProgress = activeDownloadProgress,
@@ -1997,8 +2148,10 @@ fun RufoxAppRoot(
                 },
                 onToggleDesktopTab = { tabController.toggleDesktopModeForActiveTab() },
                 onTranslatePage = {
-                    tabController.translateActiveTab(stored.settings.translator) { }
+                    dismissedTranslationBannerKey = null
+                    tabController.toggleOrTranslateActiveTab(stored.settings.translator)
                 },
+                onLongPressTranslate = { translateSheetOpen = true },
                 onFindInPage = {
                     if (currentRoute != AppRoute.Browser && activeTab != null) {
                         navigate(AppRoute.Browser)
@@ -2617,6 +2770,60 @@ fun RufoxAppRoot(
                         }
                     }
                 }
+            )
+        }
+
+        if (translateSheetOpen) {
+            RufoxTranslateSheet(
+                pageUrl = activeTab?.url,
+                config = stored.settings.translator,
+                activeTranslation = activeTranslationState,
+                supportedLocalCodes = supportedLocalLanguages,
+                hapticsEnabled = stored.settings.hapticsEnabled,
+                onApplyAndTranslate = { provider, targetLangPref ->
+                    val nextConfig = stored.settings.translator.copy(
+                        provider = provider,
+                        targetLanguage = targetLangPref
+                    )
+                    dismissedTranslationBannerKey = null
+                    scope.launch {
+                        repository.updateSettings { it.copy(translator = nextConfig) }
+                    }
+                    tabController.translateActiveTabWith(nextConfig)
+                },
+                onRestoreOriginal = {
+                    tabController.restoreActiveTabTranslation()
+                },
+                onToggleNeverTranslateHost = { host, never ->
+                    scope.launch {
+                        repository.updateSettings { cur ->
+                            val updated = if (never) {
+                                (cur.translator.neverTranslateHosts + host).distinct()
+                            } else {
+                                cur.translator.neverTranslateHosts.filterNot { it.equals(host, ignoreCase = true) }
+                            }
+                            cur.copy(translator = cur.translator.copy(neverTranslateHosts = updated))
+                        }
+                    }
+                },
+                onSavePreferencesOnly = { provider, targetLangPref ->
+                    if (provider != stored.settings.translator.provider || targetLangPref != stored.settings.translator.targetLanguage) {
+                        scope.launch {
+                            repository.updateSettings {
+                                it.copy(
+                                    translator = it.translator.copy(
+                                        provider = provider,
+                                        targetLanguage = targetLangPref
+                                    )
+                                )
+                            }
+                        }
+                    }
+                },
+                onOpenSettings = {
+                    navigate(AppRoute.Settings(SettingsDestination.TRANSLATOR))
+                },
+                onDismiss = { translateSheetOpen = false }
             )
         }
 

@@ -1,5 +1,6 @@
 package org.rufox.next.feature.settings
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -104,6 +106,7 @@ import org.rufox.next.core.model.MinistryCertPolicy
 import org.rufox.next.core.model.PermissionPolicy
 import org.rufox.next.core.model.RufoxContainer
 import org.rufox.next.core.model.RufoxContainerSpec
+import org.rufox.next.core.model.RufoxTranslationLanguages
 import org.rufox.next.core.model.SearchEngineConfig
 import org.rufox.next.core.model.StartupDestination
 import org.rufox.next.core.model.ThemeMode
@@ -203,58 +206,65 @@ fun SettingsHubScreen(
     ) {
         RufoxTopTitle(title = "Настройки")
 
-        LazyColumn(
-            state = listState,
+        AnimatedContent(
+            targetState = q.isNotEmpty(),
+            transitionSpec = { RufoxMotion.fadeThrough(210) },
             modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
-        ) {
-            if (q.isNotEmpty()) {
-                if (filteredSearch.isEmpty()) {
-                    item {
-                        RufoxSegmentedRow(title = "Ничего не найдено")
+            label = "rufoxSettingsHubSearch"
+        ) { searching ->
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+            ) {
+                if (searching) {
+                    if (filteredSearch.isEmpty()) {
+                        item {
+                            RufoxSegmentedRow(title = "Ничего не найдено")
+                        }
+                    } else {
+                        item {
+                            RufoxSegmentedGroup {
+                                filteredSearch.forEachIndexed { idx, entry ->
+                                    RufoxSegmentedRow(
+                                        title = entry.title,
+                                        subtitle = entry.section,
+                                        shape = RufoxShapes.segmented(idx, filteredSearch.size),
+                                        icon = entry.icon,
+                                        showChevron = true,
+                                        hapticsEnabled = settings.hapticsEnabled,
+                                        onClick = entry.onClick
+                                    )
+                                }
+                            }
+                        }
                     }
                 } else {
                     item {
                         RufoxSegmentedGroup {
-                            filteredSearch.forEachIndexed { idx, entry ->
+                            primaryCategories.forEachIndexed { idx, (title, icon, action) ->
                                 RufoxSegmentedRow(
-                                    title = entry.title,
-                                    subtitle = entry.section,
-                                    shape = RufoxShapes.segmented(idx, filteredSearch.size),
-                                    icon = entry.icon,
+                                    title = title,
+                                    shape = RufoxShapes.segmented(idx, primaryCategories.size),
+                                    icon = icon,
                                     showChevron = true,
                                     hapticsEnabled = settings.hapticsEnabled,
-                                    onClick = entry.onClick
+                                    onClick = action
                                 )
                             }
                         }
-                    }
-                }
-            } else {
-                item {
-                    RufoxSegmentedGroup {
-                        primaryCategories.forEachIndexed { idx, (title, icon, action) ->
-                            RufoxSegmentedRow(
-                                title = title,
-                                shape = RufoxShapes.segmented(idx, primaryCategories.size),
-                                icon = icon,
-                                showChevron = true,
-                                hapticsEnabled = settings.hapticsEnabled,
-                                onClick = action
-                            )
-                        }
-                    }
 
-                    Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(16.dp))
 
-                    RufoxSegmentedRow(
-                        title = "О приложении",
-                        shape = RufoxShapes.Card,
-                        icon = Icons.Rounded.Info,
-                        showChevron = true,
-                        hapticsEnabled = settings.hapticsEnabled,
-                        onClick = { onNavigate(SettingsDestination.ABOUT) }
-                    )
+                        RufoxSegmentedRow(
+                            title = "О приложении",
+                            shape = RufoxShapes.Card,
+                            icon = Icons.Rounded.Info,
+                            showChevron = true,
+                            hapticsEnabled = settings.hapticsEnabled,
+                            onClick = { onNavigate(SettingsDestination.ABOUT) }
+                        )
+                    }
                 }
             }
         }
@@ -1008,16 +1018,25 @@ fun SearchSettingsScreen(
 @Composable
 fun TranslatorSettingsScreen(
     settings: BrowserSettings,
+    supportedLocalCodes: List<String> = emptyList(),
     listState: LazyListState = rememberLazyListState(),
     onUpdateSettings: ((BrowserSettings) -> BrowserSettings) -> Unit,
     onBack: () -> Unit
 ) {
-    val providers = listOf(
-        TranslatorProvider.LOCAL_GECKO to "Локальный (на устройстве)",
-        TranslatorProvider.YANDEX to "Яндекс Переводчик",
-        TranslatorProvider.GOOGLE to "Google Переводчик"
-    )
-    val languages = listOf("Русский", "English", "Deutsch", "Español", "Français")
+    val cfg = settings.translator
+    val currentLangPref = remember(cfg.targetLanguage) {
+        RufoxTranslationLanguages.normalizeCode(cfg.targetLanguage).orEmpty()
+    }
+    val effectiveLangCode = RufoxTranslationLanguages.effectiveTargetCode(currentLangPref)
+    val effectiveLangLabel = if (currentLangPref.isEmpty()) {
+        "Авто (${RufoxTranslationLanguages.displayName(effectiveLangCode)})"
+    } else {
+        RufoxTranslationLanguages.displayName(effectiveLangCode)
+    }
+
+    var showTargetLanguagePicker by remember { mutableStateOf(false) }
+    var showAddNeverHost by remember { mutableStateOf(false) }
+    var showAddNeverLanguage by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         RufoxTopTitle(title = "Языки и переводчик")
@@ -1025,18 +1044,22 @@ fun TranslatorSettingsScreen(
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
                 RufoxSectionLabel(text = "Провайдер перевода")
                 RufoxSegmentedGroup {
-                    providers.forEachIndexed { idx, (provider, label) ->
-                        val selected = settings.translator.provider == provider
+                    TranslatorProvider.entries.forEachIndexed { idx, provider ->
+                        val selected = cfg.provider == provider
                         RufoxSegmentedRow(
-                            title = label,
-                            shape = RufoxShapes.segmented(idx, providers.size),
+                            title = provider.title,
+                            subtitle = provider.description,
+                            shape = RufoxShapes.segmented(idx, TranslatorProvider.entries.size),
                             hapticsEnabled = settings.hapticsEnabled,
-                            onClick = { onUpdateSettings { it.copy(translator = it.translator.copy(provider = provider)) } },
+                            onClick = {
+                                onUpdateSettings { it.copy(translator = it.translator.copy(provider = provider)) }
+                            },
                             trailing = {
                                 Icon(
                                     imageVector = if (selected) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
@@ -1049,30 +1072,299 @@ fun TranslatorSettingsScreen(
                 }
 
                 RufoxSectionLabel(text = "Целевой язык")
-                RufoxSegmentedGroup {
-                    languages.forEachIndexed { idx, lang ->
-                        val selected = settings.translator.targetLanguage == lang
-                        RufoxSegmentedRow(
-                            title = lang,
-                            shape = RufoxShapes.segmented(idx, languages.size),
+                RufoxSegmentedRow(
+                    title = effectiveLangLabel,
+                    subtitle = if (currentLangPref.isEmpty()) "Используется язык системы" else "Нажмите для выбора другого языка",
+                    shape = RufoxShapes.Card,
+                    icon = Icons.Rounded.Language,
+                    showChevron = true,
+                    hapticsEnabled = settings.hapticsEnabled,
+                    onClick = { showTargetLanguagePicker = true }
+                )
+
+                RufoxSectionLabel(
+                    text = "Не переводить сайты (${cfg.neverTranslateHosts.size})",
+                    muted = true,
+                    trailing = {
+                        RufoxPillButton(
+                            text = "Добавить",
+                            primary = false,
                             hapticsEnabled = settings.hapticsEnabled,
-                            onClick = { onUpdateSettings { it.copy(translator = it.translator.copy(targetLanguage = lang)) } },
-                            trailing = {
-                                if (selected) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            }
+                            onClick = { showAddNeverHost = true }
                         )
+                    }
+                )
+                if (cfg.neverTranslateHosts.isEmpty()) {
+                    RufoxSegmentedRow(title = "Исключений для сайтов нет")
+                } else {
+                    RufoxSegmentedGroup {
+                        cfg.neverTranslateHosts.forEachIndexed { idx, host ->
+                            RufoxSegmentedRow(
+                                title = host,
+                                shape = RufoxShapes.segmented(idx, cfg.neverTranslateHosts.size),
+                                hapticsEnabled = settings.hapticsEnabled,
+                                trailing = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                onUpdateSettings { cur ->
+                                                    cur.copy(
+                                                        translator = cur.translator.copy(
+                                                            neverTranslateHosts = cur.translator.neverTranslateHosts.filterNot { it == host }
+                                                        )
+                                                    )
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Удалить",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+
+                RufoxSectionLabel(
+                    text = "Не переводить языки (${cfg.neverTranslateLanguages.size})",
+                    muted = true,
+                    trailing = {
+                        RufoxPillButton(
+                            text = "Добавить",
+                            primary = false,
+                            hapticsEnabled = settings.hapticsEnabled,
+                            onClick = { showAddNeverLanguage = true }
+                        )
+                    }
+                )
+                if (cfg.neverTranslateLanguages.isEmpty()) {
+                    RufoxSegmentedRow(title = "Исключений для языков нет")
+                } else {
+                    RufoxSegmentedGroup {
+                        cfg.neverTranslateLanguages.forEachIndexed { idx, code ->
+                            RufoxSegmentedRow(
+                                title = RufoxTranslationLanguages.displayName(code),
+                                subtitle = code.uppercase(),
+                                shape = RufoxShapes.segmented(idx, cfg.neverTranslateLanguages.size),
+                                hapticsEnabled = settings.hapticsEnabled,
+                                trailing = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                onUpdateSettings { cur ->
+                                                    cur.copy(
+                                                        translator = cur.translator.copy(
+                                                            neverTranslateLanguages = cur.translator.neverTranslateLanguages.filterNot { it == code }
+                                                        )
+                                                    )
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Удалить",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            )
+                        }
                     }
                 }
             }
         }
 
         RufoxBottomDock(onBack = onBack, hapticsEnabled = settings.hapticsEnabled)
+    }
+
+    if (showTargetLanguagePicker) {
+        val codes = remember(cfg.provider, supportedLocalCodes) {
+            if (cfg.provider == TranslatorProvider.LOCAL_GECKO) {
+                RufoxTranslationLanguages.allAvailableCodes(supportedLocalCodes)
+            } else {
+                RufoxTranslationLanguages.allAvailableCodes()
+            }
+        }
+        var search by remember { mutableStateOf("") }
+        val q = search.trim().lowercase()
+        val filtered = remember(codes, q) {
+            if (q.isEmpty()) codes else codes.filter { c ->
+                c.contains(q) ||
+                    RufoxTranslationLanguages.displayName(c).lowercase().contains(q) ||
+                    RufoxTranslationLanguages.nativeName(c).lowercase().contains(q)
+            }
+        }
+        val sysName = RufoxTranslationLanguages.displayName(RufoxTranslationLanguages.effectiveTargetCode(""))
+        AlertDialog(
+            onDismissRequest = { showTargetLanguagePicker = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RufoxShapes.Dialog,
+            title = { Text("Целевой язык", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = search,
+                        onValueChange = { search = it },
+                        label = { Text("Поиск языка") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        if (q.isEmpty()) {
+                            item(key = "target_auto") {
+                                RufoxSegmentedRow(
+                                    title = "Авто ($sysName)",
+                                    subtitle = "Язык системы",
+                                    shape = RufoxShapes.Card,
+                                    hapticsEnabled = settings.hapticsEnabled,
+                                    trailing = if (currentLangPref.isEmpty()) {
+                                        { Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+                                    } else {
+                                        null
+                                    },
+                                    onClick = {
+                                        onUpdateSettings { it.copy(translator = it.translator.copy(targetLanguage = "")) }
+                                        showTargetLanguagePicker = false
+                                    }
+                                )
+                            }
+                        }
+                        itemsIndexed(filtered, key = { _, c -> "t_$c" }) { idx, code ->
+                            val disp = RufoxTranslationLanguages.displayName(code)
+                            val nat = RufoxTranslationLanguages.nativeName(code)
+                            RufoxSegmentedRow(
+                                title = disp,
+                                subtitle = if (nat.equals(disp, ignoreCase = true)) code.uppercase() else "$nat · ${code.uppercase()}",
+                                shape = RufoxShapes.segmented(idx, filtered.size),
+                                hapticsEnabled = settings.hapticsEnabled,
+                                trailing = if (currentLangPref == code) {
+                                    { Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+                                } else {
+                                    null
+                                },
+                                onClick = {
+                                    onUpdateSettings { it.copy(translator = it.translator.copy(targetLanguage = code)) }
+                                    showTargetLanguagePicker = false
+                                }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                RufoxPillButton(text = "Закрыть", primary = false) { showTargetLanguagePicker = false }
+            }
+        )
+    }
+
+    if (showAddNeverHost) {
+        var hostInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAddNeverHost = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RufoxShapes.Dialog,
+            title = { Text("Не переводить сайт", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                OutlinedTextField(
+                    value = hostInput,
+                    onValueChange = { hostInput = it },
+                    label = { Text("Домен (например, github.com)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            dismissButton = { RufoxPillButton(text = "Отмена", primary = false) { showAddNeverHost = false } },
+            confirmButton = {
+                RufoxPillButton(text = "Добавить") {
+                    val clean = MinistryCertPolicy.normalizeInput(hostInput).removePrefix("www.")
+                    if (clean.contains('.')) {
+                        onUpdateSettings { cur ->
+                            cur.copy(
+                                translator = cur.translator.copy(
+                                    neverTranslateHosts = (cur.translator.neverTranslateHosts + clean).distinct()
+                                )
+                            )
+                        }
+                        showAddNeverHost = false
+                    }
+                }
+            }
+        )
+    }
+
+    if (showAddNeverLanguage) {
+        val codes = remember(cfg.neverTranslateLanguages) {
+            RufoxTranslationLanguages.allAvailableCodes()
+                .filterNot { it in cfg.neverTranslateLanguages }
+        }
+        var search by remember { mutableStateOf("") }
+        val q = search.trim().lowercase()
+        val filtered = remember(codes, q) {
+            if (q.isEmpty()) codes else codes.filter { c ->
+                c.contains(q) || RufoxTranslationLanguages.displayName(c).lowercase().contains(q)
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showAddNeverLanguage = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RufoxShapes.Dialog,
+            title = { Text("Не переводить язык", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = search,
+                        onValueChange = { search = it },
+                        label = { Text("Поиск языка") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 300.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        itemsIndexed(filtered, key = { _, c -> "nl_$c" }) { idx, code ->
+                            RufoxSegmentedRow(
+                                title = RufoxTranslationLanguages.displayName(code),
+                                subtitle = code.uppercase(),
+                                shape = RufoxShapes.segmented(idx, filtered.size),
+                                hapticsEnabled = settings.hapticsEnabled,
+                                onClick = {
+                                    onUpdateSettings { cur ->
+                                        cur.copy(
+                                            translator = cur.translator.copy(
+                                                neverTranslateLanguages = (cur.translator.neverTranslateLanguages + code).distinct()
+                                            )
+                                        )
+                                    }
+                                    showAddNeverLanguage = false
+                                }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                RufoxPillButton(text = "Закрыть", primary = false) { showAddNeverLanguage = false }
+            }
+        )
     }
 }
 

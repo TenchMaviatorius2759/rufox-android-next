@@ -52,7 +52,8 @@ object RufoxWebExtensionManager {
         "darkreader@rufox",
         "chromedark@rufox",
         "bgmedia@rufox",
-        "cookies@rufox"
+        "cookies@rufox",
+        "translate@rufox"
     )
     private val extensions = ConcurrentHashMap<String, WebExtension>()
     private val defaultBrowserActions = ConcurrentHashMap<String, WebExtension.Action>()

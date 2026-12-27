@@ -60,11 +60,51 @@ enum class DnsMode {
 }
 
 @Serializable
-enum class TranslatorProvider {
-    LOCAL_GECKO,
-    YANDEX,
-    GOOGLE
+enum class TranslatorProvider(
+    val shortLabel: String,
+    val title: String,
+    val description: String,
+    val maxTexts: Int,
+    val maxChars: Int
+) {
+    GOOGLE(
+        shortLabel = "Google",
+        title = "Google Переводчик",
+        description = "Прямой перевод текста страницы на месте без переходов",
+        maxTexts = 25,
+        maxChars = 3000
+    ),
+    YANDEX(
+        shortLabel = "Яндекс",
+        title = "Яндекс Переводчик",
+        description = "Быстрый встроенный перевод страницы на месте",
+        maxTexts = 20,
+        maxChars = 4000
+    ),
+    LOCAL_GECKO(
+        shortLabel = "Firefox",
+        title = "Firefox (локально)",
+        description = "Офлайн-модели GeckoView прямо на устройстве",
+        maxTexts = 0,
+        maxChars = 0
+    )
 }
+
+enum class TranslationPhase {
+    IDLE,
+    TRANSLATING,
+    TRANSLATED,
+    ERROR
+}
+
+data class PageTranslationState(
+    val url: String = "",
+    val phase: TranslationPhase = TranslationPhase.IDLE,
+    val provider: TranslatorProvider = TranslatorProvider.GOOGLE,
+    val sourceLanguage: String? = null,
+    val targetLanguage: String = "ru",
+    val error: String? = null
+)
 
 @Serializable
 enum class PermissionPolicy(val label: String) {
@@ -192,8 +232,10 @@ data class SitePermissionsConfig(
 
 @Serializable
 data class TranslatorConfig(
-    val provider: TranslatorProvider = TranslatorProvider.LOCAL_GECKO,
-    val targetLanguage: String = "Русский"
+    val provider: TranslatorProvider = TranslatorProvider.GOOGLE,
+    val targetLanguage: String = "",
+    val neverTranslateHosts: List<String> = emptyList(),
+    val neverTranslateLanguages: List<String> = emptyList()
 )
 
 @Serializable

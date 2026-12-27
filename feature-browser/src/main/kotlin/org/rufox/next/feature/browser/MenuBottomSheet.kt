@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -88,6 +89,7 @@ import org.rufox.next.core.model.SitePermissionsConfig
 fun RufoxMenuBottomSheet(
     activeTab: RufoxTab?,
     isBookmarked: Boolean,
+    isPageTranslated: Boolean = false,
     activeExtensions: List<InstalledExtensionInfo>,
     activeDownloadCount: Int = 0,
     activeDownloadProgress: Float? = null,
@@ -98,6 +100,7 @@ fun RufoxMenuBottomSheet(
     onToggleBookmark: () -> Unit,
     onToggleDesktopTab: () -> Unit,
     onTranslatePage: () -> Unit,
+    onLongPressTranslate: () -> Unit = onTranslatePage,
     onFindInPage: () -> Unit,
     onOpenBookmarks: () -> Unit,
     onOpenHistory: () -> Unit,
@@ -221,11 +224,16 @@ fun RufoxMenuBottomSheet(
                 MenuToolIconTile(
                     icon = Icons.Rounded.Translate,
                     contentDescription = "Перевести",
-                    active = false,
+                    active = isPageTranslated,
                     onClick = {
                         RufoxHaptics.tap(view, hapticsEnabled)
                         onDismiss()
                         onTranslatePage()
+                    },
+                    onLongClick = {
+                        RufoxHaptics.longPress(view, hapticsEnabled)
+                        onDismiss()
+                        onLongPressTranslate()
                     },
                     modifier = Modifier.weight(1f)
                 )
@@ -956,17 +964,32 @@ private fun MenuToolIconTile(
     contentDescription: String,
     active: Boolean,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val ext = LocalRufoxColors.current
     val interactionSource = remember { MutableInteractionSource() }
+    val clickMod = if (onLongClick != null) {
+        Modifier.combinedClickable(
+            interactionSource = interactionSource,
+            indication = null,
+            onClick = onClick,
+            onLongClick = onLongClick
+        )
+    } else {
+        Modifier.clickable(
+            interactionSource = interactionSource,
+            indication = null,
+            onClick = onClick
+        )
+    }
     Box(
         modifier = modifier
             .height(54.dp)
             .rufoxPressScale(interactionSource, pressedScale = 0.95f)
             .clip(RufoxShapes.Tile)
             .background(if (active) ext.primarySoft else MaterialTheme.colorScheme.surfaceContainer)
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
+            .then(clickMod),
         contentAlignment = Alignment.Center
     ) {
         Icon(

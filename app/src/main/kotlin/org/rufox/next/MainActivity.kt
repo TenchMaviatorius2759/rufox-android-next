@@ -37,6 +37,7 @@ import org.rufox.next.core.gecko.RufoxDarkModeBridge
 import org.rufox.next.core.gecko.RufoxExtensionTabBridge
 import org.rufox.next.core.gecko.RufoxGeckoPrefsBridge
 import org.rufox.next.core.gecko.RufoxGeckoRuntime
+import org.rufox.next.core.gecko.RufoxPageTranslator
 import org.rufox.next.core.gecko.RufoxSiteCleaner
 import org.rufox.next.core.gecko.RufoxTabController
 import org.rufox.next.core.gecko.RufoxWebExtensionManager
@@ -269,6 +270,8 @@ class MainActivity : ComponentActivity() {
             val engineState by tabController.state.collectAsStateWithLifecycle()
             val extensionsRevision by RufoxWebExtensionManager.revision.collectAsStateWithLifecycle()
             val activeExtensionPopup by RufoxWebExtensionManager.activePopup.collectAsStateWithLifecycle()
+            val externalTranslation by RufoxPageTranslator.externalStatus.collectAsStateWithLifecycle()
+            val supportedLocalLanguages by RufoxPageTranslator.supportedLocalToCodes.collectAsStateWithLifecycle()
             val privateTabCount = engineState.tabs.count { it.isPrivate }
 
             LaunchedEffect(Unit) {
@@ -301,6 +304,7 @@ class MainActivity : ComponentActivity() {
                 tabController.updateSurfaceClearColor(bgInt)
                 RufoxGeckoRuntime.applyRuntimeSettings(runtime, stored.settings)
                 RufoxDarkModeBridge.syncSettings(runtime, stored.settings)
+                RufoxPageTranslator.syncRuntime(runtime, stored.settings.translator)
                 tabController.syncMediaSettings(stored.settings.backgroundMediaPlayback)
                 tabController.applyTrackingForActiveTab(reload = false)
             }
@@ -334,6 +338,8 @@ class MainActivity : ComponentActivity() {
                 tabController = tabController,
                 siteCleaner = siteCleaner,
                 activeExtensionPopup = activeExtensionPopup,
+                externalTranslation = externalTranslation,
+                supportedLocalLanguages = supportedLocalLanguages,
                 activeScrollY = activeScrollY,
                 surfaceColorArgb = currentSurfaceColorArgb,
                 isInPipMode = isInPipMode,

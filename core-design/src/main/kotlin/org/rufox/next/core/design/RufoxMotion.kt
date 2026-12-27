@@ -128,6 +128,58 @@ object RufoxMotion {
         return (enterSlide + enterFade) togetherWith (exitSlide + exitFade)
     }
 
+    fun settingsTransition(
+        forward: Boolean,
+        durationMillis: Int = 300
+    ): ContentTransform {
+        return if (forward) {
+            val enter = slideInHorizontally(
+                animationSpec = tween<IntOffset>(durationMillis = durationMillis, easing = emphasizedEasing)
+            ) { fullWidth ->
+                (fullWidth * 0.24f).toInt().coerceIn(56, 220)
+            } + fadeIn(
+                animationSpec = tween(durationMillis = 190, easing = emphasizedDecelerate)
+            )
+            val exit = slideOutHorizontally(
+                animationSpec = tween<IntOffset>(durationMillis = durationMillis, easing = emphasizedEasing)
+            ) { fullWidth ->
+                -(fullWidth * 0.10f).toInt().coerceIn(24, 96)
+            } + scaleOut(
+                targetScale = 0.96f,
+                animationSpec = tween(durationMillis = durationMillis, easing = emphasizedEasing)
+            ) + fadeOut(
+                animationSpec = tween(durationMillis = 220, easing = effectsEasing)
+            )
+            (enter togetherWith exit).apply {
+                targetContentZIndex = 1f
+            }
+        } else {
+            val enter = slideInHorizontally(
+                animationSpec = tween<IntOffset>(durationMillis = durationMillis, easing = emphasizedEasing)
+            ) { fullWidth ->
+                -(fullWidth * 0.10f).toInt().coerceIn(24, 96)
+            } + scaleIn(
+                initialScale = 0.96f,
+                animationSpec = tween(durationMillis = durationMillis, easing = emphasizedEasing)
+            ) + fadeIn(
+                animationSpec = tween(durationMillis = 210, easing = emphasizedDecelerate)
+            )
+            val exit = slideOutHorizontally(
+                animationSpec = tween<IntOffset>(durationMillis = durationMillis, easing = emphasizedEasing)
+            ) { fullWidth ->
+                (fullWidth * 0.26f).toInt().coerceIn(64, 240)
+            } + scaleOut(
+                targetScale = 0.92f,
+                animationSpec = tween(durationMillis = durationMillis, easing = emphasizedEasing)
+            ) + fadeOut(
+                animationSpec = tween(durationMillis = 190, easing = emphasizedAccelerate)
+            )
+            (enter togetherWith exit).apply {
+                targetContentZIndex = 0f
+            }
+        }
+    }
+
     fun sharedAxisY(
         forward: Boolean,
         durationMillis: Int = DEFAULT_DURATION_MS

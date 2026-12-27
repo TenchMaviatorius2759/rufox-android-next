@@ -451,27 +451,64 @@ class RufoxPreferencesRepository(private val context: Context) {
     ) {
         context.rufoxDataStore.edit { prefs ->
             if (selection.includeSettings) {
-                payload.settings?.let { prefs[keySettings] = json.encodeToString(migrateSettings(it)) }
+                payload.settings?.let { incoming ->
+                    prefs[keySettings] = json.encodeToString(migrateSettings(incoming).copy(settingsSchemaVersion = 2))
+                }
             }
             if (selection.includeContainers && payload.containers.isNotEmpty()) {
                 val existingContainers = decodeOrDefault<List<RufoxContainer>>(prefs, keyContainers, RufoxDefaults.containers)
-                val existingIds = existingContainers.map { it.id }.toMutableSet()
-                val validIncoming = payload.containers.filter {
-                    RufoxContainerSpec.isValidContextId(it.id) && existingIds.add(it.id)
+                val incomingById = payload.containers
+                    .filter { RufoxContainerSpec.isValidContextId(it.id) }
+                    .associateBy { it.id }
+                val updatedExisting = existingContainers.map { cur ->
+                    val inc = incomingById[cur.id]
+                    if (inc != null) {
+                        cur.copy(
+                            name = inc.name,
+                            colorArgb = inc.colorArgb,
+                            iconKey = inc.iconKey,
+                            autoDomains = (cur.autoDomains + inc.autoDomains).distinct()
+                        )
+                    } else {
+                        cur
+                    }
                 }
-                val mergedContainers = (existingContainers + validIncoming).take(RufoxContainerSpec.MAX_CONTAINERS)
+                val existingIds = updatedExisting.map { it.id }.toSet()
+                val addedNew = payload.containers.filter {
+                    RufoxContainerSpec.isValidContextId(it.id) && it.id !in existingIds
+                }
+                val mergedContainers = (updatedExisting + addedNew).take(RufoxContainerSpec.MAX_CONTAINERS)
                 prefs[keyContainers] = json.encodeToString(mergedContainers)
             }
             if (selection.includeHome) {
                 val existingFolders = decodeOrDefault<List<HomeFolder>>(prefs, keyFolders, RufoxDefaults.homeFolders)
-                val folderNames = existingFolders.map { it.name.lowercase() }.toMutableSet()
-                val mergedFolders = existingFolders + payload.homeFolders.filter { folderNames.add(it.name.lowercase()) }
+                val existingFolderByLowerName = existingFolders.associateBy { it.name.lowercase() }
+                val folderIdRemap = mutableMapOf<String, String>()
+                val mergedFolders = existingFolders.toMutableList()
+                val usedLowerNames = existingFolderByLowerName.keys.toMutableSet()
+                for (incomingFolder in payload.homeFolders) {
+                    val lower = incomingFolder.name.lowercase()
+                    val existing = existingFolderByLowerName[lower]
+                    if (existing != null) {
+                        folderIdRemap[incomingFolder.id] = existing.id
+                    } else if (usedLowerNames.add(lower)) {
+                        mergedFolders.add(incomingFolder)
+                        folderIdRemap[incomingFolder.id] = incomingFolder.id
+                    }
+                }
                 prefs[keyFolders] = json.encodeToString(mergedFolders)
 
                 val existingShortcuts = decodeOrDefault<List<HomeShortcut>>(prefs, keyShortcuts, RufoxDefaults.homeShortcuts)
                 val shortcutUrls = existingShortcuts.map { it.url }.toMutableSet()
-                val mergedShortcuts = existingShortcuts + payload.homeShortcuts.filter { shortcutUrls.add(it.url) }
-                prefs[keyShortcuts] = json.encodeToString(mergedShortcuts)
+                val validFolderIds = mergedFolders.map { it.id }.toSet()
+                val addedShortcuts = payload.homeShortcuts
+                    .filter { shortcutUrls.add(it.url) }
+                    .map { sc ->
+                        val remappedFolder = sc.folderId?.let { fid -> folderIdRemap[fid] ?: fid }
+                            ?.takeIf { it in validFolderIds }
+                        sc.copy(folderId = remappedFolder)
+                    }
+                prefs[keyShortcuts] = json.encodeToString(existingShortcuts + addedShortcuts)
             }
             if (selection.includeBookmarks) {
                 val existingBmFolders = decodeOrDefault<List<BookmarkFolder>>(prefs, keyBookmarkFolders, emptyList())
