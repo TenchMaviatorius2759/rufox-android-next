@@ -82,7 +82,7 @@ class RufoxDownloadManager(
                     isMediaStoreTarget = true
                 }
 
-                val destinationUri = targetUri ?: error("Не удалось создать файл")
+                val destinationUri: Uri = targetUri
                 val sourceStream: InputStream = body ?: run {
                     require(url.startsWith("http://") || url.startsWith("https://")) {
                         "Повторная загрузка недоступна для этого источника"

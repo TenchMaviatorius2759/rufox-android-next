@@ -285,6 +285,47 @@ fun RufoxAppRoot(
         }
     }
 
+    fun copyToClipboard(text: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("URL", text))
+    }
+
+    fun shareText(text: String) {
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        context.startActivity(Intent.createChooser(shareIntent, "Поделиться ссылкой"))
+    }
+
+    fun openUrlInContext(
+        rawInput: String,
+        isPrivate: Boolean,
+        contextId: String?,
+        allowExtensionUrl: Boolean = false
+    ) {
+        val resolved = if (allowExtensionUrl && RufoxUrlResolver.isSafeExtensionPageUrl(rawInput)) {
+            rawInput
+        } else {
+            RufoxUrlResolver.resolveInput(rawInput, activeEngine)
+        }
+        val effectiveContextId = when {
+            isPrivate -> null
+            allowExtensionUrl -> null
+            contextId != null -> contextId
+            else -> RufoxUrlResolver.findAutoContainerId(resolved, stored.containers)
+        }
+        tabController.openNewTab(
+            url = resolved,
+            isPrivate = isPrivate,
+            contextId = effectiveContextId,
+            desktopMode = stored.settings.sitePermissions.alwaysDesktopSite,
+            select = true,
+            allowExtensionUrl = allowExtensionUrl
+        )
+        navigate(AppRoute.Browser)
+    }
+
     LaunchedEffect(stored.isLoaded, engineState.activeTabId, launchAction, pendingExternalUrl) {
         if (!restoredRouteApplied && stored.isLoaded) {
             if (launchAction != null || pendingExternalUrl != null) {
@@ -338,47 +379,6 @@ fun RufoxAppRoot(
             AppRoute.Settings(SettingsDestination.ABOUT_CONFIG) -> refreshGeckoPrefs()
             else -> Unit
         }
-    }
-
-    fun copyToClipboard(text: String) {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("URL", text))
-    }
-
-    fun shareText(text: String) {
-        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, text)
-        }
-        context.startActivity(Intent.createChooser(shareIntent, "Поделиться ссылкой"))
-    }
-
-    fun openUrlInContext(
-        rawInput: String,
-        isPrivate: Boolean,
-        contextId: String?,
-        allowExtensionUrl: Boolean = false
-    ) {
-        val resolved = if (allowExtensionUrl && RufoxUrlResolver.isSafeExtensionPageUrl(rawInput)) {
-            rawInput
-        } else {
-            RufoxUrlResolver.resolveInput(rawInput, activeEngine)
-        }
-        val effectiveContextId = when {
-            isPrivate -> null
-            allowExtensionUrl -> null
-            contextId != null -> contextId
-            else -> RufoxUrlResolver.findAutoContainerId(resolved, stored.containers)
-        }
-        tabController.openNewTab(
-            url = resolved,
-            isPrivate = isPrivate,
-            contextId = effectiveContextId,
-            desktopMode = stored.settings.sitePermissions.alwaysDesktopSite,
-            select = true,
-            allowExtensionUrl = allowExtensionUrl
-        )
-        navigate(AppRoute.Browser)
     }
 
     LaunchedEffect(launchAction) {
