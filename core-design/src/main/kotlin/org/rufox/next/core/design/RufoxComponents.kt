@@ -582,6 +582,7 @@ fun RufoxPillButton(
     primary: Boolean = true,
     danger: Boolean = false,
     hapticsEnabled: Boolean = true,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val view = LocalView.current
@@ -598,7 +599,7 @@ fun RufoxPillButton(
         else -> MaterialTheme.colorScheme.onSurface
     }
     Box(
-        modifier = Modifier
+        modifier = modifier
             .defaultMinSize(minHeight = 44.dp)
             .rufoxPressScale(interactionSource)
             .clip(CircleShape)
