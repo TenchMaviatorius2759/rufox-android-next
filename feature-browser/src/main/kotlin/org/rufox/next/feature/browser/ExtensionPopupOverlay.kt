@@ -82,7 +82,7 @@ fun RufoxExtensionPopupOverlay(
                 contentAlignment = Alignment.BottomCenter
             ) {
                 Surface(
-                    shape = RufoxShapes.Sheet,
+                    shape = RufoxShapes.SheetCompact,
                     color = MaterialTheme.colorScheme.surfaceContainerLowest,
                     modifier = Modifier
                         .fillMaxWidth()
