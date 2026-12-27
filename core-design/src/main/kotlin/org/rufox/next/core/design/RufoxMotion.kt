@@ -6,6 +6,10 @@ import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.PathEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -27,17 +31,43 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 
 object RufoxMotion {
-    val spatialEasing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
+    private const val PROGRESS_THRESHOLD = 0.35f
+    const val DEFAULT_DURATION_MS = 300
+
+    val emphasizedEasing: Easing = PathEasing(
+        Path().apply {
+            moveTo(0f, 0f)
+            cubicTo(0.05f, 0f, 0.133333f, 0.06f, 0.166666f, 0.4f)
+            cubicTo(0.208333f, 0.82f, 0.25f, 1f, 1f, 1f)
+        }
+    )
+    val emphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
+    val emphasizedAccelerate = CubicBezierEasing(0.3f, 0.0f, 0.8f, 0.15f)
+    val spatialEasing = emphasizedDecelerate
     val effectsEasing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1.0f)
+
+    private fun outgoingDuration(totalMillis: Int): Int {
+        return (totalMillis * PROGRESS_THRESHOLD).toInt().coerceAtLeast(60)
+    }
+
+    private fun incomingDuration(totalMillis: Int): Int {
+        return (totalMillis - outgoingDuration(totalMillis)).coerceAtLeast(90)
+    }
 
     fun <T> effectsSpec(durationMillis: Int = 150) = tween<T>(
         durationMillis = durationMillis,
         easing = effectsEasing
+    )
+
+    fun <T> emphasizedSpec(durationMillis: Int = DEFAULT_DURATION_MS) = tween<T>(
+        durationMillis = durationMillis,
+        easing = emphasizedEasing
     )
 
     fun <T> spatialSpec() = spring<T>(
@@ -50,56 +80,135 @@ object RufoxMotion {
         stiffness = Spring.StiffnessMedium
     )
 
-    fun sharedAxisX(forward: Boolean): ContentTransform {
+    fun sharedAxisX(
+        forward: Boolean,
+        durationMillis: Int = DEFAULT_DURATION_MS
+    ): ContentTransform {
+        val outMs = outgoingDuration(durationMillis)
+        val inMs = incomingDuration(durationMillis)
         val enterSlide = slideInHorizontally(
-            animationSpec = tween<IntOffset>(durationMillis = 220, easing = spatialEasing)
+            animationSpec = tween<IntOffset>(durationMillis = durationMillis, easing = emphasizedEasing)
         ) { fullWidth ->
-            val shift = (fullWidth * 0.08f).toInt().coerceAtLeast(24)
+            val shift = (fullWidth * 0.15f).toInt().coerceIn(32, 120)
             if (forward) shift else -shift
         }
         val exitSlide = slideOutHorizontally(
-            animationSpec = tween<IntOffset>(durationMillis = 150, easing = effectsEasing)
+            animationSpec = tween<IntOffset>(durationMillis = durationMillis, easing = emphasizedEasing)
         ) { fullWidth ->
-            val shift = (fullWidth * 0.05f).toInt().coerceAtLeast(16)
+            val shift = (fullWidth * 0.10f).toInt().coerceIn(22, 84)
             if (forward) -shift else shift
         }
-        return (enterSlide + fadeIn(effectsSpec(200))) togetherWith (exitSlide + fadeOut(effectsSpec(130)))
+        val enterFade = fadeIn(
+            tween(durationMillis = inMs, delayMillis = outMs, easing = LinearOutSlowInEasing)
+        )
+        val exitFade = fadeOut(
+            tween(durationMillis = outMs, easing = FastOutLinearInEasing)
+        )
+        return (enterSlide + enterFade) togetherWith (exitSlide + exitFade)
     }
 
-    fun sharedAxisZ(enteringDeeper: Boolean): ContentTransform {
-        val enter = fadeIn(effectsSpec(190)) + scaleIn(
-            initialScale = if (enteringDeeper) 0.965f else 1.03f,
-            animationSpec = tween(durationMillis = 210, easing = spatialEasing)
+    fun sharedAxisY(
+        forward: Boolean,
+        durationMillis: Int = DEFAULT_DURATION_MS
+    ): ContentTransform {
+        val outMs = outgoingDuration(durationMillis)
+        val inMs = incomingDuration(durationMillis)
+        val enterSlide = slideInVertically(
+            animationSpec = tween<IntOffset>(durationMillis = durationMillis, easing = emphasizedEasing)
+        ) { fullHeight ->
+            val shift = (fullHeight * 0.08f).toInt().coerceIn(28, 72)
+            if (forward) shift else -shift
+        }
+        val exitSlide = slideOutVertically(
+            animationSpec = tween<IntOffset>(durationMillis = durationMillis, easing = emphasizedEasing)
+        ) { fullHeight ->
+            val shift = (fullHeight * 0.05f).toInt().coerceIn(18, 48)
+            if (forward) -shift else shift
+        }
+        val enterFade = fadeIn(
+            tween(durationMillis = inMs, delayMillis = outMs, easing = emphasizedDecelerate)
         )
-        val exit = fadeOut(effectsSpec(130)) + scaleOut(
-            targetScale = if (enteringDeeper) 1.025f else 0.97f,
-            animationSpec = tween(durationMillis = 140, easing = effectsEasing)
+        val exitFade = fadeOut(
+            tween(durationMillis = outMs, easing = emphasizedAccelerate)
+        )
+        return (enterSlide + enterFade) togetherWith (exitSlide + exitFade)
+    }
+
+    fun sharedAxisZ(
+        enteringDeeper: Boolean,
+        durationMillis: Int = 260
+    ): ContentTransform {
+        val outMs = outgoingDuration(durationMillis)
+        val inMs = incomingDuration(durationMillis)
+        val enter = fadeIn(
+            tween(durationMillis = inMs, delayMillis = outMs, easing = LinearOutSlowInEasing)
+        ) + scaleIn(
+            initialScale = if (enteringDeeper) 0.94f else 1.05f,
+            animationSpec = tween(durationMillis = durationMillis, easing = emphasizedEasing)
+        )
+        val exit = fadeOut(
+            tween(durationMillis = outMs, easing = FastOutLinearInEasing)
+        ) + scaleOut(
+            targetScale = if (enteringDeeper) 1.04f else 0.95f,
+            animationSpec = tween(durationMillis = durationMillis, easing = emphasizedEasing)
         )
         return enter togetherWith exit
     }
 
-    fun fadeThrough(): ContentTransform {
-        val enter = fadeIn(tween(durationMillis = 180, delayMillis = 40, easing = effectsEasing)) +
-            scaleIn(initialScale = 0.97f, animationSpec = tween(durationMillis = 200, easing = spatialEasing))
-        val exit = fadeOut(effectsSpec(110))
+    fun fadeThrough(durationMillis: Int = 250): ContentTransform {
+        val outMs = outgoingDuration(durationMillis)
+        val inMs = incomingDuration(durationMillis)
+        val enter = fadeIn(
+            tween(durationMillis = inMs, delayMillis = outMs, easing = LinearOutSlowInEasing)
+        ) + scaleIn(
+            initialScale = 0.92f,
+            animationSpec = tween(durationMillis = inMs, delayMillis = outMs, easing = LinearOutSlowInEasing)
+        )
+        val exit = fadeOut(
+            tween(durationMillis = outMs, easing = FastOutLinearInEasing)
+        )
         return enter togetherWith exit
+    }
+
+    fun elevationScaleEnter(durationMillis: Int = 240): EnterTransition {
+        return fadeIn(
+            tween(durationMillis = durationMillis, easing = emphasizedDecelerate)
+        ) + scaleIn(
+            initialScale = 0.92f,
+            animationSpec = tween(durationMillis = durationMillis, easing = emphasizedEasing)
+        )
+    }
+
+    fun elevationScaleExit(durationMillis: Int = 180): ExitTransition {
+        return fadeOut(
+            tween(durationMillis = durationMillis, easing = emphasizedAccelerate)
+        ) + scaleOut(
+            targetScale = 0.92f,
+            animationSpec = tween(durationMillis = durationMillis, easing = emphasizedAccelerate)
+        )
     }
 
     fun overlaySheetEnter(): EnterTransition {
-        return fadeIn(effectsSpec(160)) + slideInVertically(
-            animationSpec = tween<IntOffset>(durationMillis = 230, easing = spatialEasing)
+        return fadeIn(
+            tween(durationMillis = 190, easing = emphasizedDecelerate)
+        ) + slideInVertically(
+            animationSpec = tween<IntOffset>(durationMillis = 260, easing = emphasizedEasing)
         ) { (it * 0.14f).toInt().coerceAtLeast(48) }
     }
 
     fun overlaySheetExit(): ExitTransition {
-        return fadeOut(effectsSpec(130)) + slideOutVertically(
-            animationSpec = tween<IntOffset>(durationMillis = 160, easing = effectsEasing)
+        return fadeOut(
+            tween(durationMillis = 140, easing = emphasizedAccelerate)
+        ) + slideOutVertically(
+            animationSpec = tween<IntOffset>(durationMillis = 180, easing = emphasizedAccelerate)
         ) { (it * 0.12f).toInt().coerceAtLeast(36) }
     }
 
     fun folderModalEnter(): EnterTransition {
-        return fadeIn(effectsSpec(170)) + scaleIn(
-            initialScale = 0.90f,
+        return fadeIn(
+            tween(durationMillis = 180, easing = emphasizedDecelerate)
+        ) + scaleIn(
+            initialScale = 0.88f,
             animationSpec = spring(
                 dampingRatio = Spring.DampingRatioNoBouncy,
                 stiffness = Spring.StiffnessMedium
@@ -108,9 +217,11 @@ object RufoxMotion {
     }
 
     fun folderModalExit(): ExitTransition {
-        return fadeOut(effectsSpec(120)) + scaleOut(
-            targetScale = 0.93f,
-            animationSpec = tween(durationMillis = 130, easing = effectsEasing)
+        return fadeOut(
+            tween(durationMillis = 120, easing = emphasizedAccelerate)
+        ) + scaleOut(
+            targetScale = 0.92f,
+            animationSpec = tween(durationMillis = 140, easing = emphasizedAccelerate)
         )
     }
 
@@ -121,7 +232,7 @@ object RufoxMotion {
                 stiffness = Spring.StiffnessMediumLow
             ),
             expandFrom = Alignment.Top
-        ) + fadeIn(effectsSpec(170))
+        ) + fadeIn(tween(durationMillis = 180, easing = emphasizedDecelerate))
     }
 
     fun expandSectionExit(): ExitTransition {
@@ -131,7 +242,7 @@ object RufoxMotion {
                 stiffness = Spring.StiffnessMedium
             ),
             shrinkTowards = Alignment.Top
-        ) + fadeOut(effectsSpec(120))
+        ) + fadeOut(tween(durationMillis = 120, easing = emphasizedAccelerate))
     }
 }
 
@@ -145,6 +256,11 @@ object RufoxHaptics {
         if (!enabled) return
         view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
     }
+
+    fun longPress(view: View, enabled: Boolean) {
+        if (!enabled) return
+        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+    }
 }
 
 @Composable
@@ -155,7 +271,7 @@ fun Modifier.rufoxPressScale(
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = RufoxMotion.effectsSpec(150),
+        animationSpec = RufoxMotion.effectsSpec(140),
         label = "rufoxPressScale"
     )
     return graphicsLayer {

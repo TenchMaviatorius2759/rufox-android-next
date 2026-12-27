@@ -1,16 +1,96 @@
 (() => {
     "use strict";
+    const NATIVE_DARK_KEY = "rufoxChromeDarkNativeHosts";
+    const MAX_NATIVE_HOSTS = 500;
+    const DEFAULT_NATIVE_DARK = [
+        "youtube.com",
+        "m.youtube.com",
+        "github.com",
+        "discord.com",
+        "web.telegram.org",
+        "twitch.tv",
+        "spotify.com",
+        "music.yandex.ru",
+        "x.com",
+        "reddit.com"
+    ];
+
     let currentConfig = { enabled: true, amoled: false, disabledFor: [] };
+    const nativeDarkHosts = new Set(DEFAULT_NATIVE_DARK);
+    let prepaintReg = null;
+    let prepaintKey = null;
+    let prepaintQueue = Promise.resolve();
+
+    function normalizeHost(h) {
+        return String(h || "").toLowerCase().replace(/^www\./, "").trim();
+    }
+
+    function updatePrepaintRegistration() {
+        const excluded = new Set();
+        for (const h of currentConfig.disabledFor) {
+            const c = normalizeHost(h);
+            if (c) excluded.add(c);
+        }
+        for (const h of nativeDarkHosts) {
+            const c = normalizeHost(h);
+            if (c) excluded.add(c);
+        }
+        const key = currentConfig.enabled ? Array.from(excluded).sort().join(",") : "__OFF__";
+        if (key === prepaintKey) return;
+        prepaintKey = key;
+
+        prepaintQueue = prepaintQueue.then(async () => {
+            if (prepaintReg) {
+                try { await prepaintReg.unregister(); } catch {}
+                prepaintReg = null;
+            }
+            if (!currentConfig.enabled || !browser.contentScripts?.register) return;
+            const excludeMatches = [];
+            for (const host of excluded) {
+                if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(host)) {
+                    excludeMatches.push(`*://*.${host}/*`);
+                }
+            }
+            try {
+                prepaintReg = await browser.contentScripts.register({
+                    matches: ["http://*/*", "https://*/*"],
+                    excludeMatches,
+                    excludeGlobs: ["*.pdf", "*.pdf?*", "*.pdf#*", "*.PDF", "*.PDF?*", "*.PDF#*"],
+                    css: [{ file: "/prepaint.css" }],
+                    cssOrigin: "user",
+                    runAt: "document_start",
+                    allFrames: false
+                });
+            } catch {}
+        });
+    }
 
     function broadcastConfig() {
-        browser.storage.local.set({ rufoxChromeDarkCfg: currentConfig }).catch(() => {});
+        const payload = {
+            ...currentConfig,
+            nativeDarkHosts: Array.from(nativeDarkHosts)
+        };
+        browser.storage.local.set({ rufoxChromeDarkCfg: payload }).catch(() => {});
+        updatePrepaintRegistration();
         browser.tabs.query({}).then((tabs) => {
             for (const tab of tabs) {
                 if (tab.id != null) {
-                    browser.tabs.sendMessage(tab.id, { type: "rufoxChromeDarkConfig", config: currentConfig }).catch(() => {});
+                    browser.tabs.sendMessage(tab.id, { type: "rufoxChromeDarkConfig", config: payload }).catch(() => {});
                 }
             }
         }).catch(() => {});
+    }
+
+    function rememberNativeDark(rawHost) {
+        const host = normalizeHost(rawHost);
+        if (!host || nativeDarkHosts.has(host)) return;
+        nativeDarkHosts.add(host);
+        while (nativeDarkHosts.size > MAX_NATIVE_HOSTS) {
+            const first = nativeDarkHosts.values().next().value;
+            nativeDarkHosts.delete(first);
+        }
+        browser.storage.local.set({ [NATIVE_DARK_KEY]: Array.from(nativeDarkHosts) }).catch(() => {});
+        broadcastConfig();
     }
 
     function connectNative() {
@@ -37,9 +117,25 @@
         } catch {}
     }
 
+    browser.storage.local.get(NATIVE_DARK_KEY).then((res) => {
+        const saved = res && Array.isArray(res[NATIVE_DARK_KEY]) ? res[NATIVE_DARK_KEY] : [];
+        for (const h of saved) {
+            const clean = normalizeHost(h);
+            if (clean) nativeDarkHosts.add(clean);
+        }
+        updatePrepaintRegistration();
+    }).catch(() => {});
+
     browser.runtime.onMessage.addListener((msg) => {
-        if (msg && msg.type === "queryChromeDarkConfig") {
-            return Promise.resolve(currentConfig);
+        if (!msg) return undefined;
+        if (msg.type === "queryChromeDarkConfig") {
+            return Promise.resolve({
+                ...currentConfig,
+                nativeDarkHosts: Array.from(nativeDarkHosts)
+            });
+        }
+        if (msg.type === "rememberNativeDark" && msg.host) {
+            rememberNativeDark(msg.host);
         }
         return undefined;
     });

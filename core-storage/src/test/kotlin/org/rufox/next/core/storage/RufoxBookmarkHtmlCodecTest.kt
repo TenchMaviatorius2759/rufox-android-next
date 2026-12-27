@@ -98,4 +98,23 @@ class RufoxBookmarkHtmlCodecTest {
         val nestedBm = merged.bookmarks.first { it.url == "https://archive.example/" }
         assertEquals(archive.id, nestedBm.folderId)
     }
+
+    @Test
+    fun roundTripPreservesMixedFolderAndBookmarkPositions() {
+        val folders = listOf(
+            BookmarkFolder("f1", "Первая папка", parentId = null, position = 1, createdAt = 1_700_000_000_000L)
+        )
+        val bookmarks = listOf(
+            RufoxBookmark("b1", "Верхняя", "https://top.example/", folderId = null, position = 0, createdAt = 1_700_000_000_000L),
+            RufoxBookmark("b2", "Нижняя", "https://bottom.example/", folderId = null, position = 2, createdAt = 1_700_000_000_000L)
+        )
+        val html = RufoxBookmarkHtmlCodec.exportToHtml(folders, bookmarks)
+        val imported = RufoxBookmarkHtmlCodec.importFromHtml(html)
+        val top = imported.bookmarks.first { it.url == "https://top.example/" }
+        val midFolder = imported.folders.first { it.name == "Первая папка" }
+        val bottom = imported.bookmarks.first { it.url == "https://bottom.example/" }
+        assertEquals(0, top.position)
+        assertEquals(1, midFolder.position)
+        assertEquals(2, bottom.position)
+    }
 }

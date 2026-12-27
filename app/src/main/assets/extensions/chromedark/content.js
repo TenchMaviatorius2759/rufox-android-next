@@ -6,10 +6,11 @@
 
     const STYLE_ID = "rufox-chromedark-base";
     const ATTR_MARK = "data-rufox-cd";
-    const CACHE_KEY = "__rufox_cd_native_dark_v1";
+    const READY_ATTR = "data-rufox-cd-ready";
+    const CACHE_KEY = "__rufox_cd_native_dark_v2";
     const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "LINK", "META", "HEAD", "TITLE", "IMG", "VIDEO", "AUDIO", "CANVAS", "PICTURE", "SOURCE", "IFRAME", "OBJECT", "EMBED", "BR", "WBR"]);
 
-    let cfg = { enabled: false, amoled: false, disabledFor: [] };
+    let cfg = { enabled: false, amoled: false, disabledFor: [], nativeDarkHosts: [] };
     let active = false;
     let observer = null;
     let scanScheduled = false;
@@ -17,11 +18,18 @@
     const touchedNodes = new Set();
     const colorCache = new Map();
 
+    function markReady() {
+        const root = document.documentElement;
+        if (root && !root.hasAttribute(READY_ATTR)) {
+            root.setAttribute(READY_ATTR, "1");
+        }
+    }
+
     function normalizeHost(h) {
         return (h || "").toLowerCase().replace(/^www\./, "");
     }
 
-    function isHostExcluded(host, list) {
+    function isHostInList(host, list) {
         const clean = normalizeHost(host);
         if (!clean || !Array.isArray(list)) return false;
         for (const item of list) {
@@ -112,7 +120,7 @@
             }
             const t = Math.max(0, Math.min(1, L / 64));
             nextL = 92 - t * 20;
-            chromaScale = 0.92;
+            chromaScale = 0.85;
         } else {
             if (L < 42) {
                 colorCache.set(key, null);
@@ -185,6 +193,16 @@
             if (ownStyle) ownStyle.disabled = prevDisabled;
         }
         return result;
+    }
+
+    function reportNativeDark() {
+        if (window !== window.top) return;
+        try { sessionStorage.setItem(CACHE_KEY, "1"); } catch {}
+        if (location.hostname) {
+            try {
+                browser.runtime.sendMessage({ type: "rememberNativeDark", host: location.hostname }).catch(() => {});
+            } catch {}
+        }
     }
 
     function installBaseStyle(amoled) {
@@ -332,20 +350,21 @@
             el.removeAttribute(ATTR_MARK + "-svg");
         }
         touchedNodes.clear();
+        markReady();
     }
 
     function evaluateAndApply() {
-        if (!cfg.enabled || isHostExcluded(location.hostname, cfg.disabledFor)) {
+        if (!cfg.enabled || isHostInList(location.hostname, cfg.disabledFor)) {
             disableDark();
             return;
         }
-        if (hasNativeDarkSignals()) {
-            try { sessionStorage.setItem(CACHE_KEY, "1"); } catch {}
+        if (isHostInList(location.hostname, cfg.nativeDarkHosts) || hasNativeDarkSignals()) {
+            reportNativeDark();
             disableDark();
             return;
         }
         if (document.body && isPageBackgroundAlreadyDark()) {
-            try { sessionStorage.setItem(CACHE_KEY, "1"); } catch {}
+            reportNativeDark();
             disableDark();
             return;
         }
@@ -356,11 +375,13 @@
         if (document.body) {
             processSubtree(document.body);
         }
+        markReady();
+
         if (!wasActive && !observer && document.documentElement) {
             observer = new MutationObserver((mutations) => {
                 if (!active) return;
                 if (hasNativeDarkSignals()) {
-                    try { sessionStorage.setItem(CACHE_KEY, "1"); } catch {}
+                    reportNativeDark();
                     disableDark();
                     return;
                 }
@@ -387,32 +408,40 @@
         cfg = {
             enabled: Boolean(nextCfg.enabled),
             amoled: Boolean(nextCfg.amoled),
-            disabledFor: Array.isArray(nextCfg.disabledFor) ? nextCfg.disabledFor : []
+            disabledFor: Array.isArray(nextCfg.disabledFor) ? nextCfg.disabledFor : [],
+            nativeDarkHosts: Array.isArray(nextCfg.nativeDarkHosts) ? nextCfg.nativeDarkHosts : []
         };
         if (amoledChanged) colorCache.clear();
-        if (document.readyState === "loading") {
-            let cachedNative = false;
-            try { cachedNative = sessionStorage.getItem(CACHE_KEY) === "1"; } catch {}
-            if (cfg.enabled && !isHostExcluded(location.hostname, cfg.disabledFor) && !cachedNative && !hasNativeDarkSignals()) {
-                installBaseStyle(cfg.amoled);
-            } else {
-                disableDark();
-            }
-        } else {
+        if (!cfg.enabled || isHostInList(location.hostname, cfg.disabledFor) || isHostInList(location.hostname, cfg.nativeDarkHosts)) {
+            disableDark();
+            return;
+        }
+        let cachedNative = false;
+        try { cachedNative = sessionStorage.getItem(CACHE_KEY) === "1"; } catch {}
+        if (cachedNative || hasNativeDarkSignals()) {
+            disableDark();
+            return;
+        }
+        if (document.readyState !== "loading") {
             evaluateAndApply();
         }
     }
+
+    if (hasNativeDarkSignals()) {
+        markReady();
+    }
+
+    setTimeout(markReady, 1000);
 
     document.addEventListener("DOMContentLoaded", () => {
         evaluateAndApply();
     }, { once: true });
 
     window.addEventListener("load", () => {
-        if (cfg.enabled && !isHostExcluded(location.hostname, cfg.disabledFor)) {
-            if (active && isPageBackgroundAlreadyDark()) {
-                return;
-            }
+        if (cfg.enabled && !isHostInList(location.hostname, cfg.disabledFor) && !isHostInList(location.hostname, cfg.nativeDarkHosts)) {
             evaluateAndApply();
+        } else {
+            markReady();
         }
     }, { once: true });
 
@@ -428,5 +457,7 @@
         } else {
             return browser.runtime.sendMessage({ type: "queryChromeDarkConfig" }).then(onConfigUpdated);
         }
-    }).catch(() => {});
+    }).catch(() => {
+        markReady();
+    });
 })();

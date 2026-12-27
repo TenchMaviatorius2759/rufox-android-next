@@ -55,6 +55,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -68,7 +70,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.SpanStyle
@@ -86,6 +90,7 @@ import org.rufox.next.core.gecko.RufoxGeckoSurface
 import org.rufox.next.core.model.RufoxContainer
 import org.rufox.next.core.model.RufoxTab
 import org.rufox.next.core.model.RufoxUrlResolver
+import kotlin.math.roundToInt
 
 @Composable
 fun BrowserScreen(
@@ -94,6 +99,9 @@ fun BrowserScreen(
     containers: List<RufoxContainer>,
     tabCount: Int,
     swipeEnabled: Boolean,
+    collapseToolbarOnScroll: Boolean = true,
+    activeScrollY: Int = 0,
+    surfaceColorArgb: Int = 0xFF15141A.toInt(),
     hapticsEnabled: Boolean,
     isFullscreen: Boolean = false,
     isInPipMode: Boolean = false,
@@ -120,6 +128,58 @@ fun BrowserScreen(
     }
 
     val hideChrome = isFullscreen || isInPipMode
+    var toolbarHeightPx by remember { mutableIntStateOf(0) }
+    var targetHiddenPx by remember { mutableFloatStateOf(0f) }
+    var isDraggingToolbar by remember { mutableStateOf(false) }
+    var prevScrollY by remember { mutableIntStateOf(0) }
+
+    val canCollapse = !hideChrome && collapseToolbarOnScroll && !findBarOpen && toolbarHeightPx > 0
+
+    LaunchedEffect(activeTab?.id, activeTab?.url, findBarOpen, collapseToolbarOnScroll, hideChrome) {
+        isDraggingToolbar = false
+        targetHiddenPx = 0f
+        prevScrollY = activeScrollY
+    }
+
+    LaunchedEffect(activeScrollY, canCollapse, isDraggingToolbar, toolbarHeightPx) {
+        if (!canCollapse) {
+            targetHiddenPx = 0f
+            prevScrollY = activeScrollY
+            return@LaunchedEffect
+        }
+        val maxH = toolbarHeightPx.toFloat()
+        if (!isDraggingToolbar) {
+            val delta = activeScrollY - prevScrollY
+            if (activeScrollY <= 8) {
+                targetHiddenPx = 0f
+            } else if (delta > 48 && activeScrollY > toolbarHeightPx) {
+                targetHiddenPx = maxH
+            } else if (delta < -64) {
+                targetHiddenPx = 0f
+            }
+        }
+        prevScrollY = activeScrollY
+    }
+
+    val settledHiddenPx by animateFloatAsState(
+        targetValue = if (canCollapse) targetHiddenPx.coerceIn(0f, toolbarHeightPx.toFloat().coerceAtLeast(0f)) else 0f,
+        animationSpec = RufoxMotion.fastSpatialSpec(),
+        label = "browserToolbarCollapse"
+    )
+    val effectiveHiddenPx = if (!canCollapse) {
+        0f
+    } else if (isDraggingToolbar) {
+        targetHiddenPx.coerceIn(0f, toolbarHeightPx.toFloat().coerceAtLeast(0f))
+    } else {
+        settledHiddenPx
+    }
+
+    val geckoDynamicMaxHeight = if (hideChrome) 0 else toolbarHeightPx
+    val geckoVerticalClipping = if (hideChrome) {
+        0
+    } else {
+        -effectiveHiddenPx.roundToInt().coerceIn(0, toolbarHeightPx)
+    }
 
     Column(
         modifier = Modifier
@@ -131,67 +191,105 @@ fun BrowserScreen(
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            RufoxGeckoSurface(session = activeSession)
-        }
-
-        if (!hideChrome) {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                AnimatedContent(
-                    targetState = findBarOpen,
-                    transitionSpec = {
-                        if (targetState) {
-                            (slideInVertically(RufoxMotion.effectsSpec(180)) { it / 2 } + fadeIn(RufoxMotion.effectsSpec(160))) togetherWith
-                                fadeOut(RufoxMotion.effectsSpec(100))
+            RufoxGeckoSurface(
+                session = activeSession,
+                surfaceColorArgb = if (hideChrome) 0xFF000000.toInt() else surfaceColorArgb,
+                dynamicToolbarMaxHeightPx = geckoDynamicMaxHeight,
+                verticalClippingPx = geckoVerticalClipping,
+                collapseOnScroll = canCollapse,
+                onVerticalDragDelta = { deltaPx ->
+                    if (canCollapse) {
+                        val maxH = toolbarHeightPx.toFloat()
+                        isDraggingToolbar = true
+                        targetHiddenPx = (targetHiddenPx + deltaPx).coerceIn(0f, maxH)
+                    }
+                },
+                onVerticalDragEnd = {
+                    if (canCollapse) {
+                        isDraggingToolbar = false
+                        val maxH = toolbarHeightPx.toFloat()
+                        targetHiddenPx = if (targetHiddenPx > maxH * 0.35f && activeScrollY > 16) {
+                            maxH
                         } else {
-                            fadeIn(RufoxMotion.effectsSpec(160)) togetherWith
-                                (slideOutVertically(RufoxMotion.effectsSpec(130)) { it / 2 } + fadeOut(RufoxMotion.effectsSpec(110)))
-                        }.using(SizeTransform(clip = false))
-                    },
-                    label = "rufoxBrowserFindBar"
-                ) { showFind ->
-                    if (showFind) {
-                        BrowserFindBar(
-                            query = findQuery,
-                            matchText = findMatchText,
-                            hapticsEnabled = hapticsEnabled,
-                            onQueryChange = onFindQueryChange,
-                            onPrev = onFindPrev,
-                            onNext = onFindNext,
-                            onClose = onCloseFindBar
-                        )
+                            0f
+                        }
                     } else {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .navigationBarsPadding()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            UrlCapsuleWithOutlineProgress(
-                                tab = activeTab,
-                                container = activeContainer,
-                                swipeEnabled = swipeEnabled,
+                        isDraggingToolbar = false
+                        targetHiddenPx = 0f
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            if (!hideChrome) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .onSizeChanged { size ->
+                            if (size.height > 0 && !findBarOpen) {
+                                toolbarHeightPx = size.height
+                            }
+                        }
+                        .graphicsLayer {
+                            translationY = effectiveHiddenPx
+                        }
+                ) {
+                    AnimatedContent(
+                        targetState = findBarOpen,
+                        transitionSpec = {
+                            if (targetState) {
+                                (slideInVertically(RufoxMotion.effectsSpec(180)) { it / 2 } + fadeIn(RufoxMotion.effectsSpec(160))) togetherWith
+                                    fadeOut(RufoxMotion.effectsSpec(100))
+                            } else {
+                                fadeIn(RufoxMotion.effectsSpec(160)) togetherWith
+                                    (slideOutVertically(RufoxMotion.effectsSpec(130)) { it / 2 } + fadeOut(RufoxMotion.effectsSpec(110)))
+                            }.using(SizeTransform(clip = false))
+                        },
+                        label = "rufoxBrowserFindBar"
+                    ) { showFind ->
+                        if (showFind) {
+                            BrowserFindBar(
+                                query = findQuery,
+                                matchText = findMatchText,
                                 hapticsEnabled = hapticsEnabled,
-                                onOpenSideDrawer = onOpenSideDrawer,
-                                onOpenSiteInfo = onOpenSiteInfo,
-                                onOpenAddressEdit = onOpenAddressEdit,
-                                onReloadOrStop = onReloadOrStop,
-                                onSwipeTab = onSwipeTab
+                                onQueryChange = onFindQueryChange,
+                                onPrev = onFindPrev,
+                                onNext = onFindNext,
+                                onClose = onCloseFindBar
                             )
-                            BrowserNavRow(
-                                canGoBack = activeTab?.canGoBack ?: false,
-                                canGoForward = activeTab?.canGoForward ?: false,
-                                tabCount = tabCount,
-                                hapticsEnabled = hapticsEnabled,
-                                onGoBack = onGoBack,
-                                onGoForward = onGoForward,
-                                onOpenNewTab = onOpenNewTab,
-                                onOpenTabs = onOpenTabs,
-                                onOpenMenu = onOpenMenu
-                            )
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .navigationBarsPadding()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                UrlCapsuleWithOutlineProgress(
+                                    tab = activeTab,
+                                    container = activeContainer,
+                                    swipeEnabled = swipeEnabled,
+                                    hapticsEnabled = hapticsEnabled,
+                                    onOpenSideDrawer = onOpenSideDrawer,
+                                    onOpenSiteInfo = onOpenSiteInfo,
+                                    onOpenAddressEdit = onOpenAddressEdit,
+                                    onReloadOrStop = onReloadOrStop,
+                                    onSwipeTab = onSwipeTab
+                                )
+                                BrowserNavRow(
+                                    canGoBack = activeTab?.canGoBack ?: false,
+                                    canGoForward = activeTab?.canGoForward ?: false,
+                                    tabCount = tabCount,
+                                    hapticsEnabled = hapticsEnabled,
+                                    onGoBack = onGoBack,
+                                    onGoForward = onGoForward,
+                                    onOpenNewTab = onOpenNewTab,
+                                    onOpenTabs = onOpenTabs,
+                                    onOpenMenu = onOpenMenu
+                                )
+                            }
                         }
                     }
                 }

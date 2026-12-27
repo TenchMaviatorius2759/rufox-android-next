@@ -11,6 +11,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.rufox.next.core.model.BackupExportSelection
 import org.rufox.next.core.model.BookmarkFolder
+import org.rufox.next.core.model.BookmarkSortOrder
 import org.rufox.next.core.model.BrowserSettings
 import org.rufox.next.core.model.DnsMode
 import org.rufox.next.core.model.DownloadStatus
@@ -26,6 +27,7 @@ import org.rufox.next.core.model.RufoxDefaults
 import org.rufox.next.core.model.RufoxDownloadItem
 import org.rufox.next.core.model.RufoxHistoryItem
 import org.rufox.next.core.model.TrackingProtectionLevel
+import java.util.UUID
 
 private val Context.rufoxDataStore by preferencesDataStore(name = "rufox_next_store")
 
@@ -168,6 +170,175 @@ class RufoxPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun addBookmarkEntry(title: String, url: String, folderId: String?) {
+        context.rufoxDataStore.edit { prefs ->
+            val curFolders = decodeOrDefault<List<BookmarkFolder>>(prefs, keyBookmarkFolders, emptyList())
+            val curBookmarks = decodeOrDefault<List<RufoxBookmark>>(prefs, keyBookmarks, emptyList())
+            val nextPos = nextChildPosition(curFolders, curBookmarks, folderId)
+            val entry = RufoxBookmark(
+                id = UUID.randomUUID().toString(),
+                title = title,
+                url = url,
+                folderId = folderId,
+                position = nextPos,
+                createdAt = System.currentTimeMillis()
+            )
+            prefs[keyBookmarks] = json.encodeToString(curBookmarks + entry)
+        }
+    }
+
+    suspend fun addBookmarkFolderEntry(name: String, parentId: String?) {
+        context.rufoxDataStore.edit { prefs ->
+            val curFolders = decodeOrDefault<List<BookmarkFolder>>(prefs, keyBookmarkFolders, emptyList())
+            val curBookmarks = decodeOrDefault<List<RufoxBookmark>>(prefs, keyBookmarks, emptyList())
+            val nextPos = nextChildPosition(curFolders, curBookmarks, parentId)
+            val entry = BookmarkFolder(
+                id = UUID.randomUUID().toString(),
+                name = name,
+                parentId = parentId,
+                position = nextPos,
+                createdAt = System.currentTimeMillis()
+            )
+            prefs[keyBookmarkFolders] = json.encodeToString(curFolders + entry)
+        }
+    }
+
+    suspend fun commitBookmarkOrder(
+        parentFolderId: String?,
+        orderedEntries: List<Pair<Boolean, String>>
+    ) {
+        if (orderedEntries.isEmpty()) return
+        context.rufoxDataStore.edit { prefs ->
+            val curFolders = decodeOrDefault<List<BookmarkFolder>>(prefs, keyBookmarkFolders, emptyList())
+            val curBookmarks = decodeOrDefault<List<RufoxBookmark>>(prefs, keyBookmarks, emptyList())
+
+            val folderPos = mutableMapOf<String, Int>()
+            val bookmarkPos = mutableMapOf<String, Int>()
+            orderedEntries.forEachIndexed { idx, (isFolder, id) ->
+                if (isFolder) {
+                    folderPos[id] = idx
+                } else {
+                    bookmarkPos[id] = idx
+                }
+            }
+
+            val nextFolders = curFolders.map { f ->
+                val newPos = folderPos[f.id]
+                if (newPos != null) f.copy(parentId = parentFolderId, position = newPos) else f
+            }
+            val nextBookmarks = curBookmarks.map { b ->
+                val newPos = bookmarkPos[b.id]
+                if (newPos != null) b.copy(folderId = parentFolderId, position = newPos) else b
+            }
+
+            prefs[keyBookmarkFolders] = json.encodeToString(nextFolders)
+            prefs[keyBookmarks] = json.encodeToString(nextBookmarks)
+
+            val curSettings = migrateSettings(decodeOrDefault<BrowserSettings>(prefs, keySettings, BrowserSettings()))
+            if (curSettings.bookmarkSortOrder != BookmarkSortOrder.POSITIONAL) {
+                prefs[keySettings] = json.encodeToString(
+                    curSettings.copy(bookmarkSortOrder = BookmarkSortOrder.POSITIONAL)
+                )
+            }
+        }
+    }
+
+    suspend fun moveBookmarkEntries(
+        folderIds: Set<String>,
+        bookmarkIds: Set<String>,
+        targetFolderId: String?
+    ) {
+        if (folderIds.isEmpty() && bookmarkIds.isEmpty()) return
+        context.rufoxDataStore.edit { prefs ->
+            val curFolders = decodeOrDefault<List<BookmarkFolder>>(prefs, keyBookmarkFolders, emptyList())
+            val curBookmarks = decodeOrDefault<List<RufoxBookmark>>(prefs, keyBookmarks, emptyList())
+            val byId = curFolders.associateBy { it.id }
+
+            fun isDescendantOrSame(candidate: String?, ancestor: String): Boolean {
+                var cur = candidate
+                var guard = 0
+                while (cur != null && guard < 64) {
+                    if (cur == ancestor) return true
+                    cur = byId[cur]?.parentId
+                    guard += 1
+                }
+                return false
+            }
+
+            val validMoveFolders = folderIds.filterNot { fid ->
+                isDescendantOrSame(targetFolderId, fid)
+            }.toSet()
+
+            var nextPos = nextChildPosition(
+                curFolders.filterNot { it.id in validMoveFolders },
+                curBookmarks.filterNot { it.id in bookmarkIds },
+                targetFolderId
+            )
+
+            val nextFolders = curFolders.map { f ->
+                if (f.id in validMoveFolders && f.parentId != targetFolderId) {
+                    f.copy(parentId = targetFolderId, position = nextPos++)
+                } else {
+                    f
+                }
+            }
+            val nextBookmarks = curBookmarks.map { b ->
+                if (b.id in bookmarkIds && b.folderId != targetFolderId) {
+                    b.copy(folderId = targetFolderId, position = nextPos++)
+                } else {
+                    b
+                }
+            }
+            prefs[keyBookmarkFolders] = json.encodeToString(nextFolders)
+            prefs[keyBookmarks] = json.encodeToString(nextBookmarks)
+        }
+    }
+
+    suspend fun deleteBookmarkEntries(
+        folderIds: Set<String>,
+        bookmarkIds: Set<String>
+    ) {
+        if (folderIds.isEmpty() && bookmarkIds.isEmpty()) return
+        context.rufoxDataStore.edit { prefs ->
+            val curFolders = decodeOrDefault<List<BookmarkFolder>>(prefs, keyBookmarkFolders, emptyList())
+            val curBookmarks = decodeOrDefault<List<RufoxBookmark>>(prefs, keyBookmarks, emptyList())
+
+            val removedFolders = folderIds.toMutableSet()
+            val queue = ArrayDeque<String>()
+            folderIds.forEach { queue.addLast(it) }
+            while (queue.isNotEmpty()) {
+                val cur = queue.removeFirst()
+                curFolders.forEach { child ->
+                    if (child.parentId == cur && removedFolders.add(child.id)) {
+                        queue.addLast(child.id)
+                    }
+                }
+            }
+
+            val nextFolders = curFolders.filterNot { it.id in removedFolders }
+            val nextBookmarks = curBookmarks.filterNot {
+                it.id in bookmarkIds || (it.folderId != null && it.folderId in removedFolders)
+            }
+            prefs[keyBookmarkFolders] = json.encodeToString(nextFolders)
+            prefs[keyBookmarks] = json.encodeToString(nextBookmarks)
+        }
+    }
+
+    private fun nextChildPosition(
+        folders: List<BookmarkFolder>,
+        bookmarks: List<RufoxBookmark>,
+        parentId: String?
+    ): Int {
+        val validIds = folders.map { it.id }.toSet()
+        fun matches(pid: String?): Boolean {
+            return if (parentId == null) pid == null || pid !in validIds else pid == parentId
+        }
+        val maxF = folders.filter { matches(it.parentId) }.maxOfOrNull { it.position } ?: -1
+        val maxB = bookmarks.filter { matches(it.folderId) }.maxOfOrNull { it.position } ?: -1
+        val count = folders.count { matches(it.parentId) } + bookmarks.count { matches(it.folderId) }
+        return maxOf(maxOf(maxF, maxB) + 1, count)
+    }
+
     suspend fun mergeImportedBookmarks(
         importedFolders: List<BookmarkFolder>,
         importedBookmarks: List<RufoxBookmark>
@@ -192,19 +363,7 @@ class RufoxPreferencesRepository(private val context: Context) {
     }
 
     suspend fun deleteBookmarkFolder(folderId: String) {
-        context.rufoxDataStore.edit { prefs ->
-            val curFolders = decodeOrDefault<List<BookmarkFolder>>(prefs, keyBookmarkFolders, emptyList())
-            val curBookmarks = decodeOrDefault<List<RufoxBookmark>>(prefs, keyBookmarks, emptyList())
-            val parentId = curFolders.firstOrNull { it.id == folderId }?.parentId
-            val nextFolders = curFolders
-                .filterNot { it.id == folderId }
-                .map { if (it.parentId == folderId) it.copy(parentId = parentId) else it }
-            val nextBookmarks = curBookmarks.map {
-                if (it.folderId == folderId) it.copy(folderId = parentId) else it
-            }
-            prefs[keyBookmarkFolders] = json.encodeToString(nextFolders)
-            prefs[keyBookmarks] = json.encodeToString(nextBookmarks)
-        }
+        deleteBookmarkEntries(setOf(folderId), emptySet())
     }
 
     suspend fun addHistoryEntry(item: RufoxHistoryItem) {

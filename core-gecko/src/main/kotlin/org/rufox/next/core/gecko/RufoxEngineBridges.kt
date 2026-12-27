@@ -75,7 +75,11 @@ object RufoxDarkModeBridge {
 
         val wantDarkContent = settings.darkSitesEnabled || settings.themeMode != ThemeMode.LIGHT
         val contentOverride = if (wantDarkContent) 0 else 1
-        val darkBg = if (settings.themeMode == ThemeMode.AMOLED) "#000000" else "#15141A"
+        val darkBg = when (settings.themeMode) {
+            ThemeMode.AMOLED -> "#000000"
+            ThemeMode.LIGHT -> if (settings.darkSitesEnabled) "#121214" else "#F7F7FA"
+            ThemeMode.DARK -> "#15141A"
+        }
 
         runCatching {
             GeckoPreferenceController.setGeckoPref(
@@ -84,8 +88,18 @@ object RufoxDarkModeBridge {
                 GeckoPreferenceController.PREF_BRANCH_USER
             )
             GeckoPreferenceController.setGeckoPref(
+                "ui.systemUsesDarkTheme",
+                if (wantDarkContent) 1 else 0,
+                GeckoPreferenceController.PREF_BRANCH_USER
+            )
+            GeckoPreferenceController.setGeckoPref(
                 "nglayout.initialpaint.delay",
                 0,
+                GeckoPreferenceController.PREF_BRANCH_USER
+            )
+            GeckoPreferenceController.setGeckoPref(
+                "browser.display.background_color",
+                darkBg,
                 GeckoPreferenceController.PREF_BRANCH_USER
             )
             GeckoPreferenceController.setGeckoPref(
@@ -95,9 +109,37 @@ object RufoxDarkModeBridge {
             )
         }
 
-        ensureDarkReader(runtime)
-        ensureChromeDark(runtime)
+        if (useDarkReader) {
+            ensureDarkReader(runtime)
+            uninstallBuiltInIfPresent(runtime, CHROME_EXT_ID)
+            chromeInstalled = false
+            chromePort = null
+        } else if (useChromeLab) {
+            ensureChromeDark(runtime)
+            uninstallBuiltInIfPresent(runtime, EXT_ID)
+            installed = false
+            activePort = null
+        } else {
+            uninstallBuiltInIfPresent(runtime, EXT_ID)
+            uninstallBuiltInIfPresent(runtime, CHROME_EXT_ID)
+            installed = false
+            activePort = null
+            chromeInstalled = false
+            chromePort = null
+        }
         ensureBgMedia(runtime)
+    }
+
+    private fun uninstallBuiltInIfPresent(runtime: GeckoRuntime, extId: String) {
+        runtime.webExtensionController.list().accept(
+            { list ->
+                val target = list.orEmpty().firstOrNull { it.id == extId }
+                if (target != null) {
+                    runCatching { runtime.webExtensionController.uninstall(target) }
+                }
+            },
+            {}
+        )
     }
 
     private fun ensureDarkReader(runtime: GeckoRuntime) {
@@ -559,6 +601,42 @@ object RufoxGeckoPrefsBridge {
             runCatching {
                 GeckoPreferenceController.setGeckoPref(key, false, GeckoPreferenceController.PREF_BRANCH_USER)
             }
+        }
+        enforceWebExtensionRuntimePrefs()
+    }
+
+    fun enforceWebExtensionRuntimePrefs() {
+        runCatching {
+            GeckoPreferenceController.setGeckoPref(
+                "extensions.webextensions.early_background_wakeup_on_request",
+                true,
+                GeckoPreferenceController.PREF_BRANCH_USER
+            )
+            GeckoPreferenceController.setGeckoPref(
+                "extensions.webextensions.background-delayed-startup",
+                false,
+                GeckoPreferenceController.PREF_BRANCH_USER
+            )
+            GeckoPreferenceController.setGeckoPref(
+                "extensions.webextOptionalPermissionPrompts",
+                true,
+                GeckoPreferenceController.PREF_BRANCH_USER
+            )
+            GeckoPreferenceController.setGeckoPref(
+                "extensions.strictCompatibility",
+                false,
+                GeckoPreferenceController.PREF_BRANCH_USER
+            )
+            GeckoPreferenceController.setGeckoPref(
+                "extensions.quarantinedDomains.enabled",
+                false,
+                GeckoPreferenceController.PREF_BRANCH_USER
+            )
+            GeckoPreferenceController.setGeckoPref(
+                "extensions.webextensions.restrictedDomains",
+                "",
+                GeckoPreferenceController.PREF_BRANCH_USER
+            )
         }
     }
 

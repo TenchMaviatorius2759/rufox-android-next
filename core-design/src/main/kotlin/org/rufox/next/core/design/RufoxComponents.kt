@@ -2,6 +2,8 @@ package org.rufox.next.core.design
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -10,6 +12,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,11 +31,13 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
@@ -43,19 +48,29 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.toRect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 
 object RufoxShapes {
@@ -65,7 +80,7 @@ object RufoxShapes {
     val SheetCompact = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     val Pill = CircleShape
 
-    fun segmented(index: Int, count: Int): Shape {
+    fun segmented(index: Int, count: Int): RoundedCornerShape {
         val outer = 20.dp
         val inner = 6.dp
         return when {
@@ -74,6 +89,44 @@ object RufoxShapes {
             index == count - 1 -> RoundedCornerShape(topStart = inner, topEnd = inner, bottomStart = outer, bottomEnd = outer)
             else -> RoundedCornerShape(inner)
         }
+    }
+}
+
+private class ExpressiveMorphShape(
+    private val base: CornerBasedShape,
+    private val morphFraction: Float,
+    private val targetRadiusDp: Dp = 14.dp
+) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density
+    ): Outline {
+        if (morphFraction <= 0.001f) {
+            return base.createOutline(size, layoutDirection, density)
+        }
+        val targetPx = with(density) { targetRadiusDp.toPx() }.coerceAtMost(size.minDimension / 2f)
+        val ts = base.topStart.toPx(size, density)
+        val te = base.topEnd.toPx(size, density)
+        val be = base.bottomEnd.toPx(size, density)
+        val bs = base.bottomStart.toPx(size, density)
+        val mts = ts + (targetPx - ts) * morphFraction
+        val mte = te + (targetPx - te) * morphFraction
+        val mbe = be + (targetPx - be) * morphFraction
+        val mbs = bs + (targetPx - bs) * morphFraction
+        val tl = if (layoutDirection == LayoutDirection.Ltr) mts else mte
+        val tr = if (layoutDirection == LayoutDirection.Ltr) mte else mts
+        val br = if (layoutDirection == LayoutDirection.Ltr) mbe else mbs
+        val bl = if (layoutDirection == LayoutDirection.Ltr) mbs else mbe
+        return Outline.Rounded(
+            RoundRect(
+                rect = size.toRect(),
+                topLeft = CornerRadius(tl, tl),
+                topRight = CornerRadius(tr, tr),
+                bottomRight = CornerRadius(br, br),
+                bottomLeft = CornerRadius(bl, bl)
+            )
+        )
     }
 }
 
@@ -159,10 +212,31 @@ fun RufoxSegmentedRow(
     trailing: (@Composable () -> Unit)? = null,
     showChevron: Boolean = false,
     hapticsEnabled: Boolean = true,
-    onClick: (() -> Unit)? = null
+    onClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
 ) {
     val view = LocalView.current
     val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val morphFraction by animateFloatAsState(
+        targetValue = if (pressed && onClick != null) 1f else 0f,
+        animationSpec = RufoxMotion.effectsSpec(130),
+        label = "rufoxRowCornerMorph"
+    )
+    val animatedBg by animateColorAsState(
+        targetValue = if (pressed && onClick != null) {
+            lerp(containerColor, MaterialTheme.colorScheme.surfaceContainerHighest, 0.45f)
+        } else {
+            containerColor
+        },
+        animationSpec = RufoxMotion.effectsSpec(130),
+        label = "rufoxRowSurfaceMorph"
+    )
+    val effectiveShape = if (shape is CornerBasedShape && morphFraction > 0.001f) {
+        ExpressiveMorphShape(shape, morphFraction)
+    } else {
+        shape
+    }
     val clickableModifier = if (onClick != null) {
         Modifier.clickable(
             interactionSource = interactionSource,
@@ -176,11 +250,11 @@ fun RufoxSegmentedRow(
     }
 
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .rufoxPressScale(interactionSource, pressedScale = 0.985f)
-            .clip(shape)
-            .background(containerColor)
+            .rufoxPressScale(interactionSource, pressedScale = 0.988f)
+            .clip(effectiveShape)
+            .background(animatedBg)
             .then(clickableModifier)
             .defaultMinSize(minHeight = 56.dp)
             .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -267,6 +341,18 @@ fun RufoxSwitchRow(
             Switch(
                 checked = checked,
                 onCheckedChange = onCheckedChange,
+                thumbContent = if (checked) {
+                    {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(SwitchDefaults.IconSize)
+                        )
+                    }
+                } else {
+                    null
+                },
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                     checkedTrackColor = MaterialTheme.colorScheme.primary,

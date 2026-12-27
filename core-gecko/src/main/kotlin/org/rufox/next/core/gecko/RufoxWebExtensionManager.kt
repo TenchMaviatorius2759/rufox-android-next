@@ -189,7 +189,14 @@ object RufoxWebExtensionManager {
 
             override fun onOptionalPermissionsChanged(extension: WebExtension) {
                 if (isUserExtension(extension)) {
-                    extensions[extension.id] = extension
+                    registerUserExtension(extension)
+                    bumpRevision()
+                }
+            }
+
+            override fun onAllowedInPrivateBrowsingChanged(extension: WebExtension) {
+                if (isUserExtension(extension)) {
+                    registerUserExtension(extension)
                     bumpRevision()
                 }
             }
@@ -490,6 +497,7 @@ object RufoxWebExtensionManager {
         tabBridge?.getAllOpenSessions()?.forEach { (tabId, session) ->
             attachSessionDelegatesForExtension(ext, session, tabId)
         }
+        tabBridge?.ensureActiveWebTabMarked()
     }
 
     private fun openPopupForExtension(
@@ -548,6 +556,20 @@ object RufoxWebExtensionManager {
                     if (prev == null || prev.badgeText != action.badgeText || prev.enabled != action.enabled) {
                         bumpRevision()
                     }
+                }
+
+                override fun onTogglePopup(
+                    extension: WebExtension,
+                    action: WebExtension.Action
+                ): GeckoResult<GeckoSession>? {
+                    return openPopupForExtension(extension, isToggle = true)
+                }
+
+                override fun onOpenPopup(
+                    extension: WebExtension,
+                    action: WebExtension.Action
+                ): GeckoResult<GeckoSession>? {
+                    return openPopupForExtension(extension, isToggle = false)
                 }
             })
         }

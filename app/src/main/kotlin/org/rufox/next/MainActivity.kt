@@ -70,6 +70,8 @@ class MainActivity : ComponentActivity() {
     private var pendingWebPrompt by mutableStateOf<WebPromptRequest?>(null)
     private var pendingExtensionOptionsUrl by mutableStateOf<String?>(null)
     private var popupRouteRequest by mutableIntStateOf(0)
+    private var activeScrollY by mutableIntStateOf(0)
+    private var currentSurfaceColorArgb by mutableIntStateOf(Color.parseColor("#15141A"))
     private var isInPipMode by mutableStateOf(false)
     private var latestMediaState by mutableStateOf(MediaPlaybackState())
     private var notifPermissionRequested: Boolean = false
@@ -97,6 +99,7 @@ class MainActivity : ComponentActivity() {
             }
         )
         val runtime = RufoxGeckoRuntime.getOrCreate(applicationContext, BrowserSettings())
+        RufoxGeckoPrefsBridge.enforceZeroTelemetry()
         RufoxNotificationHub.attachWebNotificationDelegate(applicationContext, runtime)
 
         tabController = RufoxTabController(
@@ -145,6 +148,9 @@ class MainActivity : ComponentActivity() {
                     requestPostNotificationsIfNeeded()
                 }
                 RufoxNotificationHub.updateMediaNotification(applicationContext, mediaState)
+            },
+            onActiveScrollChanged = { scrollY ->
+                activeScrollY = scrollY
             },
             onPersistSession = { session ->
                 lifecycleScope.launch {
@@ -284,7 +290,10 @@ class MainActivity : ComponentActivity() {
                     ThemeMode.LIGHT -> "#F7F7FA"
                     ThemeMode.DARK -> "#15141A"
                 }
-                window.decorView.setBackgroundColor(Color.parseColor(bgHex))
+                val bgInt = Color.parseColor(bgHex)
+                currentSurfaceColorArgb = bgInt
+                window.decorView.setBackgroundColor(bgInt)
+                tabController.updateSurfaceClearColor(bgInt)
                 RufoxGeckoRuntime.applyRuntimeSettings(runtime, stored.settings)
                 RufoxDarkModeBridge.syncSettings(runtime, stored.settings)
                 tabController.syncMediaSettings(stored.settings.backgroundMediaPlayback)
@@ -320,6 +329,8 @@ class MainActivity : ComponentActivity() {
                 tabController = tabController,
                 siteCleaner = siteCleaner,
                 activeExtensionPopup = activeExtensionPopup,
+                activeScrollY = activeScrollY,
+                surfaceColorArgb = currentSurfaceColorArgb,
                 isInPipMode = isInPipMode,
                 pendingExternalUrl = pendingExternalUrl,
                 launchAction = launchAction,

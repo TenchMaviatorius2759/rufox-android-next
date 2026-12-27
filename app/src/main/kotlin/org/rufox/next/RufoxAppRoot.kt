@@ -101,7 +101,6 @@ import org.rufox.next.core.gecko.RufoxSiteCleaner
 import org.rufox.next.core.gecko.RufoxTabController
 import org.rufox.next.core.gecko.RufoxWebExtensionManager
 import org.rufox.next.core.model.BackupExportSelection
-import org.rufox.next.core.model.BookmarkFolder
 import org.rufox.next.core.model.ContextMenuData
 import org.rufox.next.core.model.DomainCookieGroup
 import org.rufox.next.core.model.ExportedGeckoPref
@@ -193,6 +192,8 @@ fun RufoxAppRoot(
     tabController: RufoxTabController,
     siteCleaner: RufoxSiteCleaner,
     activeExtensionPopup: ActiveExtensionPopup?,
+    activeScrollY: Int = 0,
+    surfaceColorArgb: Int = 0xFF15141A.toInt(),
     isInPipMode: Boolean = false,
     pendingExternalUrl: String?,
     launchAction: String?,
@@ -851,6 +852,9 @@ fun RufoxAppRoot(
                     containers = stored.containers,
                     tabCount = engineState.normalTabCount,
                     swipeEnabled = stored.settings.swipeToolbarToSwitchTabs,
+                    collapseToolbarOnScroll = stored.settings.collapseToolbarOnScroll,
+                    activeScrollY = activeScrollY,
+                    surfaceColorArgb = surfaceColorArgb,
                     hapticsEnabled = stored.settings.hapticsEnabled,
                     isFullscreen = engineState.isInFullscreen,
                     isInPipMode = isInPipMode,
@@ -1575,24 +1579,41 @@ fun RufoxAppRoot(
                                     SettingsDestination.BOOKMARKS -> BookmarksScreen(
                                         folders = stored.bookmarkFolders,
                                         bookmarks = stored.bookmarks,
+                                        sortOrder = stored.settings.bookmarkSortOrder,
                                         statusMessage = bookmarksStatus,
                                         listState = listState,
                                         hapticsEnabled = stored.settings.hapticsEnabled,
                                         onOpenUrl = { url -> openUrlInContext(url, homeIsPrivate, homeContainerId) },
+                                        onOpenUrls = { urls, isPriv ->
+                                            urls.forEachIndexed { idx, raw ->
+                                                val resolved = RufoxUrlResolver.resolveInput(raw, activeEngine)
+                                                val ctxId = if (isPriv) null else RufoxUrlResolver.findAutoContainerId(resolved, stored.containers)
+                                                tabController.openNewTab(
+                                                    url = resolved,
+                                                    isPrivate = isPriv,
+                                                    contextId = ctxId,
+                                                    desktopMode = stored.settings.sitePermissions.alwaysDesktopSite,
+                                                    select = idx == urls.lastIndex
+                                                )
+                                            }
+                                            if (urls.isNotEmpty()) {
+                                                navigate(AppRoute.Browser)
+                                            }
+                                        },
+                                        onCopyUrl = { url ->
+                                            copyToClipboard(url)
+                                            bookmarksStatus = "Ссылка скопирована"
+                                        },
+                                        onShareUrl = { url -> shareText(url) },
+                                        onChangeSortOrder = { order ->
+                                            scope.launch {
+                                                repository.updateSettings { it.copy(bookmarkSortOrder = order) }
+                                            }
+                                        },
                                         onAddBookmark = { title, rawUrl, folderId ->
                                             val resolved = RufoxUrlResolver.resolveInput(rawUrl, activeEngine)
                                             scope.launch {
-                                                repository.updateBookmarks { list ->
-                                                    listOf(
-                                                        RufoxBookmark(
-                                                            id = UUID.randomUUID().toString(),
-                                                            title = title,
-                                                            url = resolved,
-                                                            folderId = folderId,
-                                                            createdAt = System.currentTimeMillis()
-                                                        )
-                                                    ) + list
-                                                }
+                                                repository.addBookmarkEntry(title, resolved, folderId)
                                             }
                                         },
                                         onUpdateBookmark = { id, title, rawUrl, folderId ->
@@ -1605,45 +1626,9 @@ fun RufoxAppRoot(
                                                 }
                                             }
                                         },
-                                        onDeleteBookmark = { id ->
-                                            scope.launch { repository.updateBookmarks { list -> list.filterNot { it.id == id } } }
-                                        },
-                                        onMoveBookmarkToFolder = { bmId, folderId ->
-                                            scope.launch {
-                                                repository.updateBookmarks { list ->
-                                                    list.map { if (it.id == bmId) it.copy(folderId = folderId) else it }
-                                                }
-                                            }
-                                        },
-                                        onReorderBookmark = { draggedId, targetId, insertAfter ->
-                                            scope.launch {
-                                                repository.updateBookmarks { list ->
-                                                    val mutable = list.toMutableList()
-                                                    val fromIdx = mutable.indexOfFirst { it.id == draggedId }
-                                                    val targetIdxRaw = mutable.indexOfFirst { it.id == targetId }
-                                                    if (fromIdx in mutable.indices && targetIdxRaw in mutable.indices) {
-                                                        val targetFolder = mutable[targetIdxRaw].folderId
-                                                        val moved = mutable.removeAt(fromIdx).copy(folderId = targetFolder)
-                                                        val targetIdx = mutable.indexOfFirst { it.id == targetId }
-                                                        val insertIdx = (if (insertAfter) targetIdx + 1 else targetIdx).coerceIn(0, mutable.size)
-                                                        mutable.add(insertIdx, moved)
-                                                    }
-                                                    mutable
-                                                }
-                                            }
-                                        },
                                         onAddFolder = { name, parentId ->
                                             scope.launch {
-                                                repository.updateBookmarksAndFolders(
-                                                    transformFolders = {
-                                                        it + BookmarkFolder(
-                                                            id = UUID.randomUUID().toString(),
-                                                            name = name,
-                                                            parentId = parentId
-                                                        )
-                                                    },
-                                                    transformBookmarks = { it }
-                                                )
+                                                repository.addBookmarkFolderEntry(name, parentId)
                                             }
                                         },
                                         onRenameFolder = { folderId, name ->
@@ -1656,57 +1641,19 @@ fun RufoxAppRoot(
                                                 )
                                             }
                                         },
-                                        onMoveFolderToParent = { folderId, newParentId ->
+                                        onCommitOrder = { parentFolderId, orderedEntries ->
                                             scope.launch {
-                                                repository.updateBookmarksAndFolders(
-                                                    transformFolders = { list ->
-                                                        val byId = list.associateBy { it.id }
-                                                        var cur = newParentId
-                                                        var cycle = false
-                                                        var guard = 0
-                                                        while (cur != null && guard < 64) {
-                                                            if (cur == folderId) {
-                                                                cycle = true
-                                                                break
-                                                            }
-                                                            cur = byId[cur]?.parentId
-                                                            guard += 1
-                                                        }
-                                                        if (cycle) {
-                                                            list
-                                                        } else {
-                                                            list.map {
-                                                                if (it.id == folderId) it.copy(parentId = newParentId) else it
-                                                            }
-                                                        }
-                                                    },
-                                                    transformBookmarks = { it }
-                                                )
+                                                repository.commitBookmarkOrder(parentFolderId, orderedEntries)
                                             }
                                         },
-                                        onReorderFolder = { draggedId, targetId, insertAfter ->
+                                        onMoveEntries = { folderIds, bookmarkIds, targetFolderId ->
                                             scope.launch {
-                                                repository.updateBookmarksAndFolders(
-                                                    transformFolders = { list ->
-                                                        val mutable = list.toMutableList()
-                                                        val fromIdx = mutable.indexOfFirst { it.id == draggedId }
-                                                        val targetIdxRaw = mutable.indexOfFirst { it.id == targetId }
-                                                        if (fromIdx in mutable.indices && targetIdxRaw in mutable.indices) {
-                                                            val targetParent = mutable[targetIdxRaw].parentId
-                                                            val moved = mutable.removeAt(fromIdx).copy(parentId = targetParent)
-                                                            val targetIdx = mutable.indexOfFirst { it.id == targetId }
-                                                            val insertIdx = (if (insertAfter) targetIdx + 1 else targetIdx).coerceIn(0, mutable.size)
-                                                            mutable.add(insertIdx, moved)
-                                                        }
-                                                        mutable
-                                                    },
-                                                    transformBookmarks = { it }
-                                                )
+                                                repository.moveBookmarkEntries(folderIds, bookmarkIds, targetFolderId)
                                             }
                                         },
-                                        onDeleteFolder = { folderId ->
+                                        onDeleteEntries = { folderIds, bookmarkIds ->
                                             scope.launch {
-                                                repository.deleteBookmarkFolder(folderId)
+                                                repository.deleteBookmarkEntries(folderIds, bookmarkIds)
                                             }
                                         },
                                         onExportBookmarksHtml = {

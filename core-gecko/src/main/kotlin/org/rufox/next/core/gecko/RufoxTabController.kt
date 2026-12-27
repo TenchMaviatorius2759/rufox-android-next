@@ -73,15 +73,28 @@ class RufoxTabController(
     private val onExternalDownload: (PendingDownloadRequest) -> Unit,
     private val onWebPrompt: (WebPromptRequest) -> Unit = {},
     private val onMediaPlaybackChanged: (MediaPlaybackState) -> Unit = {},
+    private val onActiveScrollChanged: (scrollY: Int) -> Unit = {},
     private val onPersistSession: (PersistedSessionState) -> Unit
 ) {
     private val sessions = LinkedHashMap<String, GeckoSession>()
     private val committedUrls = LinkedHashMap<String, String>()
+    private var lastMarkedActiveTabId: String? = null
     private val _state = MutableStateFlow(BrowserEngineState())
     val state: StateFlow<BrowserEngineState> = _state.asStateFlow()
     private var restored = false
     private var activeMediaSession: MediaSession? = null
     private var currentMediaState: MediaPlaybackState = MediaPlaybackState()
+    @Volatile
+    private var clearColorArgb: Int = 0xFF15141A.toInt()
+
+    fun updateSurfaceClearColor(colorArgb: Int) {
+        clearColorArgb = colorArgb
+        sessions.values.forEach { session ->
+            if (session.isOpen) {
+                runCatching { session.compositorController.setClearColor(colorArgb) }
+            }
+        }
+    }
 
     fun getSession(tabId: String?): GeckoSession? {
         if (tabId == null) return null
@@ -91,9 +104,12 @@ class RufoxTabController(
         val created = createAndAttachSession(tab)
         sessions[tabId] = created
         created.open(runtime)
+        created.compositorController.setClearColor(clearColorArgb)
         val isActive = tabId == _state.value.activeTabId
         created.setActive(isActive)
-        runtime.webExtensionController.setTabActive(created, isActive)
+        if (isActive) {
+            runtime.webExtensionController.setTabActive(created, true)
+        }
         val canLoad = RufoxUrlResolver.isSafeNavigableUrl(tab.url) || RufoxUrlResolver.isSafeExtensionPageUrl(tab.url)
         if (tab.url.isNotBlank() && tab.url != "about:blank" && canLoad) {
             created.loadUri(tab.url)
@@ -143,9 +159,7 @@ class RufoxTabController(
         val session = createAndAttachSession(tab)
         sessions[tabId] = session
         session.open(runtime)
-        if (safeUrl.isNotBlank() && safeUrl != "about:blank") {
-            session.loadUri(safeUrl)
-        }
+        session.compositorController.setClearColor(clearColorArgb)
         _state.update { cur ->
             cur.copy(
                 tabs = cur.tabs + tab,
@@ -154,6 +168,11 @@ class RufoxTabController(
         }
         if (select) {
             updateSessionActivity(tabId)
+        } else {
+            session.setActive(false)
+        }
+        if (safeUrl.isNotBlank() && safeUrl != "about:blank") {
+            session.loadUri(safeUrl)
         }
         persistCurrent()
         return tab
@@ -655,6 +674,7 @@ class RufoxTabController(
     }
 
     private fun updateSessionActivity(activeId: String?) {
+        lastMarkedActiveTabId = activeId
         sessions.forEach { (id, session) ->
             if (session.isOpen) {
                 val active = id == activeId
@@ -1126,8 +1146,14 @@ class RufoxTabController(
 
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
+                if (url == "about:blank" && !committedUrls[tabId].isNullOrBlank() && committedUrls[tabId] != "about:blank") {
+                    return
+                }
                 if (tabId == _state.value.activeTabId) {
-                    updateSessionActivity(tabId)
+                    onActiveScrollChanged(0)
+                    if (lastMarkedActiveTabId != tabId) {
+                        updateSessionActivity(tabId)
+                    }
                 }
                 updateTab(tabId) { it.copy(url = url, isLoading = true, progress = 10) }
             }
@@ -1208,6 +1234,14 @@ class RufoxTabController(
             }
         }
 
+        session.scrollDelegate = object : GeckoSession.ScrollDelegate {
+            override fun onScrollChanged(session: GeckoSession, scrollX: Int, scrollY: Int) {
+                if (tabId == _state.value.activeTabId) {
+                    onActiveScrollChanged(scrollY)
+                }
+            }
+        }
+
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLocationChange(
                 session: GeckoSession,
@@ -1216,10 +1250,11 @@ class RufoxTabController(
                 hasUserGesture: Boolean
             ) {
                 if (!url.isNullOrBlank()) {
-                    committedUrls[tabId] = url
-                    if (tabId == _state.value.activeTabId) {
-                        updateSessionActivity(tabId)
+                    val prevCommitted = committedUrls[tabId]
+                    if (url == "about:blank" && !prevCommitted.isNullOrBlank() && prevCommitted != "about:blank") {
+                        return
                     }
+                    committedUrls[tabId] = url
                     updateTab(tabId) { current ->
                         val fallbackTitle = RufoxUrlResolver.extractHost(url).ifEmpty { current.title }
                         current.copy(
@@ -1243,7 +1278,14 @@ class RufoxTabController(
                 session: GeckoSession,
                 request: GeckoSession.NavigationDelegate.LoadRequest
             ): GeckoResult<AllowOrDeny> {
-                session.settings.setUseTrackingProtection(isTrackingEnabledForUrl(request.uri))
+                if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_CURRENT &&
+                    (request.uri.startsWith("http://") || request.uri.startsWith("https://"))
+                ) {
+                    val desired = isTrackingEnabledForUrl(request.uri)
+                    if (session.settings.useTrackingProtection != desired) {
+                        session.settings.setUseTrackingProtection(desired)
+                    }
+                }
                 return GeckoResult.fromValue(AllowOrDeny.ALLOW)
             }
 

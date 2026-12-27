@@ -259,10 +259,21 @@ data class HomeFolder(
 )
 
 @Serializable
+enum class BookmarkSortOrder(val label: String) {
+    POSITIONAL("Свой порядок"),
+    NEWEST("Сначала новые"),
+    OLDEST("Сначала старые"),
+    A_TO_Z("От А до Я"),
+    Z_TO_A("От Я до А")
+}
+
+@Serializable
 data class BookmarkFolder(
     val id: String,
     val name: String,
-    val parentId: String? = null
+    val parentId: String? = null,
+    val position: Int = 0,
+    val createdAt: Long = 0L
 )
 
 @Serializable
@@ -272,6 +283,7 @@ data class RufoxBookmark(
     val url: String,
     val folderId: String? = null,
     val folderName: String = "",
+    val position: Int = 0,
     val createdAt: Long = 0L
 )
 
@@ -323,6 +335,7 @@ data class BrowserSettings(
     val backgroundMediaPlayback: Boolean = true,
     val pictureInPictureEnabled: Boolean = true,
     val tabsViewMode: TabsViewMode = TabsViewMode.LIST,
+    val bookmarkSortOrder: BookmarkSortOrder = BookmarkSortOrder.POSITIONAL,
     val search: SearchSettings = SearchSettings(),
     val translator: TranslatorConfig = TranslatorConfig(),
     val homeTileScalePercent: Int = 100,
