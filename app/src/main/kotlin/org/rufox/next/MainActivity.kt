@@ -26,7 +26,9 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.GeckoSession
 import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.gecko.PendingDownloadRequest
@@ -40,6 +42,7 @@ import org.rufox.next.core.gecko.RufoxTabController
 import org.rufox.next.core.gecko.RufoxWebExtensionManager
 import org.rufox.next.core.model.BrowserSettings
 import org.rufox.next.core.model.ContextMenuData
+import org.rufox.next.core.model.DownloadStatus
 import org.rufox.next.core.model.MediaPlaybackState
 import org.rufox.next.core.model.PendingExtensionInstallPrompt
 import org.rufox.next.core.model.RufoxDownloadItem
@@ -49,6 +52,7 @@ import org.rufox.next.core.model.WebPromptRequest
 import org.rufox.next.core.storage.RufoxDownloadManager
 import org.rufox.next.core.storage.RufoxPreferencesRepository
 import org.rufox.next.core.storage.StoredBrowserData
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     private lateinit var repository: RufoxPreferencesRepository
@@ -124,22 +128,7 @@ class MainActivity : ComponentActivity() {
                 pendingContextMenu = data
             },
             onExternalDownload = { req ->
-                val cfg = currentSettings.downloads
-                if (cfg.externalManager && (req.url.startsWith("http://") || req.url.startsWith("https://"))) {
-                    runCatching { req.body?.close() }
-                    downloadManager.handoffExternalManager(req.url, req.mimeType)
-                } else if (cfg.askBeforeDownload) {
-                    runCatching { pendingDownload?.body?.close() }
-                    pendingDownload = req
-                } else {
-                    downloadManager.enqueueStreamDownload(
-                        url = req.url,
-                        fileName = req.fileName,
-                        mimeType = req.mimeType,
-                        totalBytes = req.totalBytes,
-                        body = req.body
-                    )
-                }
+                handleIncomingDownload(req, onFinished = null)
             },
             onWebPrompt = { request ->
                 pendingWebPrompt = request
@@ -209,6 +198,20 @@ class MainActivity : ComponentActivity() {
 
                 override fun onOpenOptionsPageUrl(url: String) {
                     pendingExtensionOptionsUrl = url
+                }
+
+                override fun onExtensionDownloadReady(
+                    request: PendingDownloadRequest,
+                    onFinished: (completed: Boolean, totalBytes: Long, fileName: String, mimeType: String) -> Unit
+                ) {
+                    handleIncomingDownload(request) { item ->
+                        onFinished(
+                            item.status == DownloadStatus.COMPLETED,
+                            item.downloadedBytes,
+                            item.fileName,
+                            item.mimeType
+                        )
+                    }
                 }
             },
             onInstallPrompt = { prompt ->
@@ -351,7 +354,7 @@ class MainActivity : ComponentActivity() {
                 onClearExtensionError = { pendingExtensionError = null },
                 onClearPendingDownload = { closeStream ->
                     if (closeStream) {
-                        runCatching { pendingDownload?.body?.close() }
+                        disposePendingDownload(pendingDownload)
                     }
                     pendingDownload = null
                 },
@@ -426,8 +429,78 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent)
     }
 
+    private fun disposePendingDownload(req: PendingDownloadRequest?) {
+        if (req == null) return
+        runCatching { req.body?.close() }
+        val spool = req.spoolFilePath
+        if (!spool.isNullOrBlank()) {
+            runCatching { File(spool).delete() }
+        }
+    }
+
+    private fun handleIncomingDownload(
+        req: PendingDownloadRequest,
+        onFinished: ((RufoxDownloadItem) -> Unit)?
+    ) {
+        val cfg = currentSettings.downloads
+        val isHttp = req.url.startsWith("http://") || req.url.startsWith("https://")
+        val isInlineExport = req.url.startsWith("blob:", ignoreCase = true) ||
+            req.url.startsWith("data:", ignoreCase = true)
+
+        if (cfg.externalManager && isHttp && onFinished == null) {
+            disposePendingDownload(req)
+            downloadManager.handoffExternalManager(req.url, req.mimeType)
+            return
+        }
+
+        if (isInlineExport) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                val spooled = downloadManager.spoolToCacheFile(req.url, req.body)
+                val exactBytes = spooled?.length() ?: req.totalBytes
+                val prepared = req.copy(
+                    totalBytes = exactBytes,
+                    body = null,
+                    spoolFilePath = spooled?.absolutePath
+                )
+                withContext(Dispatchers.Main) {
+                    val shouldAsk = cfg.askBeforeDownload && !prepared.skipConfirmation && onFinished == null
+                    if (shouldAsk) {
+                        disposePendingDownload(pendingDownload)
+                        pendingDownload = prepared
+                    } else {
+                        downloadManager.enqueueStreamDownload(
+                            url = prepared.url,
+                            fileName = prepared.fileName,
+                            mimeType = prepared.mimeType,
+                            totalBytes = prepared.totalBytes,
+                            body = null,
+                            spoolFilePath = prepared.spoolFilePath,
+                            onFinished = onFinished
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        if (cfg.askBeforeDownload && !req.skipConfirmation && onFinished == null) {
+            disposePendingDownload(pendingDownload)
+            pendingDownload = req
+        } else {
+            downloadManager.enqueueStreamDownload(
+                url = req.url,
+                fileName = req.fileName,
+                mimeType = req.mimeType,
+                totalBytes = req.totalBytes,
+                body = req.body,
+                spoolFilePath = req.spoolFilePath,
+                onFinished = onFinished
+            )
+        }
+    }
+
     override fun onDestroy() {
-        runCatching { pendingDownload?.body?.close() }
+        disposePendingDownload(pendingDownload)
         if (isFinishing) {
             RufoxWebExtensionManager.closePopup()
             RufoxNotificationHub.updateMediaNotification(applicationContext, MediaPlaybackState())

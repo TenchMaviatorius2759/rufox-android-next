@@ -1,5 +1,7 @@
 package org.rufox.next.core.gecko
 
+import android.os.Handler
+import android.os.Looper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -8,12 +10,19 @@ import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoWebExecutor
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebExtensionController
+import org.mozilla.geckoview.WebResponse
 import org.rufox.next.core.model.ExtensionMetaRecord
 import org.rufox.next.core.model.InstalledExtensionInfo
 import org.rufox.next.core.model.PendingExtensionInstallPrompt
+import java.net.URI
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 data class ActiveExtensionPopup(
     val extensionId: String,
@@ -32,6 +41,10 @@ interface RufoxExtensionTabBridge {
     fun closeTabById(tabId: String): Boolean
     fun onExtensionRequestsBrowserRoute()
     fun onOpenOptionsPageUrl(url: String)
+    fun onExtensionDownloadReady(
+        request: PendingDownloadRequest,
+        onFinished: (completed: Boolean, totalBytes: Long, fileName: String, mimeType: String) -> Unit
+    )
 }
 
 object RufoxWebExtensionManager {
@@ -52,6 +65,9 @@ object RufoxWebExtensionManager {
 
     private val _activePopup = MutableStateFlow<ActiveExtensionPopup?>(null)
     val activePopup: StateFlow<ActiveExtensionPopup?> = _activePopup.asStateFlow()
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val nextExtDownloadId = AtomicInteger(1000)
 
     @Volatile
     private var boundRuntime: GeckoRuntime? = null
@@ -487,6 +503,137 @@ object RufoxWebExtensionManager {
             }
         })
 
+        ext.setDownloadDelegate(object : WebExtension.DownloadDelegate {
+            override fun onDownload(
+                source: WebExtension,
+                request: WebExtension.DownloadRequest
+            ): GeckoResult<WebExtension.DownloadInitData>? {
+                val rt = boundRuntime ?: return null
+                val bridge = tabBridge ?: return null
+                val uri = request.request.uri
+                val lowerUri = uri.trim().lowercase(Locale.ROOT)
+                val allowed = lowerUri.startsWith("http://") ||
+                    lowerUri.startsWith("https://") ||
+                    lowerUri.startsWith("blob:") ||
+                    lowerUri.startsWith("data:")
+                if (!allowed) return null
+                val extDownload = runCatching {
+                    rt.webExtensionController.createDownload(nextExtDownloadId.getAndIncrement())
+                }.getOrNull() ?: return null
+                val startTime = System.currentTimeMillis()
+                val requestedName = request.filename
+                    ?.replace('\\', '/')
+                    ?.substringAfterLast('/')
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                val initialName = requestedName ?: guessFileNameFromUri(uri, "application/octet-stream", "extension-export")
+                val initInfo = buildExtensionDownloadInfo(
+                    fileName = initialName,
+                    mimeType = "application/octet-stream",
+                    bytesReceived = 0L,
+                    totalBytes = -1L,
+                    startTime = startTime,
+                    endTime = null,
+                    state = WebExtension.Download.STATE_IN_PROGRESS,
+                    errorCode = null,
+                    fileExists = false
+                )
+
+                fun markInterrupted(errorCode: Int) {
+                    mainHandler.post {
+                        runCatching {
+                            extDownload.update(
+                                buildExtensionDownloadInfo(
+                                    fileName = initialName,
+                                    mimeType = "application/octet-stream",
+                                    bytesReceived = 0L,
+                                    totalBytes = -1L,
+                                    startTime = startTime,
+                                    endTime = System.currentTimeMillis(),
+                                    state = WebExtension.Download.STATE_INTERRUPTED,
+                                    errorCode = errorCode,
+                                    fileExists = false
+                                )
+                            )
+                        }
+                    }
+                }
+
+                runCatching {
+                    GeckoWebExecutor(rt).fetch(request.request, request.downloadFlags).accept(
+                        { resp ->
+                            if (resp == null) {
+                                markInterrupted(WebExtension.Download.INTERRUPT_REASON_NETWORK_FAILED)
+                                return@accept
+                            }
+                            if (!request.allowHttpErrors && resp.statusCode >= 400 &&
+                                (lowerUri.startsWith("http://") || lowerUri.startsWith("https://"))
+                            ) {
+                                runCatching { resp.body?.close() }
+                                markInterrupted(WebExtension.Download.INTERRUPT_REASON_SERVER_FAILED)
+                                return@accept
+                            }
+                            val mime = resp.headers.entries
+                                .firstOrNull { it.key.equals("content-type", ignoreCase = true) }
+                                ?.value
+                                ?.substringBefore(';')
+                                ?.trim()
+                                ?.lowercase(Locale.ROOT)
+                                ?: "application/octet-stream"
+                            val contentLength = resp.headers.entries
+                                .firstOrNull { it.key.equals("content-length", ignoreCase = true) }
+                                ?.value
+                                ?.toLongOrNull()
+                                ?: -1L
+                            val finalName = requestedName ?: extractWebResponseFileName(resp, mime, "extension-export")
+                            val pending = PendingDownloadRequest(
+                                url = resp.uri.ifBlank { uri },
+                                fileName = finalName,
+                                mimeType = mime,
+                                totalBytes = contentLength,
+                                body = resp.body,
+                                skipConfirmation = !request.saveAs
+                            )
+                            bridge.onExtensionDownloadReady(pending) { completed, savedBytes, savedName, savedMime ->
+                                mainHandler.post {
+                                    runCatching {
+                                        extDownload.update(
+                                            buildExtensionDownloadInfo(
+                                                fileName = savedName.ifBlank { finalName },
+                                                mimeType = savedMime.ifBlank { mime },
+                                                bytesReceived = savedBytes,
+                                                totalBytes = savedBytes,
+                                                startTime = startTime,
+                                                endTime = System.currentTimeMillis(),
+                                                state = if (completed) {
+                                                    WebExtension.Download.STATE_COMPLETE
+                                                } else {
+                                                    WebExtension.Download.STATE_INTERRUPTED
+                                                },
+                                                errorCode = if (completed) {
+                                                    null
+                                                } else {
+                                                    WebExtension.Download.INTERRUPT_REASON_FILE_FAILED
+                                                },
+                                                fileExists = completed
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        {
+                            markInterrupted(WebExtension.Download.INTERRUPT_REASON_NETWORK_FAILED)
+                        }
+                    )
+                }.onFailure {
+                    markInterrupted(WebExtension.Download.INTERRUPT_REASON_NETWORK_INVALID_REQUEST)
+                }
+
+                return GeckoResult.fromValue(WebExtension.DownloadInitData(extDownload, initInfo))
+            }
+        })
+
         tabBridge?.getAllOpenSessions()?.forEach { (tabId, session) ->
             attachSessionDelegatesForExtension(ext, session, tabId)
         }
@@ -651,7 +798,89 @@ object RufoxWebExtensionManager {
         )
     }
 
+    private fun buildExtensionDownloadInfo(
+        fileName: String,
+        mimeType: String,
+        bytesReceived: Long,
+        totalBytes: Long,
+        startTime: Long,
+        endTime: Long?,
+        state: Int,
+        errorCode: Int?,
+        fileExists: Boolean
+    ): WebExtension.Download.Info {
+        return object : WebExtension.Download.Info {
+            override fun bytesReceived(): Long = bytesReceived
+            override fun canResume(): Boolean = false
+            override fun endTime(): Long? = endTime
+            override fun error(): Int? = errorCode
+            override fun estimatedEndTime(): Long? = endTime
+            override fun fileExists(): Boolean = fileExists
+            override fun filename(): String = fileName
+            override fun fileSize(): Long = totalBytes
+            override fun mime(): String = mimeType
+            override fun paused(): Boolean = false
+            override fun referrer(): String = ""
+            override fun startTime(): Long = startTime
+            override fun state(): Int = state
+            override fun totalBytes(): Long = totalBytes
+        }
+    }
+
     private fun bumpRevision() {
         _revision.update { it + 1 }
     }
+}
+
+internal fun extractWebResponseFileName(
+    response: WebResponse,
+    mimeType: String,
+    defaultPrefix: String = "download"
+): String {
+    val disposition = response.headers.entries
+        .firstOrNull { it.key.equals("content-disposition", ignoreCase = true) }
+        ?.value
+    if (!disposition.isNullOrBlank()) {
+        val utf8Match = Regex("filename\\*=UTF-8''([^;\\s]+)", RegexOption.IGNORE_CASE).find(disposition)
+        if (utf8Match != null) {
+            val decoded = runCatching {
+                URLDecoder.decode(utf8Match.groupValues[1], StandardCharsets.UTF_8.name())
+            }.getOrNull()
+            if (!decoded.isNullOrBlank()) return decoded
+        }
+        val quotedMatch = Regex("filename=\"([^\"]+)\"", RegexOption.IGNORE_CASE).find(disposition)
+        if (quotedMatch != null && quotedMatch.groupValues[1].isNotBlank()) {
+            return quotedMatch.groupValues[1]
+        }
+        val plainMatch = Regex("filename=([^;\\s]+)", RegexOption.IGNORE_CASE).find(disposition)
+        if (plainMatch != null && plainMatch.groupValues[1].isNotBlank()) {
+            return plainMatch.groupValues[1]
+        }
+    }
+    return guessFileNameFromUri(response.uri, mimeType, defaultPrefix)
+}
+
+internal fun guessFileNameFromUri(
+    uri: String,
+    mimeType: String,
+    defaultPrefix: String = "download"
+): String {
+    val pathSegment = runCatching {
+        val path = URI(uri).path.orEmpty()
+        URLDecoder.decode(path.substringAfterLast('/'), StandardCharsets.UTF_8.name())
+    }.getOrNull()
+    if (!pathSegment.isNullOrBlank() && pathSegment.contains('.')) {
+        return pathSegment
+    }
+    val ext = when {
+        mimeType.contains("json") -> "json"
+        mimeType.contains("plain") || mimeType.contains("text") -> "txt"
+        mimeType.contains("html") -> "html"
+        mimeType.contains("pdf") -> "pdf"
+        mimeType.contains("zip") -> "zip"
+        mimeType.contains("png") -> "png"
+        mimeType.contains("jpeg") -> "jpg"
+        else -> "bin"
+    }
+    return "${defaultPrefix}_${System.currentTimeMillis()}.$ext"
 }

@@ -80,9 +80,13 @@ class RufoxSiteCleaner(
     private fun extractNormalBaseDomains(state: BrowserEngineState): Set<String> {
         return state.tabs
             .asSequence()
-            .filter { !it.isPrivate && it.contextId == null }
+            .filter {
+                !it.isPrivate &&
+                    it.contextId == null &&
+                    (it.url.startsWith("http://") || it.url.startsWith("https://"))
+            }
             .map { RufoxUrlResolver.extractHost(it.url) }
-            .filter { it.isNotBlank() && !it.startsWith("about:") }
+            .filter { it.isNotBlank() }
             .map { RufoxUrlResolver.baseDomain(it) }
             .filter { it.isNotBlank() }
             .toSet()

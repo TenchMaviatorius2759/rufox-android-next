@@ -33,8 +33,6 @@ import org.rufox.next.core.model.TranslatorProvider
 import org.rufox.next.core.model.WebChoiceOption
 import org.rufox.next.core.model.WebPromptRequest
 import java.io.InputStream
-import java.net.URI
-import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
@@ -45,7 +43,9 @@ data class PendingDownloadRequest(
     val fileName: String,
     val mimeType: String,
     val totalBytes: Long,
-    val body: InputStream?
+    val body: InputStream?,
+    val spoolFilePath: String? = null,
+    val skipConfirmation: Boolean = false
 )
 
 data class BrowserEngineState(
@@ -200,6 +200,14 @@ class RufoxTabController(
             .build()
         val session = GeckoSession(settings)
         attachPromptDelegate(session)
+        session.permissionDelegate = object : GeckoSession.PermissionDelegate {
+            override fun onContentPermissionRequest(
+                session: GeckoSession,
+                perm: GeckoSession.PermissionDelegate.ContentPermission
+            ): GeckoResult<Int> {
+                return GeckoResult.fromValue(resolveContentPermission(perm))
+            }
+        }
         session.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onCloseRequest(session: GeckoSession) {
                 onCloseRequest()
@@ -736,6 +744,16 @@ class RufoxTabController(
     }
 
     private fun resolveContentPermission(perm: GeckoSession.PermissionDelegate.ContentPermission): Int {
+        if (perm.uri.startsWith("moz-extension://", ignoreCase = true)) {
+            return when (perm.permission) {
+                GeckoSession.PermissionDelegate.PERMISSION_TRACKING,
+                GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE,
+                GeckoSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS -> {
+                    GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                }
+                else -> GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT
+            }
+        }
         if (perm.permission == GeckoSession.PermissionDelegate.PERMISSION_TRACKING) {
             return if (isTrackingEnabledForUrl(perm.uri)) {
                 GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
@@ -805,44 +823,7 @@ class RufoxTabController(
     }
 
     private fun extractDownloadFileName(response: WebResponse, mimeType: String): String {
-        val disposition = response.headers.entries
-            .firstOrNull { it.key.equals("content-disposition", ignoreCase = true) }
-            ?.value
-        if (!disposition.isNullOrBlank()) {
-            val utf8Match = Regex("filename\\*=UTF-8''([^;\\s]+)", RegexOption.IGNORE_CASE).find(disposition)
-            if (utf8Match != null) {
-                val decoded = runCatching {
-                    URLDecoder.decode(utf8Match.groupValues[1], StandardCharsets.UTF_8.name())
-                }.getOrNull()
-                if (!decoded.isNullOrBlank()) return decoded
-            }
-            val quotedMatch = Regex("filename=\"([^\"]+)\"", RegexOption.IGNORE_CASE).find(disposition)
-            if (quotedMatch != null && quotedMatch.groupValues[1].isNotBlank()) {
-                return quotedMatch.groupValues[1]
-            }
-            val plainMatch = Regex("filename=([^;\\s]+)", RegexOption.IGNORE_CASE).find(disposition)
-            if (plainMatch != null && plainMatch.groupValues[1].isNotBlank()) {
-                return plainMatch.groupValues[1]
-            }
-        }
-        val pathSegment = runCatching {
-            val path = URI(response.uri).path.orEmpty()
-            URLDecoder.decode(path.substringAfterLast('/'), StandardCharsets.UTF_8.name())
-        }.getOrNull()
-        if (!pathSegment.isNullOrBlank() && pathSegment.contains('.')) {
-            return pathSegment
-        }
-        val ext = when {
-            mimeType.contains("json") -> "json"
-            mimeType.contains("plain") || mimeType.contains("text") -> "txt"
-            mimeType.contains("html") -> "html"
-            mimeType.contains("pdf") -> "pdf"
-            mimeType.contains("zip") -> "zip"
-            mimeType.contains("png") -> "png"
-            mimeType.contains("jpeg") -> "jpg"
-            else -> "bin"
-        }
-        return "download_${System.currentTimeMillis()}.$ext"
+        return extractWebResponseFileName(response, mimeType)
     }
 
     private fun isAllowedDownloadUri(uri: String): Boolean {
@@ -877,7 +858,8 @@ class RufoxTabController(
                 fileName = extractDownloadFileName(response, mime),
                 mimeType = mime,
                 totalBytes = contentLength,
-                body = response.body
+                body = response.body,
+                skipConfirmation = response.skipConfirmation
             )
         )
     }
@@ -1281,12 +1263,14 @@ class RufoxTabController(
                 session: GeckoSession,
                 request: GeckoSession.NavigationDelegate.LoadRequest
             ): GeckoResult<AllowOrDeny> {
-                if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_CURRENT &&
-                    (request.uri.startsWith("http://") || request.uri.startsWith("https://"))
-                ) {
-                    val desired = isTrackingEnabledForUrl(request.uri)
-                    if (session.settings.useTrackingProtection != desired) {
-                        session.settings.setUseTrackingProtection(desired)
+                if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_CURRENT) {
+                    val isWeb = request.uri.startsWith("http://") || request.uri.startsWith("https://")
+                    val isExt = request.uri.startsWith("moz-extension://")
+                    if (isWeb || isExt) {
+                        val desired = if (isExt) false else isTrackingEnabledForUrl(request.uri)
+                        if (session.settings.useTrackingProtection != desired) {
+                            session.settings.setUseTrackingProtection(desired)
+                        }
                     }
                 }
                 return GeckoResult.fromValue(AllowOrDeny.ALLOW)

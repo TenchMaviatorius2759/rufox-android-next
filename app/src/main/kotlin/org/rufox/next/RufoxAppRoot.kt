@@ -784,7 +784,8 @@ fun RufoxAppRoot(
                 .replace('/', '_')
                 .replace('\\', '_')
                 .take(120)
-            val target = File(dir, safeName)
+            val batchDir = File(dir, System.currentTimeMillis().toString()).apply { mkdirs() }
+            val target = File(batchDir, safeName)
             context.contentResolver.openInputStream(uri)?.use { input ->
                 target.outputStream().use { output -> input.copyTo(output) }
             } ?: return null
@@ -2190,12 +2191,18 @@ fun RufoxAppRoot(
 
         if (pendingDownload != null) {
             val req = pendingDownload
-            val host = RufoxUrlResolver.extractHost(req.url)
-            val sizeInfo = if (req.totalBytes > 0L) {
-                val mb = req.totalBytes / (1024.0 * 1024.0)
-                if (mb >= 1.0) String.format(Locale.US, "%.1f МБ", mb) else "${req.totalBytes / 1024L} КБ"
+            val isInline = req.url.startsWith("blob:", ignoreCase = true) ||
+                req.url.startsWith("data:", ignoreCase = true)
+            val host = if (isInline) {
+                "Расширение / локальный файл"
             } else {
-                "Размер неизвестен"
+                RufoxUrlResolver.extractHost(req.url).ifBlank { "Загрузка" }
+            }
+            val sizeInfo = when {
+                req.totalBytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f МБ", req.totalBytes / (1024.0 * 1024.0))
+                req.totalBytes >= 1024L -> "${req.totalBytes / 1024L} КБ"
+                req.totalBytes > 0L -> "${req.totalBytes} Б"
+                else -> "Размер неизвестен"
             }
             AlertDialog(
                 onDismissRequest = { onClearPendingDownload(true) },
@@ -2228,7 +2235,8 @@ fun RufoxAppRoot(
                             fileName = req.fileName,
                             mimeType = req.mimeType,
                             totalBytes = req.totalBytes,
-                            body = req.body
+                            body = req.body,
+                            spoolFilePath = req.spoolFilePath
                         )
                     }
                 }

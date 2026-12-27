@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.util.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,9 +19,14 @@ import kotlinx.coroutines.withContext
 import org.rufox.next.core.model.DownloadConfig
 import org.rufox.next.core.model.DownloadStatus
 import org.rufox.next.core.model.RufoxDownloadItem
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.charset.StandardCharsets
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -35,20 +41,58 @@ class RufoxDownloadManager(
     private val pausedIds = ConcurrentHashMap.newKeySet<String>()
     private val liveItems = ConcurrentHashMap<String, RufoxDownloadItem>()
 
+    fun spoolToCacheFile(url: String, body: InputStream?): File? {
+        val dir = File(context.cacheDir, "download_spool").apply { mkdirs() }
+        val target = File(dir, "spool_${UUID.randomUUID()}.bin")
+        return try {
+            if (body != null) {
+                body.use { input ->
+                    target.outputStream().use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            if (read > 0) output.write(buffer, 0, read)
+                        }
+                        output.flush()
+                    }
+                }
+                target
+            } else if (url.startsWith("data:", ignoreCase = true)) {
+                val decoded = decodeDataUri(url) ?: return null
+                target.outputStream().use { output ->
+                    output.write(decoded)
+                    output.flush()
+                }
+                target
+            } else {
+                null
+            }
+        } catch (_: Throwable) {
+            runCatching { target.delete() }
+            null
+        } finally {
+            runCatching { body?.close() }
+        }
+    }
+
     fun enqueueStreamDownload(
         url: String,
         fileName: String,
         mimeType: String,
         totalBytes: Long,
-        body: InputStream?
+        body: InputStream?,
+        spoolFilePath: String? = null,
+        onFinished: ((RufoxDownloadItem) -> Unit)? = null
     ): String {
         val safeMime = mimeType.substringBefore(';').trim().ifBlank { "application/octet-stream" }
         val safeName = sanitizeFileName(fileName, safeMime)
         val id = UUID.randomUUID().toString()
+        val persistedUrl = persistedUrlForStorage(url, safeMime)
         val initial = RufoxDownloadItem(
             id = id,
             fileName = safeName,
-            url = url,
+            url = persistedUrl,
             mimeType = safeMime,
             totalBytes = totalBytes,
             downloadedBytes = 0L,
@@ -56,7 +100,14 @@ class RufoxDownloadManager(
             createdAt = System.currentTimeMillis(),
             supportsResume = url.startsWith("http://") || url.startsWith("https://")
         )
-        startDownloadJob(initial = initial, body = body, isResume = false)
+        startDownloadJob(
+            initial = initial,
+            sourceUrl = url,
+            body = body,
+            spoolFilePath = spoolFilePath,
+            isResume = false,
+            onFinished = onFinished
+        )
         return id
     }
 
@@ -78,7 +129,14 @@ class RufoxDownloadManager(
             return
         }
         val resumed = item.copy(status = DownloadStatus.IN_PROGRESS)
-        startDownloadJob(initial = resumed, body = null, isResume = true)
+        startDownloadJob(
+            initial = resumed,
+            sourceUrl = resumed.url,
+            body = null,
+            spoolFilePath = null,
+            isResume = true,
+            onFinished = null
+        )
     }
 
     fun retryDownload(item: RufoxDownloadItem) {
@@ -259,8 +317,11 @@ class RufoxDownloadManager(
 
     private fun startDownloadJob(
         initial: RufoxDownloadItem,
+        sourceUrl: String,
         body: InputStream?,
-        isResume: Boolean
+        spoolFilePath: String?,
+        isResume: Boolean,
+        onFinished: ((RufoxDownloadItem) -> Unit)?
     ) {
         val id = initial.id
         liveItems[id] = initial
@@ -268,6 +329,7 @@ class RufoxDownloadManager(
             repository.upsertDownload(initial)
             onDownloadNotification(initial)
 
+            val spoolFile = spoolFilePath?.takeIf { it.isNotBlank() }?.let(::File)
             var targetUri: Uri? = if (isResume) {
                 initial.contentUri?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
             } else {
@@ -275,6 +337,7 @@ class RufoxDownloadManager(
             }
             var isMediaStoreTarget = targetUri != null && !DocumentsContract.isDocumentUri(context, targetUri)
             var connection: HttpURLConnection? = null
+            var terminalItem: RufoxDownloadItem? = null
 
             try {
                 val resolver = context.contentResolver
@@ -310,65 +373,81 @@ class RufoxDownloadManager(
                 var capturedEtag: String? = initial.eTag
                 var expectedTotal = initial.totalBytes
 
-                val sourceStream: InputStream = body ?: run {
-                    require(initial.url.startsWith("http://") || initial.url.startsWith("https://")) {
-                        "Повторная загрузка недоступна для этого источника"
+                val sourceStream: InputStream = when {
+                    spoolFile != null && spoolFile.exists() -> {
+                        if (expectedTotal <= 0L) {
+                            expectedTotal = spoolFile.length()
+                        }
+                        spoolFile.inputStream()
                     }
-                    val conn = (URL(initial.url).openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 15_000
-                        readTimeout = 30_000
-                        instanceFollowRedirects = true
-                        setRequestProperty("User-Agent", "Mozilla/5.0 (Android; Mobile; rv:162.0) Gecko/162.0 Firefox/162.0")
-                        if (startOffset > 0L) {
-                            setRequestProperty("Range", "bytes=$startOffset-")
-                            if (!initial.eTag.isNullOrBlank()) {
-                                setRequestProperty("If-Range", initial.eTag)
-                            }
+                    body != null -> body
+                    sourceUrl.startsWith("data:", ignoreCase = true) -> {
+                        val decoded = decodeDataUri(sourceUrl) ?: error("Не удалось декодировать данные")
+                        if (expectedTotal <= 0L) {
+                            expectedTotal = decoded.size.toLong()
                         }
+                        ByteArrayInputStream(decoded)
                     }
-                    connection = conn
-                    val code = conn.responseCode
-                    capturedEtag = conn.getHeaderField("ETag")?.takeIf { it.isNotBlank() } ?: capturedEtag
-                    when (code) {
-                        HttpURLConnection.HTTP_PARTIAL -> {
-                            appendMode = startOffset > 0L
-                            val rangeTotal = parseContentRangeTotal(conn.getHeaderField("Content-Range"))
-                            if (rangeTotal != null && rangeTotal > 0L) {
-                                expectedTotal = rangeTotal
-                            } else if (conn.contentLengthLong > 0L) {
-                                expectedTotal = startOffset + conn.contentLengthLong
+                    else -> {
+                        require(sourceUrl.startsWith("http://") || sourceUrl.startsWith("https://")) {
+                            "Повторная загрузка недоступна для этого источника"
+                        }
+                        val conn = (URL(sourceUrl).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 15_000
+                            readTimeout = 30_000
+                            instanceFollowRedirects = true
+                            setRequestProperty("User-Agent", "Mozilla/5.0 (Android; Mobile; rv:162.0) Gecko/162.0 Firefox/162.0")
+                            if (startOffset > 0L) {
+                                setRequestProperty("Range", "bytes=$startOffset-")
+                                if (!initial.eTag.isNullOrBlank()) {
+                                    setRequestProperty("If-Range", initial.eTag)
+                                }
                             }
                         }
-                        HttpURLConnection.HTTP_OK -> {
-                            appendMode = false
-                            startOffset = 0L
-                            if (conn.contentLengthLong > 0L) {
-                                expectedTotal = conn.contentLengthLong
+                        connection = conn
+                        val code = conn.responseCode
+                        capturedEtag = conn.getHeaderField("ETag")?.takeIf { it.isNotBlank() } ?: capturedEtag
+                        when (code) {
+                            HttpURLConnection.HTTP_PARTIAL -> {
+                                appendMode = startOffset > 0L
+                                val rangeTotal = parseContentRangeTotal(conn.getHeaderField("Content-Range"))
+                                if (rangeTotal != null && rangeTotal > 0L) {
+                                    expectedTotal = rangeTotal
+                                } else if (conn.contentLengthLong > 0L) {
+                                    expectedTotal = startOffset + conn.contentLengthLong
+                                }
                             }
+                            HttpURLConnection.HTTP_OK -> {
+                                appendMode = false
+                                startOffset = 0L
+                                if (conn.contentLengthLong > 0L) {
+                                    expectedTotal = conn.contentLengthLong
+                                }
+                            }
+                            416 -> {
+                                appendMode = false
+                                startOffset = 0L
+                                conn.disconnect()
+                                val fresh = (URL(sourceUrl).openConnection() as HttpURLConnection).apply {
+                                    connectTimeout = 15_000
+                                    readTimeout = 30_000
+                                    instanceFollowRedirects = true
+                                    setRequestProperty("User-Agent", "Mozilla/5.0 (Android; Mobile; rv:162.0) Gecko/162.0 Firefox/162.0")
+                                }
+                                connection = fresh
+                                if (fresh.responseCode !in 200..299) {
+                                    error("HTTP ${fresh.responseCode}")
+                                }
+                                if (fresh.contentLengthLong > 0L) {
+                                    expectedTotal = fresh.contentLengthLong
+                                }
+                                capturedEtag = fresh.getHeaderField("ETag")?.takeIf { it.isNotBlank() } ?: capturedEtag
+                            }
+                            else -> error("HTTP $code")
                         }
-                        416 -> {
-                            appendMode = false
-                            startOffset = 0L
-                            conn.disconnect()
-                            val fresh = (URL(initial.url).openConnection() as HttpURLConnection).apply {
-                                connectTimeout = 15_000
-                                readTimeout = 30_000
-                                instanceFollowRedirects = true
-                                setRequestProperty("User-Agent", "Mozilla/5.0 (Android; Mobile; rv:162.0) Gecko/162.0 Firefox/162.0")
-                            }
-                            connection = fresh
-                            if (fresh.responseCode !in 200..299) {
-                                error("HTTP ${fresh.responseCode}")
-                            }
-                            if (fresh.contentLengthLong > 0L) {
-                                expectedTotal = fresh.contentLengthLong
-                            }
-                            capturedEtag = fresh.getHeaderField("ETag")?.takeIf { it.isNotBlank() } ?: capturedEtag
-                        }
-                        else -> error("HTTP $code")
+                        val activeConn = connection ?: error("Нет подключения")
+                        activeConn.inputStream ?: error("Пустой поток ответа")
                     }
-                    val activeConn = connection ?: error("Нет подключения")
-                    activeConn.inputStream ?: error("Пустой поток ответа")
                 }
 
                 var downloaded = startOffset
@@ -385,8 +464,10 @@ class RufoxDownloadManager(
                             coroutineContext.ensureActive()
                             val read = input.read(buffer)
                             if (read == -1) break
-                            output.write(buffer, 0, read)
-                            downloaded += read
+                            if (read > 0) {
+                                output.write(buffer, 0, read)
+                                downloaded += read
+                            }
                             val now = System.currentTimeMillis()
                             if (now - lastReportMs >= 250L) {
                                 lastReportMs = now
@@ -419,6 +500,7 @@ class RufoxDownloadManager(
                     contentUri = destinationUri.toString(),
                     eTag = capturedEtag
                 )
+                terminalItem = completedItem
                 liveItems.remove(id)
                 repository.upsertDownload(completedItem)
                 onDownloadNotification(completedItem)
@@ -429,6 +511,7 @@ class RufoxDownloadManager(
                         status = DownloadStatus.PAUSED,
                         contentUri = targetUri?.toString() ?: latest.contentUri
                     )
+                    terminalItem = pausedItem
                     liveItems[id] = pausedItem
                     withContext(NonCancellable) {
                         repository.upsertDownload(pausedItem)
@@ -437,6 +520,7 @@ class RufoxDownloadManager(
                 } else {
                     cleanupFailedUri(targetUri, isMediaStoreTarget)
                     val cancelledItem = initial.copy(status = DownloadStatus.CANCELLED)
+                    terminalItem = cancelledItem
                     liveItems.remove(id)
                     withContext(NonCancellable) {
                         repository.upsertDownload(cancelledItem)
@@ -453,6 +537,7 @@ class RufoxDownloadManager(
                     status = DownloadStatus.FAILED,
                     contentUri = if (isResume) targetUri?.toString() ?: latest.contentUri else null
                 )
+                terminalItem = failedItem
                 liveItems.remove(id)
                 withContext(NonCancellable) {
                     repository.upsertDownload(failedItem)
@@ -460,11 +545,60 @@ class RufoxDownloadManager(
                 }
             } finally {
                 runCatching { body?.close() }
+                runCatching { spoolFile?.delete() }
                 runCatching { connection?.disconnect() }
                 activeJobs.remove(id)
+                val finalResult = terminalItem
+                if (finalResult != null && onFinished != null) {
+                    runCatching { onFinished(finalResult) }
+                }
             }
         }
         activeJobs[id] = job
+    }
+
+    private fun persistedUrlForStorage(url: String, mimeType: String): String {
+        val lower = url.trim().lowercase(Locale.ROOT)
+        return when {
+            lower.startsWith("data:") -> "data:$mimeType"
+            lower.startsWith("blob:") -> "blob:local"
+            else -> url
+        }
+    }
+
+    private fun decodeDataUri(uri: String): ByteArray? {
+        val comma = uri.indexOf(',')
+        if (comma < 5) return null
+        val meta = uri.substring(5, comma)
+        val payload = uri.substring(comma + 1)
+        val isBase64 = meta.split(';').any { it.trim().equals("base64", ignoreCase = true) }
+        return if (isBase64) {
+            runCatching { Base64.decode(payload, Base64.DEFAULT) }.getOrNull()
+        } else {
+            percentDecodeRfc2397(payload)
+        }
+    }
+
+    private fun percentDecodeRfc2397(input: String): ByteArray {
+        val out = ByteArrayOutputStream(input.length)
+        var i = 0
+        val len = input.length
+        while (i < len) {
+            val ch = input[i]
+            if (ch == '%' && i + 2 < len) {
+                val hi = Character.digit(input[i + 1], 16)
+                val lo = Character.digit(input[i + 2], 16)
+                if (hi >= 0 && lo >= 0) {
+                    out.write((hi shl 4) or lo)
+                    i += 3
+                    continue
+                }
+            }
+            val bytes = ch.toString().toByteArray(StandardCharsets.UTF_8)
+            out.write(bytes)
+            i += 1
+        }
+        return out.toByteArray()
     }
 
     private fun parseContentRangeTotal(header: String?): Long? {
