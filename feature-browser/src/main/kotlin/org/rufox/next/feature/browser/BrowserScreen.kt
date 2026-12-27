@@ -1,6 +1,9 @@
 package org.rufox.next.feature.browser
 
 import android.graphics.PathMeasure
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -290,11 +293,22 @@ private fun UrlCapsuleWithOutlineProgress(
 
     val containerColor = container?.let { Color(it.colorArgb) }
     val progressColor = containerColor ?: MaterialTheme.colorScheme.primary
-    val loadingFraction = if (tab != null && tab.isLoading) {
-        (tab.progress.coerceIn(5, 99)) / 100f
-    } else {
-        0f
+    val isActivelyLoading = tab != null && tab.isLoading
+    val targetFraction = when {
+        isActivelyLoading -> (tab.progress.coerceIn(6, 98)) / 100f
+        tab != null && tab.progress >= 100 -> 1f
+        else -> 0f
     }
+    val smoothFraction by animateFloatAsState(
+        targetValue = targetFraction,
+        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        label = "urlProgressFraction"
+    )
+    val progressAlpha by animateFloatAsState(
+        targetValue = if (isActivelyLoading) 1f else 0f,
+        animationSpec = tween(durationMillis = if (isActivelyLoading) 120 else 320, easing = FastOutSlowInEasing),
+        label = "urlProgressAlpha"
+    )
     val (prefix, rootDomain) = remember(tab?.url) {
         RufoxUrlResolver.splitTwoToneHost(tab?.url.orEmpty().ifEmpty { "about:blank" })
     }
@@ -331,7 +345,7 @@ private fun UrlCapsuleWithOutlineProgress(
                 val strokePx = 2.dp.toPx()
                 val half = strokePx / 2f
                 val radius = (size.height - strokePx) / 2f
-                if (containerColor != null && loadingFraction <= 0f) {
+                if (containerColor != null && progressAlpha < 0.05f) {
                     val staticPath = android.graphics.Path().apply {
                         addRoundRect(
                             half,
@@ -349,7 +363,7 @@ private fun UrlCapsuleWithOutlineProgress(
                         style = Stroke(width = strokePx)
                     )
                 }
-                if (loadingFraction > 0f) {
+                if (progressAlpha > 0.01f && smoothFraction > 0.01f) {
                     val fullPath = android.graphics.Path().apply {
                         addRoundRect(
                             half,
@@ -363,10 +377,10 @@ private fun UrlCapsuleWithOutlineProgress(
                     }
                     val measure = PathMeasure(fullPath, false)
                     val segment = android.graphics.Path()
-                    measure.getSegment(0f, measure.length * loadingFraction, segment, true)
+                    measure.getSegment(0f, measure.length * smoothFraction.coerceIn(0f, 1f), segment, true)
                     drawPath(
                         path = segment.asComposePath(),
-                        color = progressColor,
+                        color = progressColor.copy(alpha = progressAlpha),
                         style = Stroke(width = strokePx, cap = StrokeCap.Round)
                     )
                 }

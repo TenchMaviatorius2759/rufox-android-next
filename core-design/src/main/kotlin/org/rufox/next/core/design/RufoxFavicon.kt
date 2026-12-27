@@ -1,0 +1,159 @@
+package org.rufox.next.core.design
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.rufox.next.core.model.RufoxUrlResolver
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+
+object RufoxFaviconLoader {
+    private const val MAX_ICON_BYTES = 256 * 1024
+    private const val TIMEOUT_MS = 3500
+
+    private val memoryCache = object : LruCache<String, ImageBitmap>(128) {}
+
+    suspend fun loadForUrl(context: Context, rawUrl: String): ImageBitmap? {
+        val host = RufoxUrlResolver.extractHost(rawUrl)
+        if (host.isEmpty() || !host.contains('.')) return null
+        memoryCache.get(host)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            val cacheDir = File(context.cacheDir, "rufox_favicons").apply { mkdirs() }
+            val cacheFile = File(cacheDir, sha256Short(host) + ".png")
+            if (cacheFile.exists() && cacheFile.length() in 16..MAX_ICON_BYTES) {
+                val decoded = BitmapFactory.decodeFile(cacheFile.absolutePath)?.asImageBitmap()
+                if (decoded != null) {
+                    memoryCache.put(host, decoded)
+                    return@withContext decoded
+                }
+            }
+            val candidates = listOf(
+                "https://icons.duckduckgo.com/ip3/$host.ico",
+                "https://$host/favicon.ico",
+                "https://www.google.com/s2/favicons?domain=$host&sz=128"
+            )
+            for (candidate in candidates) {
+                val bmp = fetchBitmap(candidate)
+                if (bmp != null && bmp.width >= 16 && bmp.height >= 16) {
+                    runCatching {
+                        cacheFile.outputStream().use { out ->
+                            bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+                        }
+                    }
+                    val img = bmp.asImageBitmap()
+                    memoryCache.put(host, img)
+                    return@withContext img
+                }
+            }
+            null
+        }
+    }
+
+    private fun fetchBitmap(urlString: String): Bitmap? {
+        return runCatching {
+            val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+                connectTimeout = TIMEOUT_MS
+                readTimeout = TIMEOUT_MS
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Android 14; Mobile; rv:162.0) Gecko/162.0 Firefox/162.0")
+            }
+            try {
+                if (conn.responseCode !in 200..299) return null
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(4096)
+                conn.inputStream.use { input ->
+                    var total = 0
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        total += read
+                        if (total > MAX_ICON_BYTES) return null
+                        out.write(buf, 0, read)
+                    }
+                }
+                val bytes = out.toByteArray()
+                if (bytes.isEmpty()) null else BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
+    private fun sha256Short(text: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
+        return digest.take(12).joinToString("") { "%02x".format(it) }
+    }
+}
+
+@Composable
+fun RufoxFaviconIcon(
+    url: String,
+    fallbackText: String,
+    fallbackColor: Color,
+    size: Dp = 34.dp,
+    cornerRadius: Dp = 10.dp,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var bitmap by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+
+    LaunchedEffect(url) {
+        bitmap = RufoxFaviconLoader.loadForUrl(context, url)
+    }
+
+    val loaded = bitmap
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(if (loaded != null) Color.Transparent else fallbackColor),
+        contentAlignment = Alignment.Center
+    ) {
+        if (loaded != null) {
+            Image(
+                bitmap = loaded,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Text(
+                text = fallbackText.take(2).uppercase(),
+                fontSize = if (size <= 22.dp) 8.sp else 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White
+            )
+        }
+    }
+}

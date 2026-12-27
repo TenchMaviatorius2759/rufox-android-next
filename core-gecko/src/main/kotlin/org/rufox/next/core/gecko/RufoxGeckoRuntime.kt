@@ -1,14 +1,18 @@
 package org.rufox.next.core.gecko
 
 import android.content.Context
+import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
+import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.StorageController
 import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebExtensionController
 import org.rufox.next.core.model.BrowserSettings
 import org.rufox.next.core.model.DnsMode
 import org.rufox.next.core.model.InstalledExtensionInfo
+import org.rufox.next.core.model.PendingExtensionInstallPrompt
 import org.rufox.next.core.model.PermissionPolicy
 import org.rufox.next.core.model.ThemeMode
 import org.rufox.next.core.model.TrackingProtectionLevel
@@ -105,6 +109,50 @@ object RufoxGeckoRuntime {
         runtime.storageController.clearDataForSessionContext(contextId)
     }
 
+    fun registerExtensionPromptDelegate(
+        runtime: GeckoRuntime,
+        onInstallPrompt: (PendingExtensionInstallPrompt) -> Unit
+    ) {
+        runtime.webExtensionController.setPromptDelegate(object : WebExtensionController.PromptDelegate {
+            override fun onInstallPromptRequest(
+                extension: WebExtension,
+                permissions: Array<out String>,
+                origins: Array<out String>,
+                dataCollectionPermissions: Array<out String>
+            ): GeckoResult<WebExtension.PermissionPromptResponse> {
+                val result = GeckoResult<WebExtension.PermissionPromptResponse>()
+                val allPerms = (permissions.toList() + origins.toList()).distinct()
+                onInstallPrompt(
+                    PendingExtensionInstallPrompt(
+                        id = extension.id,
+                        name = extension.metaData.name ?: extension.id,
+                        version = extension.metaData.version,
+                        permissions = allPerms,
+                        onRespond = { allow, allowPrivate ->
+                            result.complete(
+                                WebExtension.PermissionPromptResponse(
+                                    allow,
+                                    allowPrivate,
+                                    false
+                                )
+                            )
+                        }
+                    )
+                )
+                return result
+            }
+
+            override fun onUpdatePrompt(
+                extension: WebExtension,
+                newPermissions: Array<out String>,
+                newOrigins: Array<out String>,
+                newDataCollectionPermissions: Array<out String>
+            ): GeckoResult<AllowOrDeny> {
+                return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+            }
+        })
+    }
+
     fun listInstalledExtensions(
         runtime: GeckoRuntime,
         onResult: (List<InstalledExtensionInfo>) -> Unit
@@ -115,12 +163,55 @@ object RufoxGeckoRuntime {
                     InstalledExtensionInfo(
                         id = ext.id,
                         name = ext.metaData.name ?: ext.id,
-                        version = ext.metaData.version
+                        version = ext.metaData.version,
+                        enabled = ext.metaData.enabled
                     )
                 }
                 onResult(mapped)
             },
             { onResult(emptyList()) }
+        )
+    }
+
+    fun uninstallExtensionById(
+        runtime: GeckoRuntime,
+        extensionId: String,
+        onDone: () -> Unit
+    ) {
+        runtime.webExtensionController.list().accept(
+            { list ->
+                val target = list.orEmpty().firstOrNull { it.id == extensionId }
+                if (target != null) {
+                    runtime.webExtensionController.uninstall(target).accept({ onDone() }, { onDone() })
+                } else {
+                    onDone()
+                }
+            },
+            { onDone() }
+        )
+    }
+
+    fun setExtensionEnabledById(
+        runtime: GeckoRuntime,
+        extensionId: String,
+        enabled: Boolean,
+        onDone: () -> Unit
+    ) {
+        runtime.webExtensionController.list().accept(
+            { list ->
+                val target = list.orEmpty().firstOrNull { it.id == extensionId }
+                if (target != null) {
+                    val call = if (enabled) {
+                        runtime.webExtensionController.enable(target, WebExtensionController.EnableSource.USER)
+                    } else {
+                        runtime.webExtensionController.disable(target, WebExtensionController.EnableSource.USER)
+                    }
+                    call.accept({ onDone() }, { onDone() })
+                } else {
+                    onDone()
+                }
+            },
+            { onDone() }
         )
     }
 

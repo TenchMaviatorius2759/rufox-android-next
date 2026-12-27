@@ -7,9 +7,16 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,10 +29,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -33,7 +42,9 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.AlertDialog
@@ -68,11 +79,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.GeckoRuntime
+import org.rufox.next.core.design.LocalRufoxColors
 import org.rufox.next.core.design.RufoxCircleButton
+import org.rufox.next.core.design.RufoxFaviconIcon
+import org.rufox.next.core.design.RufoxMotion
 import org.rufox.next.core.design.RufoxPillButton
 import org.rufox.next.core.design.RufoxSegmentedGroup
 import org.rufox.next.core.design.RufoxSegmentedRow
 import org.rufox.next.core.design.RufoxShapes
+import org.rufox.next.core.design.RufoxSwitchRow
 import org.rufox.next.core.design.RufoxTheme
 import org.rufox.next.core.gecko.BrowserEngineState
 import org.rufox.next.core.gecko.RufoxGeckoRuntime
@@ -83,6 +98,7 @@ import org.rufox.next.core.model.HomeShortcut
 import org.rufox.next.core.model.ImportPreviewStats
 import org.rufox.next.core.model.InstalledExtensionInfo
 import org.rufox.next.core.model.MinistryCertPolicy
+import org.rufox.next.core.model.PendingExtensionInstallPrompt
 import org.rufox.next.core.model.RufoxBackupPayload
 import org.rufox.next.core.model.RufoxBookmark
 import org.rufox.next.core.model.RufoxContainer
@@ -102,15 +118,18 @@ import org.rufox.next.feature.browser.RufoxMenuBottomSheet
 import org.rufox.next.feature.browser.RufoxSiteInfoSheet
 import org.rufox.next.feature.home.HomeScreen
 import org.rufox.next.feature.settings.AboutScreen
+import org.rufox.next.feature.settings.AppearanceSectionScreen
 import org.rufox.next.feature.settings.BackupScreen
 import org.rufox.next.feature.settings.BookmarksScreen
 import org.rufox.next.feature.settings.ContainersScreen
 import org.rufox.next.feature.settings.CookiesScreen
+import org.rufox.next.feature.settings.DataSectionScreen
 import org.rufox.next.feature.settings.DnsSettingsScreen
 import org.rufox.next.feature.settings.DownloadsSettingsScreen
 import org.rufox.next.feature.settings.ExtensionsScreen
 import org.rufox.next.feature.settings.HistoryScreen
 import org.rufox.next.feature.settings.MinistryCertScreen
+import org.rufox.next.feature.settings.PrivacySectionScreen
 import org.rufox.next.feature.settings.SearchSettingsScreen
 import org.rufox.next.feature.settings.SettingsDestination
 import org.rufox.next.feature.settings.SettingsHubScreen
@@ -141,9 +160,11 @@ fun RufoxAppRoot(
     pendingExternalUrl: String?,
     launchAction: String?,
     contextMenuData: ContextMenuData?,
+    extensionPrompt: PendingExtensionInstallPrompt?,
     onClearExternalUrl: () -> Unit,
     onClearLaunchAction: () -> Unit,
     onClearContextMenu: () -> Unit,
+    onClearExtensionPrompt: () -> Unit,
     onUpdateSecureScreen: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
@@ -151,6 +172,8 @@ fun RufoxAppRoot(
 
     val backStack = remember { mutableStateListOf<AppRoute>(AppRoute.Home) }
     val currentRoute = backStack.last()
+    val scrollStates = remember { mutableMapOf<SettingsDestination, LazyListState>() }
+    var lastNavDepth by remember { mutableStateOf(1) }
 
     var restoredRouteApplied by remember { mutableStateOf(false) }
     var homeIsPrivate by remember { mutableStateOf(false) }
@@ -184,6 +207,10 @@ fun RufoxAppRoot(
         else -> homeIsPrivate
     }
 
+    fun stateFor(dest: SettingsDestination): LazyListState {
+        return scrollStates.getOrPut(dest) { LazyListState() }
+    }
+
     LaunchedEffect(stored.isLoaded, engineState.activeTabId) {
         if (!restoredRouteApplied && stored.isLoaded) {
             if (stored.savedSession.tabs.isEmpty()) {
@@ -211,12 +238,14 @@ fun RufoxAppRoot(
 
     fun navigate(route: AppRoute) {
         if (backStack.lastOrNull() != route) {
+            lastNavDepth = backStack.size
             backStack.add(route)
         }
     }
 
     fun navigateBack(): Boolean {
         return if (backStack.size > 1) {
+            lastNavDepth = backStack.size
             backStack.removeAt(backStack.lastIndex)
             true
         } else {
@@ -252,6 +281,7 @@ fun RufoxAppRoot(
             select = true
         )
         if (backStack.lastOrNull() != AppRoute.Browser) {
+            lastNavDepth = backStack.size
             backStack.add(AppRoute.Browser)
         }
     }
@@ -354,27 +384,32 @@ fun RufoxAppRoot(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                val tempFile = File(context.cacheDir, "addon_${System.currentTimeMillis()}.xpi")
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    tempFile.outputStream().use { output -> input.copyTo(output) }
-                } ?: error("Не удалось прочитать файл")
-                extensionStatus = "Установка расширения…"
-                RufoxGeckoRuntime.installExtensionFromUri(
-                    runtime = runtime,
-                    uri = tempFile.toURI().toString(),
-                    onSuccess = { ext ->
-                        tempFile.delete()
-                        extensionStatus = "Установлено: ${ext.name}"
-                        RufoxGeckoRuntime.listInstalledExtensions(runtime) { installedExtensions = it }
-                    },
-                    onError = { err ->
-                        tempFile.delete()
-                        extensionStatus = err
+            scope.launch {
+                runCatching {
+                    val tempFile = withContext(Dispatchers.IO) {
+                        val file = File(context.cacheDir, "addon_${System.currentTimeMillis()}.xpi")
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            file.outputStream().use { output -> input.copyTo(output) }
+                        } ?: error("Не удалось прочитать файл")
+                        file
                     }
-                )
-            }.onFailure {
-                extensionStatus = "Ошибка файла: ${it.localizedMessage}"
+                    extensionStatus = "Установка расширения…"
+                    RufoxGeckoRuntime.installExtensionFromUri(
+                        runtime = runtime,
+                        uri = tempFile.toURI().toString(),
+                        onSuccess = { ext ->
+                            tempFile.delete()
+                            extensionStatus = "Установлено: ${ext.name}"
+                            RufoxGeckoRuntime.listInstalledExtensions(runtime) { installedExtensions = it }
+                        },
+                        onError = { err ->
+                            tempFile.delete()
+                            extensionStatus = err
+                        }
+                    )
+                }.onFailure {
+                    extensionStatus = "Ошибка файла: ${it.localizedMessage}"
+                }
             }
         }
     }
@@ -407,408 +442,524 @@ fun RufoxAppRoot(
         themeMode = stored.settings.themeMode,
         isIncognito = effectivePrivate
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            when (currentRoute) {
-                AppRoute.Home -> {
-                    HomeScreen(
-                        settings = stored.settings,
-                        folders = stored.homeFolders,
-                        shortcuts = stored.homeShortcuts,
-                        tabCount = engineState.normalTabCount,
-                        onOpenUrl = { url -> openUrlInContext(url, homeIsPrivate, homeContainerId) },
-                        onCycleSearchEngine = {
-                            val enabledEngines = stored.settings.search.engines.filter { it.enabled }
-                            if (enabledEngines.size > 1) {
-                                val idx = enabledEngines.indexOfFirst { it.id == stored.settings.search.defaultEngineId }
-                                val next = enabledEngines[(idx + 1) % enabledEngines.size]
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.surface)
+        ) {
+            if (activeTab != null) {
+                BrowserScreen(
+                    activeTab = activeTab,
+                    activeSession = tabController.getSession(activeTab.id),
+                    containers = stored.containers,
+                    tabCount = engineState.normalTabCount,
+                    swipeEnabled = stored.settings.swipeToolbarToSwitchTabs,
+                    hapticsEnabled = stored.settings.hapticsEnabled,
+                    findBarOpen = findBarOpen,
+                    findQuery = findQuery,
+                    findMatchText = findMatchText,
+                    onFindQueryChange = { q ->
+                        findQuery = q
+                        tabController.findInPage(q, backwards = false) { cur, total ->
+                            findMatchText = if (q.isBlank()) "" else "$cur/$total"
+                        }
+                    },
+                    onFindNext = {
+                        if (findQuery.isNotBlank()) {
+                            tabController.findInPage(findQuery, backwards = false) { cur, total ->
+                                findMatchText = "$cur/$total"
+                            }
+                        }
+                    },
+                    onFindPrev = {
+                        if (findQuery.isNotBlank()) {
+                            tabController.findInPage(findQuery, backwards = true) { cur, total ->
+                                findMatchText = "$cur/$total"
+                            }
+                        }
+                    },
+                    onCloseFindBar = {
+                        findBarOpen = false
+                        findQuery = ""
+                        findMatchText = ""
+                        tabController.clearFindInPage()
+                    },
+                    onGoBack = {
+                        if (!tabController.goBack()) {
+                            navigateBack()
+                        }
+                    },
+                    onGoForward = { tabController.goForward() },
+                    onReloadOrStop = { tabController.reloadOrStop() },
+                    onOpenNewTab = { navigate(AppRoute.Home) },
+                    onOpenTabs = {
+                        activeTabsPage = when {
+                            activeTab.isPrivate -> TabsPage.INCOGNITO
+                            activeTab.contextId != null -> TabsPage.CONTAINERS
+                            else -> TabsPage.NORMAL
+                        }
+                        navigate(AppRoute.Tabs)
+                    },
+                    onOpenMenu = { menuOpen = true },
+                    onOpenSideDrawer = { sideDrawerOpen = true },
+                    onOpenAddressEdit = { addressEditorOpen = true },
+                    onOpenSiteInfo = { siteInfoOpen = true },
+                    onSwipeTab = { delta -> tabController.swipeAdjacentTab(delta) }
+                )
+            }
+
+            val isForward = backStack.size >= lastNavDepth
+            AnimatedContent(
+                targetState = currentRoute,
+                transitionSpec = {
+                    if (targetState == AppRoute.Browser || initialState == AppRoute.Browser) {
+                        fadeIn(RufoxMotion.effectsSpec(170)) togetherWith fadeOut(RufoxMotion.effectsSpec(140))
+                    } else if (isForward) {
+                        (slideInHorizontally(RufoxMotion.effectsSpec(200)) { it / 10 } + fadeIn(RufoxMotion.effectsSpec(180))) togetherWith
+                            (slideOutHorizontally(RufoxMotion.effectsSpec(180)) { -it / 16 } + fadeOut(RufoxMotion.effectsSpec(130)))
+                    } else {
+                        (slideInHorizontally(RufoxMotion.effectsSpec(200)) { -it / 10 } + fadeIn(RufoxMotion.effectsSpec(180))) togetherWith
+                            (slideOutHorizontally(RufoxMotion.effectsSpec(180)) { it / 16 } + fadeOut(RufoxMotion.effectsSpec(130)))
+                    }
+                },
+                label = "rufoxRouteTransition"
+            ) { route ->
+                if (route == AppRoute.Browser) {
+                    if (activeTab == null) {
+                        Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface))
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {}
+                    ) {
+                when (route) {
+                    AppRoute.Browser -> Unit
+
+                    AppRoute.Home -> {
+                        HomeScreen(
+                            settings = stored.settings,
+                            folders = stored.homeFolders,
+                            shortcuts = stored.homeShortcuts,
+                            tabCount = engineState.normalTabCount,
+                            onOpenUrl = { url -> openUrlInContext(url, homeIsPrivate, homeContainerId) },
+                            onSelectSearchEngine = { engineId ->
                                 scope.launch {
                                     repository.updateSettings {
-                                        it.copy(search = it.search.copy(defaultEngineId = next.id))
+                                        it.copy(search = it.search.copy(defaultEngineId = engineId))
                                     }
                                 }
-                            }
-                        },
-                        onOpenAddressInput = { addressEditorOpen = true },
-                        onOpenTabs = {
-                            activeTabsPage = when {
-                                homeIsPrivate -> TabsPage.INCOGNITO
-                                homeContainerId != null -> TabsPage.CONTAINERS
-                                else -> TabsPage.NORMAL
-                            }
-                            navigate(AppRoute.Tabs)
-                        },
-                        onOpenMenu = { menuOpen = true },
-                        onUpdateScale = { pct ->
-                            scope.launch { repository.updateSettings { it.copy(homeTileScalePercent = pct) } }
-                        },
-                        onUpdateBookmarkSync = { sync ->
-                            scope.launch { repository.updateSettings { it.copy(syncHomeWithBookmarks = sync) } }
-                        },
-                        onMoveShortcutToFolder = { scId, targetFolderId ->
-                            scope.launch {
-                                repository.updateHome(
-                                    transformFolders = { it },
-                                    transformShortcuts = { list ->
-                                        list.map { if (it.id == scId) it.copy(folderId = targetFolderId) else it }
-                                    }
-                                )
-                            }
-                        },
-                        onShiftShortcut = { scId, delta ->
-                            scope.launch {
-                                repository.updateHome(
-                                    transformFolders = { it },
-                                    transformShortcuts = { list ->
-                                        val root = list.filter { it.folderId == null }.toMutableList()
-                                        val inFolders = list.filter { it.folderId != null }
-                                        val idx = root.indexOfFirst { it.id == scId }
-                                        val nextIdx = idx + delta
-                                        if (idx in root.indices && nextIdx in root.indices) {
-                                            val moved = root.removeAt(idx)
-                                            root.add(nextIdx, moved)
+                            },
+                            onOpenAddressInput = { addressEditorOpen = true },
+                            onOpenTabs = {
+                                activeTabsPage = when {
+                                    homeIsPrivate -> TabsPage.INCOGNITO
+                                    homeContainerId != null -> TabsPage.CONTAINERS
+                                    else -> TabsPage.NORMAL
+                                }
+                                navigate(AppRoute.Tabs)
+                            },
+                            onOpenMenu = { menuOpen = true },
+                            onUpdateScale = { pct ->
+                                scope.launch { repository.updateSettings { it.copy(homeTileScalePercent = pct) } }
+                            },
+                            onUpdateBookmarkSync = { sync ->
+                                scope.launch { repository.updateSettings { it.copy(syncHomeWithBookmarks = sync) } }
+                            },
+                            onMoveShortcutToFolder = { scId, targetFolderId ->
+                                scope.launch {
+                                    repository.updateHome(
+                                        transformFolders = { it },
+                                        transformShortcuts = { list ->
+                                            list.map { if (it.id == scId) it.copy(folderId = targetFolderId) else it }
                                         }
-                                        root + inFolders
-                                    }
-                                )
-                            }
-                        },
-                        onRemoveShortcut = { scId ->
-                            scope.launch {
-                                repository.updateHome(
-                                    transformFolders = { it },
-                                    transformShortcuts = { list -> list.filterNot { it.id == scId } }
-                                )
-                            }
-                        },
-                        onRemoveFolder = { folderId ->
-                            scope.launch {
-                                repository.updateHome(
-                                    transformFolders = { list -> list.filterNot { it.id == folderId } },
-                                    transformShortcuts = { list ->
-                                        list.map { if (it.folderId == folderId) it.copy(folderId = null) else it }
-                                    }
-                                )
-                            }
-                        },
-                        onAddShortcut = { title, rawUrl ->
-                            val resolved = RufoxUrlResolver.resolveInput(rawUrl, activeEngine)
-                            val badge = title.trim().take(2).uppercase()
-                            val color = RufoxDefaults.groupPalette[stored.homeShortcuts.size % RufoxDefaults.groupPalette.size]
-                            scope.launch {
-                                repository.updateHome(
-                                    transformFolders = { it },
-                                    transformShortcuts = { list ->
-                                        list + HomeShortcut(
-                                            id = UUID.randomUUID().toString(),
-                                            title = title,
-                                            url = resolved,
-                                            badgeText = badge,
-                                            colorArgb = color
-                                        )
-                                    }
-                                )
-                            }
-                        },
-                        onAddFolder = { name ->
-                            scope.launch {
-                                repository.updateHome(
-                                    transformFolders = { list -> list + HomeFolder(UUID.randomUUID().toString(), name) },
-                                    transformShortcuts = { it }
-                                )
-                            }
-                        }
-                    )
-                }
-
-                AppRoute.Browser -> {
-                    BrowserScreen(
-                        activeTab = activeTab,
-                        activeSession = tabController.getSession(activeTab?.id),
-                        containers = stored.containers,
-                        tabCount = engineState.normalTabCount,
-                        swipeEnabled = stored.settings.swipeToolbarToSwitchTabs,
-                        hapticsEnabled = stored.settings.hapticsEnabled,
-                        findBarOpen = findBarOpen,
-                        findQuery = findQuery,
-                        findMatchText = findMatchText,
-                        onFindQueryChange = { q ->
-                            findQuery = q
-                            tabController.findInPage(q, backwards = false) { cur, total ->
-                                findMatchText = if (q.isBlank()) "" else "$cur/$total"
-                            }
-                        },
-                        onFindNext = {
-                            if (findQuery.isNotBlank()) {
-                                tabController.findInPage(findQuery, backwards = false) { cur, total ->
-                                    findMatchText = "$cur/$total"
+                                    )
                                 }
-                            }
-                        },
-                        onFindPrev = {
-                            if (findQuery.isNotBlank()) {
-                                tabController.findInPage(findQuery, backwards = true) { cur, total ->
-                                    findMatchText = "$cur/$total"
-                                }
-                            }
-                        },
-                        onCloseFindBar = {
-                            findBarOpen = false
-                            findQuery = ""
-                            findMatchText = ""
-                            tabController.clearFindInPage()
-                        },
-                        onGoBack = {
-                            if (!tabController.goBack()) {
-                                navigateBack()
-                            }
-                        },
-                        onGoForward = { tabController.goForward() },
-                        onReloadOrStop = { tabController.reloadOrStop() },
-                        onOpenNewTab = { navigate(AppRoute.Home) },
-                        onOpenTabs = {
-                            activeTabsPage = when {
-                                activeTab?.isPrivate == true -> TabsPage.INCOGNITO
-                                activeTab?.contextId != null -> TabsPage.CONTAINERS
-                                else -> TabsPage.NORMAL
-                            }
-                            navigate(AppRoute.Tabs)
-                        },
-                        onOpenMenu = { menuOpen = true },
-                        onOpenSideDrawer = { sideDrawerOpen = true },
-                        onOpenAddressEdit = { addressEditorOpen = true },
-                        onOpenSiteInfo = { siteInfoOpen = true },
-                        onSwipeTab = { delta -> tabController.swipeAdjacentTab(delta) }
-                    )
-                }
-
-                AppRoute.Tabs -> {
-                    TabsScreen(
-                        tabs = engineState.tabs,
-                        groups = engineState.groups,
-                        containers = stored.containers,
-                        activeTabId = engineState.activeTabId,
-                        activePage = activeTabsPage,
-                        viewMode = stored.settings.tabsViewMode,
-                        hapticsEnabled = stored.settings.hapticsEnabled,
-                        onSelectPage = { activeTabsPage = it },
-                        onToggleViewMode = {
-                            val next = if (stored.settings.tabsViewMode == TabsViewMode.LIST) TabsViewMode.GRID else TabsViewMode.LIST
-                            scope.launch { repository.updateSettings { it.copy(tabsViewMode = next) } }
-                        },
-                        onSelectTab = { id ->
-                            tabController.selectTab(id)
-                            navigate(AppRoute.Browser)
-                        },
-                        onCloseTab = { id -> tabController.closeTab(id) },
-                        onCreateTab = {
-                            homeIsPrivate = activeTabsPage == TabsPage.INCOGNITO
-                            homeContainerId = if (activeTabsPage == TabsPage.CONTAINERS) stored.containers.firstOrNull()?.id else null
-                            navigate(AppRoute.Home)
-                        },
-                        onCreateGroup = {
-                            val isPriv = activeTabsPage == TabsPage.INCOGNITO
-                            val ctxId = if (activeTabsPage == TabsPage.CONTAINERS) {
-                                engineState.tabs.firstOrNull { !it.isPrivate && it.contextId != null }?.contextId
-                            } else {
-                                null
-                            }
-                            tabController.createGroupFromActiveOrFirst(isPriv, ctxId)
-                        },
-                        onCreateGroupForTab = { tid -> tabController.createGroupForTab(tid) },
-                        onMoveTabToGroup = { tid, gid -> tabController.addTabToGroup(tid, gid) },
-                        onMoveTabOrder = { tid, delta -> tabController.moveTabOrder(tid, delta) },
-                        onToggleGroupCollapse = { gid -> tabController.toggleGroupCollapsed(gid) },
-                        onRenameGroup = { gid, name -> tabController.renameGroup(gid, name) },
-                        onUngroup = { gid -> tabController.ungroup(gid) },
-                        onDeleteGroup = { gid -> tabController.deleteGroupAndTabs(gid) }
-                    )
-                }
-
-                is AppRoute.Settings -> {
-                    when (currentRoute.destination) {
-                        SettingsDestination.HUB -> SettingsHubScreen(
-                            settings = stored.settings,
-                            onNavigate = { dest -> navigate(AppRoute.Settings(dest)) },
-                            onOpenAboutConfig = {
-                                openUrlInContext("about:config", isPrivate = false, contextId = null)
                             },
-                            onUpdateSettings = { transform -> scope.launch { repository.updateSettings(transform) } },
-                            onBack = { navigateBack() }
-                        )
-                        SettingsDestination.THEME_AND_SITES -> ThemeAndSitesScreen(
-                            settings = stored.settings,
-                            onUpdateSettings = { transform -> scope.launch { repository.updateSettings(transform) } },
-                            onBack = { navigateBack() }
-                        )
-                        SettingsDestination.SEARCH -> SearchSettingsScreen(
-                            settings = stored.settings,
-                            onUpdateSettings = { transform -> scope.launch { repository.updateSettings(transform) } },
-                            onBack = { navigateBack() }
-                        )
-                        SettingsDestination.TRANSLATOR -> TranslatorSettingsScreen(
-                            settings = stored.settings,
-                            onUpdateSettings = { transform -> scope.launch { repository.updateSettings(transform) } },
-                            onBack = { navigateBack() }
-                        )
-                        SettingsDestination.MINISTRY -> MinistryCertScreen(
-                            config = stored.settings.ministryCert,
-                            hapticsEnabled = stored.settings.hapticsEnabled,
-                            onUpdateConfig = { cfg ->
-                                scope.launch { repository.updateSettings { it.copy(ministryCert = cfg) } }
-                            },
-                            onBack = { navigateBack() }
-                        )
-                        SettingsDestination.SITE_PERMISSIONS -> SitePermissionsScreen(
-                            settings = stored.settings,
-                            onUpdateSettings = { transform -> scope.launch { repository.updateSettings(transform) } },
-                            onBack = { navigateBack() }
-                        )
-                        SettingsDestination.TRACKING_PROTECTION -> TrackingProtectionScreen(
-                            settings = stored.settings,
-                            onUpdateSettings = { transform -> scope.launch { repository.updateSettings(transform) } },
-                            onBack = { navigateBack() }
-                        )
-                        SettingsDestination.DNS -> DnsSettingsScreen(
-                            settings = stored.settings,
-                            onUpdateSettings = { transform -> scope.launch { repository.updateSettings(transform) } },
-                            onBack = { navigateBack() }
-                        )
-                        SettingsDestination.COOKIES -> {
-                            val cookieDomains = remember(stored.history, engineState.tabs) {
-                                (engineState.tabs.map { it.url } + stored.history.map { it.url })
-                                    .mapNotNull { RufoxUrlResolver.extractHost(it).takeIf { h -> h.contains('.') } }
-                                    .distinct()
-                            }
-                            CookiesScreen(
-                                domains = cookieDomains,
-                                statusMessage = cookieStatus,
-                                hapticsEnabled = stored.settings.hapticsEnabled,
-                                onClearDomainCookies = { host ->
-                                    RufoxGeckoRuntime.clearCookiesForHost(runtime, host) {
-                                        cookieStatus = "Cookie очищены: $host"
-                                    }
-                                },
-                                onClearAllCookies = {
-                                    RufoxGeckoRuntime.clearAllCookies(runtime) {
-                                        cookieStatus = "Все cookie и хранилища очищены"
-                                    }
-                                },
-                                onBack = {
-                                    cookieStatus = null
-                                    navigateBack()
+                            onReorderShortcut = { draggedId, targetId, insertAfter ->
+                                scope.launch {
+                                    repository.updateHome(
+                                        transformFolders = { it },
+                                        transformShortcuts = { list ->
+                                            val root = list.filter { it.folderId == null }.toMutableList()
+                                            val inFolders = list.filter { it.folderId != null }
+                                            val fromIdx = root.indexOfFirst { it.id == draggedId }
+                                            if (fromIdx in root.indices) {
+                                                val moved = root.removeAt(fromIdx)
+                                                val targetIdx = root.indexOfFirst { it.id == targetId }
+                                                if (targetIdx in root.indices) {
+                                                    val insertIdx = (if (insertAfter) targetIdx + 1 else targetIdx).coerceIn(0, root.size)
+                                                    root.add(insertIdx, moved)
+                                                } else {
+                                                    root.add(moved)
+                                                }
+                                            }
+                                            root + inFolders
+                                        }
+                                    )
                                 }
-                            )
-                        }
-                        SettingsDestination.CONTAINERS -> ContainersScreen(
+                            },
+                            onUpdateShortcut = { scId, title, rawUrl ->
+                                val resolved = RufoxUrlResolver.resolveInput(rawUrl, activeEngine)
+                                scope.launch {
+                                    repository.updateHome(
+                                        transformFolders = { it },
+                                        transformShortcuts = { list ->
+                                            list.map {
+                                                if (it.id == scId) {
+                                                    it.copy(
+                                                        title = title,
+                                                        url = resolved,
+                                                        badgeText = title.trim().take(2).uppercase()
+                                                    )
+                                                } else {
+                                                    it
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                            },
+                            onRemoveShortcut = { scId ->
+                                scope.launch {
+                                    repository.updateHome(
+                                        transformFolders = { it },
+                                        transformShortcuts = { list -> list.filterNot { it.id == scId } }
+                                    )
+                                }
+                            },
+                            onRenameFolder = { folderId, newName ->
+                                scope.launch {
+                                    repository.updateHome(
+                                        transformFolders = { list ->
+                                            list.map { if (it.id == folderId) it.copy(name = newName) else it }
+                                        },
+                                        transformShortcuts = { it }
+                                    )
+                                }
+                            },
+                            onRemoveFolder = { folderId ->
+                                scope.launch {
+                                    repository.updateHome(
+                                        transformFolders = { list -> list.filterNot { it.id == folderId } },
+                                        transformShortcuts = { list ->
+                                            list.map { if (it.folderId == folderId) it.copy(folderId = null) else it }
+                                        }
+                                    )
+                                }
+                            },
+                            onAddShortcut = { title, rawUrl ->
+                                val resolved = RufoxUrlResolver.resolveInput(rawUrl, activeEngine)
+                                val badge = title.trim().take(2).uppercase()
+                                val color = RufoxDefaults.groupPalette[stored.homeShortcuts.size % RufoxDefaults.groupPalette.size]
+                                scope.launch {
+                                    repository.updateHome(
+                                        transformFolders = { it },
+                                        transformShortcuts = { list ->
+                                            list + HomeShortcut(
+                                                id = UUID.randomUUID().toString(),
+                                                title = title,
+                                                url = resolved,
+                                                badgeText = badge,
+                                                colorArgb = color
+                                            )
+                                        }
+                                    )
+                                }
+                            },
+                            onAddFolder = { name ->
+                                scope.launch {
+                                    repository.updateHome(
+                                        transformFolders = { list -> list + HomeFolder(UUID.randomUUID().toString(), name) },
+                                        transformShortcuts = { it }
+                                    )
+                                }
+                            }
+                        )
+                    }
+
+                    AppRoute.Tabs -> {
+                        TabsScreen(
+                            tabs = engineState.tabs,
+                            groups = engineState.groups,
                             containers = stored.containers,
-                            tabCountByContainer = engineState.tabs
-                                .filter { !it.isPrivate && it.contextId != null }
-                                .groupingBy { it.contextId.orEmpty() }
-                                .eachCount(),
+                            activeTabId = engineState.activeTabId,
+                            activePage = activeTabsPage,
+                            viewMode = stored.settings.tabsViewMode,
                             hapticsEnabled = stored.settings.hapticsEnabled,
-                            onAddContainer = { name ->
-                                val color = RufoxDefaults.groupPalette[stored.containers.size % RufoxDefaults.groupPalette.size]
-                                val newContainer = RufoxContainer(
-                                    id = "rufox-container-${UUID.randomUUID().toString().take(8)}",
-                                    name = name,
-                                    colorArgb = color,
-                                    iconKey = "grid"
-                                )
-                                scope.launch { repository.updateContainers { it + newContainer } }
+                            onSelectPage = { activeTabsPage = it },
+                            onToggleViewMode = {
+                                val next = if (stored.settings.tabsViewMode == TabsViewMode.LIST) TabsViewMode.GRID else TabsViewMode.LIST
+                                scope.launch { repository.updateSettings { it.copy(tabsViewMode = next) } }
                             },
-                            onDeleteContainer = { cid ->
-                                tabController.closeTabsInContainer(cid)
-                                RufoxGeckoRuntime.clearContainerData(runtime, cid)
-                                if (homeContainerId == cid) homeContainerId = null
-                                scope.launch { repository.updateContainers { list -> list.filterNot { it.id == cid } } }
+                            onSelectTab = { id ->
+                                tabController.selectTab(id)
+                                navigate(AppRoute.Browser)
                             },
-                            onSelectContainerMode = { container ->
-                                homeIsPrivate = false
-                                homeContainerId = container.id
+                            onCloseTab = { id -> tabController.closeTab(id) },
+                            onCreateTab = {
+                                homeIsPrivate = activeTabsPage == TabsPage.INCOGNITO
+                                homeContainerId = if (activeTabsPage == TabsPage.CONTAINERS) stored.containers.firstOrNull()?.id else null
                                 navigate(AppRoute.Home)
                             },
-                            onBack = { navigateBack() }
-                        )
-                        SettingsDestination.DOWNLOADS -> DownloadsSettingsScreen(
-                            settings = stored.settings,
-                            onUpdateSettings = { transform -> scope.launch { repository.updateSettings(transform) } },
-                            onBack = { navigateBack() }
-                        )
-                        SettingsDestination.BACKUP -> BackupScreen(
-                            hapticsEnabled = stored.settings.hapticsEnabled,
-                            previewStats = importPreviewStats,
-                            statusMessage = backupStatus,
-                            onRequestExport = { password ->
-                                pendingExportPassword = password
-                                createBackupLauncher.launch("rufox-backup.json")
-                            },
-                            onRequestPickImport = {
-                                openBackupLauncher.launch(arrayOf("application/json", "*/*"))
-                            },
-                            onConfirmImport = {
-                                parsedImportPayload?.let { payload ->
-                                    scope.launch {
-                                        repository.applyBackupImport(payload)
-                                        backupStatus = "Импорт успешно выполнен"
-                                        parsedImportPayload = null
-                                        importPreviewStats = null
-                                    }
+                            onCreateGroup = {
+                                val isPriv = activeTabsPage == TabsPage.INCOGNITO
+                                val ctxId = if (activeTabsPage == TabsPage.CONTAINERS) {
+                                    engineState.tabs.firstOrNull { !it.isPrivate && it.contextId != null }?.contextId
+                                } else {
+                                    null
                                 }
+                                tabController.createGroupFromActiveOrFirst(isPriv, ctxId)
                             },
-                            onCancelImportPreview = {
-                                parsedImportPayload = null
-                                importPreviewStats = null
-                            },
-                            onBack = { navigateBack() }
+                            onCreateGroupForTab = { tid -> tabController.createGroupForTab(tid) },
+                            onMoveTabToGroup = { tid, gid -> tabController.addTabToGroup(tid, gid) },
+                            onReorderTab = { dragId, targetId, after -> tabController.reorderTab(dragId, targetId, after) },
+                            onToggleGroupCollapse = { gid -> tabController.toggleGroupCollapsed(gid) },
+                            onRenameGroup = { gid, name -> tabController.renameGroup(gid, name) },
+                            onUngroup = { gid -> tabController.ungroup(gid) },
+                            onDeleteGroup = { gid -> tabController.deleteGroupAndTabs(gid) }
                         )
-                        SettingsDestination.EXTENSIONS -> ExtensionsScreen(
-                            extensions = installedExtensions,
-                            statusMessage = extensionStatus,
-                            hapticsEnabled = stored.settings.hapticsEnabled,
-                            onOpenAmoCatalog = {
-                                openUrlInContext("https://addons.mozilla.org/ru/android/", isPrivate = false, contextId = null)
-                            },
-                            onPickXpiFile = {
-                                pickXpiLauncher.launch(arrayOf("application/x-xpinstall", "application/zip", "*/*"))
-                            },
-                            onInstallFromUrl = { url ->
-                                extensionStatus = "Загрузка и установка…"
-                                RufoxGeckoRuntime.installExtensionFromUri(
-                                    runtime = runtime,
-                                    uri = url,
-                                    onSuccess = { ext ->
-                                        extensionStatus = "Установлено: ${ext.name}"
-                                        RufoxGeckoRuntime.listInstalledExtensions(runtime) { installedExtensions = it }
+                    }
+
+                    is AppRoute.Settings -> {
+                        val dest = route.destination
+                        val listState = stateFor(dest)
+                        when (dest) {
+                            SettingsDestination.HUB -> SettingsHubScreen(
+                                settings = stored.settings,
+                                listState = listState,
+                                onNavigate = { target -> navigate(AppRoute.Settings(target)) },
+                                onOpenAboutConfig = { openUrlInContext("about:config", isPrivate = false, contextId = null) },
+                                onBack = { navigateBack() }
+                            )
+                            SettingsDestination.APPEARANCE_SECTION -> AppearanceSectionScreen(
+                                settings = stored.settings,
+                                listState = listState,
+                                onNavigate = { target -> navigate(AppRoute.Settings(target)) },
+                                onUpdateSettings = { transform -> scope.launch { repository.updateSettings(transform) } },
+                                onBack = { navigateBack() }
+                            )
+                            SettingsDestination.PRIVACY_SECTION -> PrivacySectionScreen(
+                                settings = stored.settings,
+                                listState = listState,
+                                onNavigate = { target -> navigate(AppRoute.Settings(target)) },
+                                onUpdateSettings = { transform -> scope.launch { repository.updateSettings(transform) } },
+                                onBack = { navigateBack() }
+                            )
+                            SettingsDestination.DATA_SECTION -> DataSectionScreen(
+                                settings = stored.settings,
+                                listState = listState,
+                                onNavigate = { target -> navigate(AppRoute.Settings(target)) },
+                                onOpenAboutConfig = { openUrlInContext("about:config", isPrivate = false, contextId = null) },
+                                onBack = { navigateBack() }
+                            )
+                            SettingsDestination.THEME_AND_SITES -> ThemeAndSitesScreen(
+                                settings = stored.settings,
+                                listState = listState,
+                                onUpdateSettings = { transform -> scope.launch { repository.updateSettings(transform) } },
+                                onBack = { navigateBack() }
+                            )
+                            SettingsDestination.SEARCH -> SearchSettingsScreen(
+                                settings = stored.settings,
+                                listState = listState,
+                                onUpdateSettings = { transform -> scope.launch { repository.updateSettings(transform) } },
+                                onBack = { navigateBack() }
+                            )
+                            SettingsDestination.TRANSLATOR -> TranslatorSettingsScreen(
+                                settings = stored.settings,
+                                listState = listState,
+                                onUpdateSettings = { transform -> scope.launch { repository.updateSettings(transform) } },
+                                onBack = { navigateBack() }
+                            )
+                            SettingsDestination.MINISTRY -> MinistryCertScreen(
+                                config = stored.settings.ministryCert,
+                                listState = listState,
+                                hapticsEnabled = stored.settings.hapticsEnabled,
+                                onUpdateConfig = { cfg ->
+                                    scope.launch { repository.updateSettings { it.copy(ministryCert = cfg) } }
+                                },
+                                onBack = { navigateBack() }
+                            )
+                            SettingsDestination.SITE_PERMISSIONS -> SitePermissionsScreen(
+                                settings = stored.settings,
+                                listState = listState,
+                                onUpdateSettings = { transform -> scope.launch { repository.updateSettings(transform) } },
+                                onBack = { navigateBack() }
+                            )
+                            SettingsDestination.TRACKING_PROTECTION -> TrackingProtectionScreen(
+                                settings = stored.settings,
+                                listState = listState,
+                                onUpdateSettings = { transform -> scope.launch { repository.updateSettings(transform) } },
+                                onBack = { navigateBack() }
+                            )
+                            SettingsDestination.DNS -> DnsSettingsScreen(
+                                settings = stored.settings,
+                                listState = listState,
+                                onUpdateSettings = { transform -> scope.launch { repository.updateSettings(transform) } },
+                                onBack = { navigateBack() }
+                            )
+                            SettingsDestination.COOKIES -> {
+                                val cookieDomains = remember(stored.history, engineState.tabs) {
+                                    (engineState.tabs.map { it.url } + stored.history.map { it.url })
+                                        .mapNotNull { RufoxUrlResolver.extractHost(it).takeIf { h -> h.contains('.') } }
+                                        .distinct()
+                                }
+                                CookiesScreen(
+                                    domains = cookieDomains,
+                                    statusMessage = cookieStatus,
+                                    listState = listState,
+                                    hapticsEnabled = stored.settings.hapticsEnabled,
+                                    onClearDomainCookies = { host ->
+                                        RufoxGeckoRuntime.clearCookiesForHost(runtime, host) {
+                                            cookieStatus = "Cookie очищены: $host"
+                                        }
                                     },
-                                    onError = { err -> extensionStatus = err }
+                                    onClearAllCookies = {
+                                        RufoxGeckoRuntime.clearAllCookies(runtime) {
+                                            cookieStatus = "Все cookie и хранилища очищены"
+                                        }
+                                    },
+                                    onBack = {
+                                        cookieStatus = null
+                                        navigateBack()
+                                    }
                                 )
-                            },
-                            onBack = { navigateBack() }
-                        )
-                        SettingsDestination.ABOUT -> AboutScreen(
-                            versionName = BuildConfig.VERSION_NAME,
-                            hapticsEnabled = stored.settings.hapticsEnabled,
-                            onBack = { navigateBack() }
-                        )
-                        SettingsDestination.BOOKMARKS -> BookmarksScreen(
-                            bookmarks = stored.bookmarks,
-                            hapticsEnabled = stored.settings.hapticsEnabled,
-                            onOpenUrl = { url -> openUrlInContext(url, homeIsPrivate, homeContainerId) },
-                            onDeleteBookmark = { id ->
-                                scope.launch { repository.updateBookmarks { list -> list.filterNot { it.id == id } } }
-                            },
-                            onBack = { navigateBack() }
-                        )
-                        SettingsDestination.HISTORY -> HistoryScreen(
-                            history = stored.history,
-                            hapticsEnabled = stored.settings.hapticsEnabled,
-                            onOpenUrl = { url -> openUrlInContext(url, homeIsPrivate, homeContainerId) },
-                            onClearHistoryRange = { range ->
-                                val cutoff = range.cutoffMillis(System.currentTimeMillis())
-                                scope.launch { repository.clearHistorySince(cutoff) }
-                            },
-                            onBack = { navigateBack() }
-                        )
+                            }
+                            SettingsDestination.CONTAINERS -> ContainersScreen(
+                                containers = stored.containers,
+                                tabCountByContainer = engineState.tabs
+                                    .filter { !it.isPrivate && it.contextId != null }
+                                    .groupingBy { it.contextId.orEmpty() }
+                                    .eachCount(),
+                                listState = listState,
+                                hapticsEnabled = stored.settings.hapticsEnabled,
+                                onAddContainer = { name ->
+                                    val color = RufoxDefaults.groupPalette[stored.containers.size % RufoxDefaults.groupPalette.size]
+                                    val newContainer = RufoxContainer(
+                                        id = "rufox-container-${UUID.randomUUID().toString().take(8)}",
+                                        name = name,
+                                        colorArgb = color,
+                                        iconKey = "grid"
+                                    )
+                                    scope.launch { repository.updateContainers { it + newContainer } }
+                                },
+                                onDeleteContainer = { cid ->
+                                    tabController.closeTabsInContainer(cid)
+                                    RufoxGeckoRuntime.clearContainerData(runtime, cid)
+                                    if (homeContainerId == cid) homeContainerId = null
+                                    scope.launch { repository.updateContainers { list -> list.filterNot { it.id == cid } } }
+                                },
+                                onSelectContainerMode = { container ->
+                                    homeIsPrivate = false
+                                    homeContainerId = container.id
+                                    navigate(AppRoute.Home)
+                                },
+                                onBack = { navigateBack() }
+                            )
+                            SettingsDestination.DOWNLOADS -> DownloadsSettingsScreen(
+                                settings = stored.settings,
+                                listState = listState,
+                                onUpdateSettings = { transform -> scope.launch { repository.updateSettings(transform) } },
+                                onBack = { navigateBack() }
+                            )
+                            SettingsDestination.BACKUP -> BackupScreen(
+                                listState = listState,
+                                hapticsEnabled = stored.settings.hapticsEnabled,
+                                previewStats = importPreviewStats,
+                                statusMessage = backupStatus,
+                                onRequestExport = { password ->
+                                    pendingExportPassword = password
+                                    createBackupLauncher.launch("rufox-backup.json")
+                                },
+                                onRequestPickImport = {
+                                    openBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                                },
+                                onConfirmImport = {
+                                    parsedImportPayload?.let { payload ->
+                                        scope.launch {
+                                            repository.applyBackupImport(payload)
+                                            backupStatus = "Импорт успешно выполнен"
+                                            parsedImportPayload = null
+                                            importPreviewStats = null
+                                        }
+                                    }
+                                },
+                                onCancelImportPreview = {
+                                    parsedImportPayload = null
+                                    importPreviewStats = null
+                                },
+                                onBack = { navigateBack() }
+                            )
+                            SettingsDestination.EXTENSIONS -> ExtensionsScreen(
+                                extensions = installedExtensions,
+                                statusMessage = extensionStatus,
+                                listState = listState,
+                                hapticsEnabled = stored.settings.hapticsEnabled,
+                                onOpenAmoCatalog = {
+                                    openUrlInContext("https://addons.mozilla.org/ru/android/", isPrivate = false, contextId = null)
+                                },
+                                onPickXpiFile = {
+                                    pickXpiLauncher.launch(arrayOf("application/x-xpinstall", "application/zip", "*/*"))
+                                },
+                                onInstallFromUrl = { url ->
+                                    extensionStatus = "Загрузка и установка…"
+                                    RufoxGeckoRuntime.installExtensionFromUri(
+                                        runtime = runtime,
+                                        uri = url,
+                                        onSuccess = { ext ->
+                                            extensionStatus = "Установлено: ${ext.name}"
+                                            RufoxGeckoRuntime.listInstalledExtensions(runtime) { installedExtensions = it }
+                                        },
+                                        onError = { err -> extensionStatus = err }
+                                    )
+                                },
+                                onToggleExtension = { extId, nextEnabled ->
+                                    RufoxGeckoRuntime.setExtensionEnabledById(runtime, extId, nextEnabled) {
+                                        RufoxGeckoRuntime.listInstalledExtensions(runtime) { installedExtensions = it }
+                                    }
+                                },
+                                onUninstallExtension = { extId ->
+                                    RufoxGeckoRuntime.uninstallExtensionById(runtime, extId) {
+                                        extensionStatus = "Расширение удалено"
+                                        RufoxGeckoRuntime.listInstalledExtensions(runtime) { installedExtensions = it }
+                                    }
+                                },
+                                onBack = { navigateBack() }
+                            )
+                            SettingsDestination.ABOUT -> AboutScreen(
+                                versionName = BuildConfig.VERSION_NAME,
+                                listState = listState,
+                                hapticsEnabled = stored.settings.hapticsEnabled,
+                                onBack = { navigateBack() }
+                            )
+                            SettingsDestination.BOOKMARKS -> BookmarksScreen(
+                                bookmarks = stored.bookmarks,
+                                listState = listState,
+                                hapticsEnabled = stored.settings.hapticsEnabled,
+                                onOpenUrl = { url -> openUrlInContext(url, homeIsPrivate, homeContainerId) },
+                                onDeleteBookmark = { id ->
+                                    scope.launch { repository.updateBookmarks { list -> list.filterNot { it.id == id } } }
+                                },
+                                onBack = { navigateBack() }
+                            )
+                            SettingsDestination.HISTORY -> HistoryScreen(
+                                history = stored.history,
+                                listState = listState,
+                                hapticsEnabled = stored.settings.hapticsEnabled,
+                                onOpenUrl = { url -> openUrlInContext(url, homeIsPrivate, homeContainerId) },
+                                onClearHistoryRange = { range ->
+                                    val cutoff = range.cutoffMillis(System.currentTimeMillis())
+                                    scope.launch { repository.clearHistorySince(cutoff) }
+                                },
+                                onBack = { navigateBack() }
+                            )
+                        }
+                    }
+                }
                     }
                 }
             }
@@ -838,7 +989,7 @@ fun RufoxAppRoot(
                 },
                 onCreateGroupForTab = { tid -> tabController.createGroupForTab(tid) },
                 onMoveTabToGroup = { tid, gid -> tabController.addTabToGroup(tid, gid) },
-                onMoveTabOrder = { tid, delta -> tabController.moveTabOrder(tid, delta) },
+                onReorderTab = { dragId, targetId, after -> tabController.reorderTab(dragId, targetId, after) },
                 onToggleGroupCollapse = { gid -> tabController.toggleGroupCollapsed(gid) },
                 onRenameGroup = { gid, name -> tabController.renameGroup(gid, name) },
                 onUngroup = { gid -> tabController.ungroup(gid) },
@@ -849,9 +1000,17 @@ fun RufoxAppRoot(
                 AddressInputOverlay(
                     initialText = if (currentRoute == AppRoute.Browser) activeTab?.url.orEmpty() else "",
                     engine = activeEngine,
+                    enabledEngines = stored.settings.search.engines.filter { it.enabled },
                     bookmarks = if (stored.settings.search.searchBookmarks) stored.bookmarks else emptyList(),
                     history = if (stored.settings.search.searchHistory) stored.history else emptyList(),
                     hapticsEnabled = stored.settings.hapticsEnabled,
+                    onSelectEngine = { engineId ->
+                        scope.launch {
+                            repository.updateSettings {
+                                it.copy(search = it.search.copy(defaultEngineId = engineId))
+                            }
+                        }
+                    },
                     onSubmit = { raw ->
                         addressEditorOpen = false
                         val isPriv = if (currentRoute == AppRoute.Browser) activeTab?.isPrivate ?: homeIsPrivate else homeIsPrivate
@@ -998,6 +1157,59 @@ fun RufoxAppRoot(
                 onOpenInContainer = { url -> containerPickerUrl = url },
                 onCopyUrl = { copyToClipboard(it) },
                 onShareUrl = { shareText(it) }
+            )
+        }
+
+        if (extensionPrompt != null) {
+            var allowPrivate by remember(extensionPrompt.id) { mutableStateOf(false) }
+            AlertDialog(
+                onDismissRequest = {
+                    extensionPrompt.onRespond(false, false)
+                    onClearExtensionPrompt()
+                },
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RufoxShapes.Dialog,
+                title = {
+                    Text(
+                        text = "Установить ${extensionPrompt.name}?",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Версия ${extensionPrompt.version}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (extensionPrompt.permissions.isNotEmpty()) {
+                            Text(
+                                text = "Разрешения: ${extensionPrompt.permissions.take(6).joinToString(", ")}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        RufoxSwitchRow(
+                            title = "Разрешить в Инкогнито",
+                            checked = allowPrivate,
+                            hapticsEnabled = stored.settings.hapticsEnabled,
+                            onCheckedChange = { allowPrivate = it }
+                        )
+                    }
+                },
+                dismissButton = {
+                    RufoxPillButton(text = "Отмена", primary = false) {
+                        extensionPrompt.onRespond(false, false)
+                        onClearExtensionPrompt()
+                    }
+                },
+                confirmButton = {
+                    RufoxPillButton(text = "Установить") {
+                        extensionPrompt.onRespond(true, allowPrivate)
+                        onClearExtensionPrompt()
+                        RufoxGeckoRuntime.listInstalledExtensions(runtime) { installedExtensions = it }
+                    }
+                }
             )
         }
 
@@ -1175,13 +1387,17 @@ fun RufoxAppRoot(
 private fun AddressInputOverlay(
     initialText: String,
     engine: SearchEngineConfig,
+    enabledEngines: List<SearchEngineConfig>,
     bookmarks: List<RufoxBookmark>,
     history: List<RufoxHistoryItem>,
     hapticsEnabled: Boolean,
+    onSelectEngine: (String) -> Unit,
     onSubmit: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val ext = LocalRufoxColors.current
     var text by remember(initialText) { mutableStateOf(initialText) }
+    var enginePickerExpanded by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
@@ -1208,13 +1424,58 @@ private fun AddressInputOverlay(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom)
             ) {
-                items(suggestions, key = { it.second }) { (title, url) ->
-                    RufoxSegmentedRow(
-                        title = title,
-                        subtitle = url,
-                        hapticsEnabled = hapticsEnabled,
-                        onClick = { onSubmit(url) }
-                    )
+                if (enginePickerExpanded) {
+                    item {
+                        RufoxSegmentedGroup {
+                            enabledEngines.forEachIndexed { idx, candidate ->
+                                val selected = candidate.id == engine.id
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RufoxShapes.segmented(idx, enabledEngines.size))
+                                        .background(if (selected) ext.primarySoft else MaterialTheme.colorScheme.surfaceContainer)
+                                        .clickable {
+                                            onSelectEngine(candidate.id)
+                                            enginePickerExpanded = false
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    RufoxFaviconIcon(
+                                        url = candidate.searchTemplate.replace("{query}", ""),
+                                        fallbackText = candidate.shortLabel,
+                                        fallbackColor = MaterialTheme.colorScheme.primary,
+                                        size = 24.dp,
+                                        cornerRadius = 7.dp
+                                    )
+                                    Text(
+                                        text = candidate.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (selected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    items(suggestions, key = { it.second }) { (title, url) ->
+                        RufoxSegmentedRow(
+                            title = title,
+                            subtitle = url,
+                            hapticsEnabled = hapticsEnabled,
+                            onClick = { onSubmit(url) }
+                        )
+                    }
                 }
             }
 
@@ -1236,10 +1497,34 @@ private fun AddressInputOverlay(
                             .height(48.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.surfaceContainer)
-                            .padding(horizontal = 14.dp),
+                            .padding(start = 6.dp, end = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        Row(
+                            modifier = Modifier
+                                .height(36.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                .clickable { enginePickerExpanded = !enginePickerExpanded }
+                                .padding(horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            RufoxFaviconIcon(
+                                url = engine.searchTemplate.replace("{query}", ""),
+                                fallbackText = engine.shortLabel,
+                                fallbackColor = MaterialTheme.colorScheme.primary,
+                                size = 22.dp,
+                                cornerRadius = 11.dp
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "Выбрать поисковик",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
                         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                             if (text.isEmpty()) {
                                 Text(
@@ -1252,7 +1537,10 @@ private fun AddressInputOverlay(
                             }
                             BasicTextField(
                                 value = text,
-                                onValueChange = { text = it },
+                                onValueChange = {
+                                    text = it
+                                    enginePickerExpanded = false
+                                },
                                 singleLine = true,
                                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),

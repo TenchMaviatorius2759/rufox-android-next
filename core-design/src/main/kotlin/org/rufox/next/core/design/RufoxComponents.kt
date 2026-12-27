@@ -145,8 +145,9 @@ fun RufoxSegmentedRow(
     subtitle: String? = null,
     shape: Shape = RufoxShapes.Card,
     icon: ImageVector? = null,
-    iconTint: Color = MaterialTheme.colorScheme.onSurface,
-    iconBackground: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    iconTint: Color = MaterialTheme.colorScheme.primary,
+    iconBackground: Color = LocalRufoxColors.current.primarySoft,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
     trailing: (@Composable () -> Unit)? = null,
     showChevron: Boolean = false,
     hapticsEnabled: Boolean = true,
@@ -171,7 +172,7 @@ fun RufoxSegmentedRow(
             .fillMaxWidth()
             .rufoxPressScale(interactionSource, pressedScale = 0.985f)
             .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .background(containerColor)
             .then(clickableModifier)
             .defaultMinSize(minHeight = 56.dp)
             .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -239,6 +240,9 @@ fun RufoxSwitchRow(
         subtitle = subtitle,
         shape = shape,
         icon = icon,
+        iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+        iconBackground = MaterialTheme.colorScheme.surfaceContainerHigh,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         hapticsEnabled = hapticsEnabled,
         onClick = { onCheckedChange(!checked) },
         trailing = {
@@ -296,6 +300,7 @@ enum class StatusTone {
 @Composable
 fun RufoxBottomDock(
     onBack: () -> Unit,
+    hideBackButton: Boolean = false,
     hapticsEnabled: Boolean = true,
     modifier: Modifier = Modifier,
     topContent: (@Composable () -> Unit)? = null,
@@ -321,15 +326,17 @@ fun RufoxBottomDock(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                RufoxCircleButton(
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Назад",
-                    hapticsEnabled = hapticsEnabled,
-                    onClick = {
-                        RufoxHaptics.tap(view, hapticsEnabled)
-                        onBack()
-                    }
-                )
+                if (!hideBackButton) {
+                    RufoxCircleButton(
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Назад",
+                        hapticsEnabled = hapticsEnabled,
+                        onClick = {
+                            RufoxHaptics.tap(view, hapticsEnabled)
+                            onBack()
+                        }
+                    )
+                }
                 content()
             }
         }
@@ -359,58 +366,57 @@ fun RufoxExpandableSearchBar(
             focusRequester.requestFocus()
         }
         Row(
-            modifier = modifier
-                .height(48.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceContainer)
-                .padding(horizontal = 14.dp),
+            modifier = modifier,
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Search,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp)
-            )
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                if (query.isEmpty()) {
-                    Text(
-                        text = placeholder,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(focusRequester)
-                )
-            }
-            Box(
+            Row(
                 modifier = Modifier
-                    .size(28.dp)
+                    .weight(1f)
+                    .height(48.dp)
                     .clip(CircleShape)
-                    .clickable {
-                        onQueryChange("")
-                        onExpandedChange(false)
-                    },
-                contentAlignment = Alignment.Center
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Закрыть поиск",
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(19.dp)
                 )
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = placeholder,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester)
+                    )
+                }
             }
+            RufoxCircleButton(
+                icon = Icons.Rounded.Close,
+                contentDescription = "Закрыть поиск",
+                hapticsEnabled = hapticsEnabled,
+                onClick = {
+                    onQueryChange("")
+                    onExpandedChange(false)
+                }
+            )
         }
     }
 }

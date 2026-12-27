@@ -270,15 +270,22 @@ class RufoxTabController(
         return true
     }
 
-    fun moveTabOrder(tabId: String, delta: Int) {
+    fun reorderTab(draggedTabId: String, targetTabId: String, insertAfter: Boolean) {
+        if (draggedTabId == targetTabId) return
         _state.update { cur ->
             val list = cur.tabs.toMutableList()
-            val idx = list.indexOfFirst { it.id == tabId }
-            val nextIdx = idx + delta
-            if (idx !in list.indices || nextIdx !in list.indices) return@update cur
-            val item = list.removeAt(idx)
-            list.add(nextIdx, item)
-            cur.copy(tabs = list)
+            val fromIdx = list.indexOfFirst { it.id == draggedTabId }
+            val toIdxRaw = list.indexOfFirst { it.id == targetTabId }
+            if (fromIdx !in list.indices || toIdxRaw !in list.indices) return@update cur
+            val targetTab = list[toIdxRaw]
+            val moved = list.removeAt(fromIdx).copy(groupId = targetTab.groupId)
+            val newTargetIdx = list.indexOfFirst { it.id == targetTabId }
+            val insertIdx = (if (insertAfter) newTargetIdx + 1 else newTargetIdx).coerceIn(0, list.size)
+            list.add(insertIdx, moved)
+            cur.copy(
+                tabs = list,
+                groups = TabPartitionLogic.pruneEmptyGroups(list, cur.groups)
+            )
         }
         persistCurrent()
     }

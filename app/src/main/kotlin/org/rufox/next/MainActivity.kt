@@ -1,6 +1,7 @@
 package org.rufox.next
 
 import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -17,7 +18,9 @@ import org.rufox.next.core.gecko.RufoxGeckoRuntime
 import org.rufox.next.core.gecko.RufoxTabController
 import org.rufox.next.core.model.BrowserSettings
 import org.rufox.next.core.model.ContextMenuData
+import org.rufox.next.core.model.PendingExtensionInstallPrompt
 import org.rufox.next.core.model.RufoxHistoryItem
+import org.rufox.next.core.model.ThemeMode
 import org.rufox.next.core.storage.RufoxPreferencesRepository
 import org.rufox.next.core.storage.StoredBrowserData
 
@@ -31,13 +34,18 @@ class MainActivity : ComponentActivity() {
     private var pendingExternalUrl by mutableStateOf<String?>(null)
     private var launchAction by mutableStateOf<String?>(null)
     private var pendingContextMenu by mutableStateOf<ContextMenuData?>(null)
+    private var pendingExtensionPrompt by mutableStateOf<PendingExtensionInstallPrompt?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        window.decorView.setBackgroundColor(Color.parseColor("#15141A"))
 
         repository = RufoxPreferencesRepository(applicationContext)
         val runtime = RufoxGeckoRuntime.getOrCreate(applicationContext, BrowserSettings())
+        RufoxGeckoRuntime.registerExtensionPromptDelegate(runtime) { prompt ->
+            pendingExtensionPrompt = prompt
+        }
         tabController = RufoxTabController(
             runtime = runtime,
             settingsProvider = { currentSettings },
@@ -71,6 +79,12 @@ class MainActivity : ComponentActivity() {
 
             LaunchedEffect(stored.settings) {
                 currentSettings = stored.settings
+                val bgHex = when (stored.settings.themeMode) {
+                    ThemeMode.AMOLED -> "#000000"
+                    ThemeMode.LIGHT -> "#F7F7FA"
+                    ThemeMode.DARK -> "#15141A"
+                }
+                window.decorView.setBackgroundColor(Color.parseColor(bgHex))
                 RufoxGeckoRuntime.applyRuntimeSettings(runtime, stored.settings)
                 tabController.applyTrackingForActiveTab(reload = false)
             }
@@ -90,9 +104,11 @@ class MainActivity : ComponentActivity() {
                 pendingExternalUrl = pendingExternalUrl,
                 launchAction = launchAction,
                 contextMenuData = pendingContextMenu,
+                extensionPrompt = pendingExtensionPrompt,
                 onClearExternalUrl = { pendingExternalUrl = null },
                 onClearLaunchAction = { launchAction = null },
                 onClearContextMenu = { pendingContextMenu = null },
+                onClearExtensionPrompt = { pendingExtensionPrompt = null },
                 onUpdateSecureScreen = { secure ->
                     if (secure) {
                         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)

@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -67,6 +69,7 @@ import org.rufox.next.core.design.LocalRufoxColors
 import org.rufox.next.core.design.RufoxBottomDock
 import org.rufox.next.core.design.RufoxCircleButton
 import org.rufox.next.core.design.RufoxExpandableSearchBar
+import org.rufox.next.core.design.RufoxFaviconIcon
 import org.rufox.next.core.design.RufoxPillButton
 import org.rufox.next.core.design.RufoxSectionLabel
 import org.rufox.next.core.design.RufoxSegmentedGroup
@@ -97,6 +100,9 @@ import java.util.UUID
 
 enum class SettingsDestination {
     HUB,
+    APPEARANCE_SECTION,
+    PRIVACY_SECTION,
+    DATA_SECTION,
     THEME_AND_SITES,
     SEARCH,
     TRANSLATOR,
@@ -114,152 +120,62 @@ enum class SettingsDestination {
     HISTORY
 }
 
-private sealed interface HubRowSpec {
-    val title: String
-    val icon: ImageVector
-
-    data class Nav(
-        override val title: String,
-        override val icon: ImageVector,
-        val onClick: () -> Unit
-    ) : HubRowSpec
-
-    data class Toggle(
-        override val title: String,
-        override val icon: ImageVector,
-        val checked: Boolean,
-        val onChange: (Boolean) -> Unit
-    ) : HubRowSpec
-}
-
-private data class HubSectionSpec(
+private data class SearchableSettingEntry(
     val title: String,
-    val rows: List<HubRowSpec>
+    val section: String,
+    val icon: ImageVector,
+    val onClick: () -> Unit
 )
 
 @Composable
 fun SettingsHubScreen(
     settings: BrowserSettings,
+    listState: LazyListState = rememberLazyListState(),
     onNavigate: (SettingsDestination) -> Unit,
     onOpenAboutConfig: () -> Unit,
-    onUpdateSettings: ((BrowserSettings) -> BrowserSettings) -> Unit,
     onBack: () -> Unit
 ) {
     var searchExpanded by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
 
-    val sections = listOf(
-        HubSectionSpec(
-            title = "Внешний вид",
-            rows = listOf(
-                HubRowSpec.Nav("Оформление браузера и сайтов", Icons.Rounded.Palette) {
-                    onNavigate(SettingsDestination.THEME_AND_SITES)
-                },
-                HubRowSpec.Nav("Поиск", Icons.Rounded.Search) {
-                    onNavigate(SettingsDestination.SEARCH)
-                },
-                HubRowSpec.Nav("Языки и переводчик", Icons.Rounded.Translate) {
-                    onNavigate(SettingsDestination.TRANSLATOR)
-                },
-                HubRowSpec.Toggle(
-                    title = "Тактильная отдача",
-                    icon = Icons.Rounded.Tune,
-                    checked = settings.hapticsEnabled,
-                    onChange = { v -> onUpdateSettings { it.copy(hapticsEnabled = v) } }
-                ),
-                HubRowSpec.Toggle(
-                    title = "Сворачивать панель при прокрутке",
-                    icon = Icons.Rounded.Tune,
-                    checked = settings.collapseToolbarOnScroll,
-                    onChange = { v -> onUpdateSettings { it.copy(collapseToolbarOnScroll = v) } }
-                ),
-                HubRowSpec.Toggle(
-                    title = "Провести в сторону по панели для переключения вкладки",
-                    icon = Icons.Rounded.Tune,
-                    checked = settings.swipeToolbarToSwitchTabs,
-                    onChange = { v -> onUpdateSettings { it.copy(swipeToolbarToSwitchTabs = v) } }
-                )
-            )
-        ),
-        HubSectionSpec(
-            title = "Конфиденциальность",
-            rows = listOf(
-                HubRowSpec.Nav("Сертификаты Минцифры", Icons.Rounded.Shield) {
-                    onNavigate(SettingsDestination.MINISTRY)
-                },
-                HubRowSpec.Nav("Разрешения сайтов", Icons.Rounded.Tune) {
-                    onNavigate(SettingsDestination.SITE_PERMISSIONS)
-                },
-                HubRowSpec.Nav("Параметры защиты от отслеживания", Icons.Rounded.Security) {
-                    onNavigate(SettingsDestination.TRACKING_PROTECTION)
-                },
-                HubRowSpec.Nav("Настройка DNS", Icons.Rounded.Dns) {
-                    onNavigate(SettingsDestination.DNS)
-                },
-                HubRowSpec.Toggle(
-                    title = "Только HTTPS",
-                    icon = Icons.Rounded.Security,
-                    checked = settings.httpsOnly,
-                    onChange = { v -> onUpdateSettings { it.copy(httpsOnly = v) } }
-                ),
-                HubRowSpec.Toggle(
-                    title = "Режим открытия ссылок",
-                    icon = Icons.Rounded.Language,
-                    checked = settings.askExternalLinkMode,
-                    onChange = { v -> onUpdateSettings { it.copy(askExternalLinkMode = v) } }
-                ),
-                HubRowSpec.Toggle(
-                    title = "Снимки экрана в приватном просмотре",
-                    icon = Icons.Rounded.Security,
-                    checked = !settings.blockIncognitoScreenshots,
-                    onChange = { allow -> onUpdateSettings { it.copy(blockIncognitoScreenshots = !allow) } }
-                )
-            )
-        ),
-        HubSectionSpec(
-            title = "Данные и память",
-            rows = listOf(
-                HubRowSpec.Nav("Cookie менеджер", Icons.Rounded.Storage) {
-                    onNavigate(SettingsDestination.COOKIES)
-                },
-                HubRowSpec.Nav("Контейнеры", Icons.Rounded.GridView) {
-                    onNavigate(SettingsDestination.CONTAINERS)
-                },
-                HubRowSpec.Nav("Параметры загрузки", Icons.Rounded.Download) {
-                    onNavigate(SettingsDestination.DOWNLOADS)
-                },
-                HubRowSpec.Nav("Импорт и экспорт данных", Icons.Rounded.Upload) {
-                    onNavigate(SettingsDestination.BACKUP)
-                },
-                HubRowSpec.Nav("about:config", Icons.Rounded.Code) {
-                    onOpenAboutConfig()
-                }
-            )
-        ),
-        HubSectionSpec(
-            title = "Дополнительно",
-            rows = listOf(
-                HubRowSpec.Nav("Расширения", Icons.Rounded.Extension) {
-                    onNavigate(SettingsDestination.EXTENSIONS)
-                },
-                HubRowSpec.Nav("О приложении", Icons.Rounded.Info) {
-                    onNavigate(SettingsDestination.ABOUT)
-                }
-            )
-        )
+    val topCategories = listOf(
+        Triple("Внешний вид", Icons.Rounded.Palette) { onNavigate(SettingsDestination.APPEARANCE_SECTION) },
+        Triple("Конфиденциальность", Icons.Rounded.Shield) { onNavigate(SettingsDestination.PRIVACY_SECTION) },
+        Triple("Данные и память", Icons.Rounded.Storage) { onNavigate(SettingsDestination.DATA_SECTION) },
+        Triple("Расширения", Icons.Rounded.Extension) { onNavigate(SettingsDestination.EXTENSIONS) },
+        Triple("О приложении", Icons.Rounded.Info) { onNavigate(SettingsDestination.ABOUT) }
+    )
+
+    val allSearchable = listOf(
+        SearchableSettingEntry("Внешний вид", "Разделы", Icons.Rounded.Palette) { onNavigate(SettingsDestination.APPEARANCE_SECTION) },
+        SearchableSettingEntry("Оформление браузера и сайтов", "Внешний вид", Icons.Rounded.Palette) { onNavigate(SettingsDestination.THEME_AND_SITES) },
+        SearchableSettingEntry("Поиск", "Внешний вид", Icons.Rounded.Search) { onNavigate(SettingsDestination.SEARCH) },
+        SearchableSettingEntry("Языки и переводчик", "Внешний вид", Icons.Rounded.Translate) { onNavigate(SettingsDestination.TRANSLATOR) },
+        SearchableSettingEntry("Тактильная отдача", "Внешний вид", Icons.Rounded.Tune) { onNavigate(SettingsDestination.APPEARANCE_SECTION) },
+        SearchableSettingEntry("Сворачивать панель при прокрутке", "Внешний вид", Icons.Rounded.Tune) { onNavigate(SettingsDestination.APPEARANCE_SECTION) },
+        SearchableSettingEntry("Провести в сторону по панели", "Внешний вид", Icons.Rounded.Tune) { onNavigate(SettingsDestination.APPEARANCE_SECTION) },
+        SearchableSettingEntry("Конфиденциальность", "Разделы", Icons.Rounded.Shield) { onNavigate(SettingsDestination.PRIVACY_SECTION) },
+        SearchableSettingEntry("Сертификаты Минцифры", "Конфиденциальность", Icons.Rounded.Shield) { onNavigate(SettingsDestination.MINISTRY) },
+        SearchableSettingEntry("Разрешения сайтов", "Конфиденциальность", Icons.Rounded.Tune) { onNavigate(SettingsDestination.SITE_PERMISSIONS) },
+        SearchableSettingEntry("Параметры защиты от отслеживания", "Конфиденциальность", Icons.Rounded.Security) { onNavigate(SettingsDestination.TRACKING_PROTECTION) },
+        SearchableSettingEntry("Настройка DNS", "Конфиденциальность", Icons.Rounded.Dns) { onNavigate(SettingsDestination.DNS) },
+        SearchableSettingEntry("Только HTTPS", "Конфиденциальность", Icons.Rounded.Security) { onNavigate(SettingsDestination.PRIVACY_SECTION) },
+        SearchableSettingEntry("Режим открытия ссылок", "Конфиденциальность", Icons.Rounded.Language) { onNavigate(SettingsDestination.PRIVACY_SECTION) },
+        SearchableSettingEntry("Снимки экрана в приватном просмотре", "Конфиденциальность", Icons.Rounded.Security) { onNavigate(SettingsDestination.PRIVACY_SECTION) },
+        SearchableSettingEntry("Данные и память", "Разделы", Icons.Rounded.Storage) { onNavigate(SettingsDestination.DATA_SECTION) },
+        SearchableSettingEntry("Cookie менеджер", "Данные и память", Icons.Rounded.Storage) { onNavigate(SettingsDestination.COOKIES) },
+        SearchableSettingEntry("Контейнеры", "Данные и память", Icons.Rounded.GridView) { onNavigate(SettingsDestination.CONTAINERS) },
+        SearchableSettingEntry("Параметры загрузки", "Данные и память", Icons.Rounded.Download) { onNavigate(SettingsDestination.DOWNLOADS) },
+        SearchableSettingEntry("Импорт и экспорт данных", "Данные и память", Icons.Rounded.Upload) { onNavigate(SettingsDestination.BACKUP) },
+        SearchableSettingEntry("about:config", "Данные и память", Icons.Rounded.Code) { onOpenAboutConfig() },
+        SearchableSettingEntry("Расширения", "Разделы", Icons.Rounded.Extension) { onNavigate(SettingsDestination.EXTENSIONS) },
+        SearchableSettingEntry("О приложении", "Разделы", Icons.Rounded.Info) { onNavigate(SettingsDestination.ABOUT) }
     )
 
     val q = searchQuery.trim().lowercase()
-    val filteredSections = remember(sections, q) {
-        if (q.isEmpty()) {
-            sections
-        } else {
-            sections.mapNotNull { sec ->
-                val matching = sec.rows.filter {
-                    it.title.lowercase().contains(q) || sec.title.lowercase().contains(q)
-                }
-                if (matching.isEmpty()) null else sec.copy(rows = matching)
-            }
+    val filteredSearch = remember(q) {
+        if (q.isEmpty()) emptyList() else allSearchable.filter {
+            it.title.lowercase().contains(q) || it.section.lowercase().contains(q)
         }
     }
 
@@ -271,45 +187,55 @@ fun SettingsHubScreen(
         RufoxTopTitle(title = "Настройки")
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
         ) {
-            filteredSections.forEach { section ->
-                item(key = "sec_${section.title}") {
-                    RufoxSectionLabel(text = section.title)
-                    RufoxSegmentedGroup {
-                        section.rows.forEachIndexed { idx, row ->
-                            val shape = RufoxShapes.segmented(idx, section.rows.size)
-                            when (row) {
-                                is HubRowSpec.Nav -> {
-                                    RufoxSegmentedRow(
-                                        title = row.title,
-                                        shape = shape,
-                                        icon = row.icon,
-                                        showChevron = true,
-                                        hapticsEnabled = settings.hapticsEnabled,
-                                        onClick = row.onClick
-                                    )
-                                }
-                                is HubRowSpec.Toggle -> {
-                                    RufoxSwitchRow(
-                                        title = row.title,
-                                        checked = row.checked,
-                                        shape = shape,
-                                        icon = row.icon,
-                                        hapticsEnabled = settings.hapticsEnabled,
-                                        onCheckedChange = row.onChange
-                                    )
-                                }
+            if (q.isNotEmpty()) {
+                if (filteredSearch.isEmpty()) {
+                    item {
+                        RufoxSegmentedRow(title = "Ничего не найдено")
+                    }
+                } else {
+                    item {
+                        RufoxSegmentedGroup {
+                            filteredSearch.forEachIndexed { idx, entry ->
+                                RufoxSegmentedRow(
+                                    title = entry.title,
+                                    subtitle = entry.section,
+                                    shape = RufoxShapes.segmented(idx, filteredSearch.size),
+                                    icon = entry.icon,
+                                    showChevron = true,
+                                    hapticsEnabled = settings.hapticsEnabled,
+                                    onClick = entry.onClick
+                                )
                             }
                         }
                     }
-                    Spacer(Modifier.height(6.dp))
+                }
+            } else {
+                item {
+                    RufoxSegmentedGroup {
+                        topCategories.forEachIndexed { idx, (title, icon, action) ->
+                            RufoxSegmentedRow(
+                                title = title,
+                                shape = RufoxShapes.segmented(idx, topCategories.size),
+                                icon = icon,
+                                showChevron = true,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                onClick = action
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        RufoxBottomDock(onBack = onBack, hapticsEnabled = settings.hapticsEnabled) {
+        RufoxBottomDock(
+            onBack = onBack,
+            hideBackButton = searchExpanded,
+            hapticsEnabled = settings.hapticsEnabled
+        ) {
             if (searchExpanded) {
                 RufoxExpandableSearchBar(
                     expanded = true,
@@ -336,8 +262,237 @@ fun SettingsHubScreen(
 }
 
 @Composable
+fun AppearanceSectionScreen(
+    settings: BrowserSettings,
+    listState: LazyListState = rememberLazyListState(),
+    onNavigate: (SettingsDestination) -> Unit,
+    onUpdateSettings: ((BrowserSettings) -> BrowserSettings) -> Unit,
+    onBack: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+        RufoxTopTitle(title = "Внешний вид")
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
+        ) {
+            item {
+                RufoxSectionLabel(text = "Разделы")
+                RufoxSegmentedGroup {
+                    RufoxSegmentedRow(
+                        title = "Оформление браузера и сайтов",
+                        shape = RufoxShapes.segmented(0, 3),
+                        icon = Icons.Rounded.Palette,
+                        showChevron = true,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onClick = { onNavigate(SettingsDestination.THEME_AND_SITES) }
+                    )
+                    RufoxSegmentedRow(
+                        title = "Поиск",
+                        shape = RufoxShapes.segmented(1, 3),
+                        icon = Icons.Rounded.Search,
+                        showChevron = true,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onClick = { onNavigate(SettingsDestination.SEARCH) }
+                    )
+                    RufoxSegmentedRow(
+                        title = "Языки и переводчик",
+                        shape = RufoxShapes.segmented(2, 3),
+                        icon = Icons.Rounded.Translate,
+                        showChevron = true,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onClick = { onNavigate(SettingsDestination.TRANSLATOR) }
+                    )
+                }
+
+                Spacer(Modifier.height(6.dp))
+                RufoxSectionLabel(text = "Переключатели", muted = true)
+                RufoxSegmentedGroup {
+                    RufoxSwitchRow(
+                        title = "Тактильная отдача",
+                        checked = settings.hapticsEnabled,
+                        shape = RufoxShapes.segmented(0, 3),
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(hapticsEnabled = v) } }
+                    )
+                    RufoxSwitchRow(
+                        title = "Сворачивать панель при прокрутке",
+                        checked = settings.collapseToolbarOnScroll,
+                        shape = RufoxShapes.segmented(1, 3),
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(collapseToolbarOnScroll = v) } }
+                    )
+                    RufoxSwitchRow(
+                        title = "Провести в сторону по панели для переключения вкладки",
+                        checked = settings.swipeToolbarToSwitchTabs,
+                        shape = RufoxShapes.segmented(2, 3),
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(swipeToolbarToSwitchTabs = v) } }
+                    )
+                }
+            }
+        }
+
+        RufoxBottomDock(onBack = onBack, hapticsEnabled = settings.hapticsEnabled)
+    }
+}
+
+@Composable
+fun PrivacySectionScreen(
+    settings: BrowserSettings,
+    listState: LazyListState = rememberLazyListState(),
+    onNavigate: (SettingsDestination) -> Unit,
+    onUpdateSettings: ((BrowserSettings) -> BrowserSettings) -> Unit,
+    onBack: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+        RufoxTopTitle(title = "Конфиденциальность")
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
+        ) {
+            item {
+                RufoxSectionLabel(text = "Разделы")
+                RufoxSegmentedGroup {
+                    RufoxSegmentedRow(
+                        title = "Сертификаты Минцифры",
+                        shape = RufoxShapes.segmented(0, 4),
+                        icon = Icons.Rounded.Shield,
+                        showChevron = true,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onClick = { onNavigate(SettingsDestination.MINISTRY) }
+                    )
+                    RufoxSegmentedRow(
+                        title = "Разрешения сайтов",
+                        shape = RufoxShapes.segmented(1, 4),
+                        icon = Icons.Rounded.Tune,
+                        showChevron = true,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onClick = { onNavigate(SettingsDestination.SITE_PERMISSIONS) }
+                    )
+                    RufoxSegmentedRow(
+                        title = "Параметры защиты от отслеживания",
+                        shape = RufoxShapes.segmented(2, 4),
+                        icon = Icons.Rounded.Security,
+                        showChevron = true,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onClick = { onNavigate(SettingsDestination.TRACKING_PROTECTION) }
+                    )
+                    RufoxSegmentedRow(
+                        title = "Настройка DNS",
+                        shape = RufoxShapes.segmented(3, 4),
+                        icon = Icons.Rounded.Dns,
+                        showChevron = true,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onClick = { onNavigate(SettingsDestination.DNS) }
+                    )
+                }
+
+                Spacer(Modifier.height(6.dp))
+                RufoxSectionLabel(text = "Переключатели", muted = true)
+                RufoxSegmentedGroup {
+                    RufoxSwitchRow(
+                        title = "Только HTTPS",
+                        checked = settings.httpsOnly,
+                        shape = RufoxShapes.segmented(0, 3),
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(httpsOnly = v) } }
+                    )
+                    RufoxSwitchRow(
+                        title = "Режим открытия ссылок",
+                        checked = settings.askExternalLinkMode,
+                        shape = RufoxShapes.segmented(1, 3),
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(askExternalLinkMode = v) } }
+                    )
+                    RufoxSwitchRow(
+                        title = "Снимки экрана в приватном просмотре",
+                        checked = !settings.blockIncognitoScreenshots,
+                        shape = RufoxShapes.segmented(2, 3),
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onCheckedChange = { allow -> onUpdateSettings { it.copy(blockIncognitoScreenshots = !allow) } }
+                    )
+                }
+            }
+        }
+
+        RufoxBottomDock(onBack = onBack, hapticsEnabled = settings.hapticsEnabled)
+    }
+}
+
+@Composable
+fun DataSectionScreen(
+    settings: BrowserSettings,
+    listState: LazyListState = rememberLazyListState(),
+    onNavigate: (SettingsDestination) -> Unit,
+    onOpenAboutConfig: () -> Unit,
+    onBack: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+        RufoxTopTitle(title = "Данные и память")
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+        ) {
+            item {
+                RufoxSegmentedGroup {
+                    RufoxSegmentedRow(
+                        title = "Cookie менеджер",
+                        shape = RufoxShapes.segmented(0, 5),
+                        icon = Icons.Rounded.Storage,
+                        showChevron = true,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onClick = { onNavigate(SettingsDestination.COOKIES) }
+                    )
+                    RufoxSegmentedRow(
+                        title = "Контейнеры",
+                        shape = RufoxShapes.segmented(1, 5),
+                        icon = Icons.Rounded.GridView,
+                        showChevron = true,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onClick = { onNavigate(SettingsDestination.CONTAINERS) }
+                    )
+                    RufoxSegmentedRow(
+                        title = "Параметры загрузки",
+                        shape = RufoxShapes.segmented(2, 5),
+                        icon = Icons.Rounded.Download,
+                        showChevron = true,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onClick = { onNavigate(SettingsDestination.DOWNLOADS) }
+                    )
+                    RufoxSegmentedRow(
+                        title = "Импорт и экспорт данных",
+                        shape = RufoxShapes.segmented(3, 5),
+                        icon = Icons.Rounded.Upload,
+                        showChevron = true,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onClick = { onNavigate(SettingsDestination.BACKUP) }
+                    )
+                    RufoxSegmentedRow(
+                        title = "about:config",
+                        shape = RufoxShapes.segmented(4, 5),
+                        icon = Icons.Rounded.Code,
+                        showChevron = true,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onClick = onOpenAboutConfig
+                    )
+                }
+            }
+        }
+
+        RufoxBottomDock(onBack = onBack, hapticsEnabled = settings.hapticsEnabled)
+    }
+}
+
+@Composable
 fun ThemeAndSitesScreen(
     settings: BrowserSettings,
+    listState: LazyListState = rememberLazyListState(),
     onUpdateSettings: ((BrowserSettings) -> BrowserSettings) -> Unit,
     onBack: () -> Unit
 ) {
@@ -345,6 +500,7 @@ fun ThemeAndSitesScreen(
         RufoxTopTitle(title = "Оформление браузера и сайтов")
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
         ) {
@@ -374,7 +530,8 @@ fun ThemeAndSitesScreen(
                     }
                 }
 
-                RufoxSectionLabel(text = "Тема сайтов")
+                Spacer(Modifier.height(6.dp))
+                RufoxSectionLabel(text = "Тема сайтов", muted = true)
                 RufoxSegmentedGroup {
                     RufoxSwitchRow(
                         title = "Тёмный режим для сайтов",
@@ -394,6 +551,7 @@ fun ThemeAndSitesScreen(
 @Composable
 fun SearchSettingsScreen(
     settings: BrowserSettings,
+    listState: LazyListState = rememberLazyListState(),
     onUpdateSettings: ((BrowserSettings) -> BrowserSettings) -> Unit,
     onBack: () -> Unit
 ) {
@@ -407,6 +565,7 @@ fun SearchSettingsScreen(
         RufoxTopTitle(title = "Поиск")
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
         ) {
@@ -415,74 +574,92 @@ fun SearchSettingsScreen(
                 RufoxSegmentedGroup {
                     search.engines.forEachIndexed { idx, engine ->
                         val isDefault = search.defaultEngineId == engine.id
-                        RufoxSegmentedRow(
-                            title = engine.name,
-                            subtitle = engine.searchTemplate,
-                            shape = RufoxShapes.segmented(idx, search.engines.size),
-                            hapticsEnabled = settings.hapticsEnabled,
-                            onClick = {
-                                if (engine.enabled) {
-                                    onUpdateSettings { it.copy(search = it.search.copy(defaultEngineId = engine.id)) }
-                                }
-                            },
-                            trailing = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    if (isDefault) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = "По умолчанию",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RufoxShapes.segmented(idx, search.engines.size))
+                                .background(MaterialTheme.colorScheme.surfaceContainer)
+                                .clickable {
+                                    if (engine.enabled) {
+                                        onUpdateSettings { it.copy(search = it.search.copy(defaultEngineId = engine.id)) }
                                     }
-                                    Box(
-                                        modifier = Modifier
-                                            .size(32.dp)
-                                            .clip(CircleShape)
-                                            .clickable { editingEngine = engine },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Edit,
-                                            contentDescription = "Изменить",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(17.dp)
-                                        )
-                                    }
-                                    Switch(
-                                        checked = engine.enabled,
-                                        onCheckedChange = { nextEnabled ->
-                                            if (!nextEnabled && enabledCount <= 1) return@Switch
-                                            onUpdateSettings { cur ->
-                                                val updated = cur.search.engines.map {
-                                                    if (it.id == engine.id) it.copy(enabled = nextEnabled) else it
-                                                }
-                                                val nextDefault = if (!nextEnabled && cur.search.defaultEngineId == engine.id) {
-                                                    updated.firstOrNull { it.enabled }?.id ?: cur.search.defaultEngineId
-                                                } else {
-                                                    cur.search.defaultEngineId
-                                                }
-                                                cur.copy(search = cur.search.copy(engines = updated, defaultEngineId = nextDefault))
-                                            }
-                                        },
-                                        colors = SwitchDefaults.colors(
-                                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                                            checkedTrackColor = MaterialTheme.colorScheme.primary,
-                                            uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                            uncheckedBorderColor = Color.Transparent
-                                        )
-                                    )
                                 }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            RufoxFaviconIcon(
+                                url = engine.searchTemplate.replace("{query}", ""),
+                                fallbackText = engine.shortLabel,
+                                fallbackColor = MaterialTheme.colorScheme.primary,
+                                size = 30.dp,
+                                cornerRadius = 9.dp
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = engine.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = engine.searchTemplate,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
                             }
-                        )
+                            if (isDefault) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "По умолчанию",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable { editingEngine = engine },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = "Изменить",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                            Switch(
+                                checked = engine.enabled,
+                                onCheckedChange = { nextEnabled ->
+                                    if (!nextEnabled && enabledCount <= 1) return@Switch
+                                    onUpdateSettings { cur ->
+                                        val updated = cur.search.engines.map {
+                                            if (it.id == engine.id) it.copy(enabled = nextEnabled) else it
+                                        }
+                                        val nextDefault = if (!nextEnabled && cur.search.defaultEngineId == engine.id) {
+                                            updated.firstOrNull { it.enabled }?.id ?: cur.search.defaultEngineId
+                                        } else {
+                                            cur.search.defaultEngineId
+                                        }
+                                        cur.copy(search = cur.search.copy(engines = updated, defaultEngineId = nextDefault))
+                                    }
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                    checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    uncheckedBorderColor = Color.Transparent
+                                )
+                            )
+                        }
                     }
                 }
 
-                RufoxSectionLabel(text = "Подсказки в адресной строке")
+                Spacer(Modifier.height(6.dp))
+                RufoxSectionLabel(text = "Подсказки в адресной строке", muted = true)
                 RufoxSegmentedGroup {
                     RufoxSwitchRow(
                         title = "Поиск по закладкам",
@@ -629,6 +806,7 @@ fun SearchSettingsScreen(
 @Composable
 fun TranslatorSettingsScreen(
     settings: BrowserSettings,
+    listState: LazyListState = rememberLazyListState(),
     onUpdateSettings: ((BrowserSettings) -> BrowserSettings) -> Unit,
     onBack: () -> Unit
 ) {
@@ -643,6 +821,7 @@ fun TranslatorSettingsScreen(
         RufoxTopTitle(title = "Языки и переводчик")
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
         ) {
@@ -698,6 +877,7 @@ fun TranslatorSettingsScreen(
 @Composable
 fun MinistryCertScreen(
     config: MinistryCertConfig,
+    listState: LazyListState = rememberLazyListState(),
     hapticsEnabled: Boolean,
     onUpdateConfig: (MinistryCertConfig) -> Unit,
     onBack: () -> Unit
@@ -711,11 +891,12 @@ fun MinistryCertScreen(
         RufoxTopTitle(title = "Сертификаты Минцифры")
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
         ) {
             item {
-                RufoxSectionLabel(text = "Зоны доверия")
+                RufoxSectionLabel(text = "Зоны доверия", muted = true)
                 RufoxSegmentedGroup {
                     RufoxSwitchRow(
                         title = "Зона .ru",
@@ -908,6 +1089,7 @@ fun MinistryCertScreen(
 @Composable
 fun SitePermissionsScreen(
     settings: BrowserSettings,
+    listState: LazyListState = rememberLazyListState(),
     onUpdateSettings: ((BrowserSettings) -> BrowserSettings) -> Unit,
     onBack: () -> Unit
 ) {
@@ -958,25 +1140,18 @@ fun SitePermissionsScreen(
         RufoxTopTitle(title = "Разрешения сайтов")
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
         ) {
             item {
-                val total = 1 + 1 + policyItems.size + 1
+                RufoxSectionLabel(text = "Разрешения")
+                val navTotal = 1 + policyItems.size + 1
                 RufoxSegmentedGroup {
-                    RufoxSwitchRow(
-                        title = "Всегда запрашивать версию для ПК",
-                        checked = perms.alwaysDesktopSite,
-                        shape = RufoxShapes.segmented(0, total),
-                        hapticsEnabled = settings.hapticsEnabled,
-                        onCheckedChange = { v ->
-                            onUpdateSettings { it.copy(sitePermissions = it.sitePermissions.copy(alwaysDesktopSite = v)) }
-                        }
-                    )
                     RufoxSegmentedRow(
                         title = "Автовоспроизведение",
                         subtitle = perms.autoplay.label,
-                        shape = RufoxShapes.segmented(1, total),
+                        shape = RufoxShapes.segmented(0, navTotal),
                         showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { showAutoplayPicker = true }
@@ -985,7 +1160,7 @@ fun SitePermissionsScreen(
                         RufoxSegmentedRow(
                             title = title,
                             subtitle = current.label,
-                            shape = RufoxShapes.segmented(idx + 2, total),
+                            shape = RufoxShapes.segmented(idx + 1, navTotal),
                             showChevron = true,
                             hapticsEnabled = settings.hapticsEnabled,
                             onClick = { openPolicyDialog(title, current, apply) }
@@ -994,10 +1169,24 @@ fun SitePermissionsScreen(
                     RufoxSegmentedRow(
                         title = "Исключения",
                         subtitle = if (perms.exceptions.isEmpty()) "Нет сайтов" else "${perms.exceptions.size}",
-                        shape = RufoxShapes.segmented(total - 1, total),
+                        shape = RufoxShapes.segmented(navTotal - 1, navTotal),
                         showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { showExceptionsDialog = true }
+                    )
+                }
+
+                Spacer(Modifier.height(6.dp))
+                RufoxSectionLabel(text = "Переключатели", muted = true)
+                RufoxSegmentedGroup {
+                    RufoxSwitchRow(
+                        title = "Всегда запрашивать версию для ПК",
+                        checked = perms.alwaysDesktopSite,
+                        shape = RufoxShapes.Card,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onCheckedChange = { v ->
+                            onUpdateSettings { it.copy(sitePermissions = it.sitePermissions.copy(alwaysDesktopSite = v)) }
+                        }
                     )
                 }
             }
@@ -1137,6 +1326,7 @@ fun SitePermissionsScreen(
 @Composable
 fun TrackingProtectionScreen(
     settings: BrowserSettings,
+    listState: LazyListState = rememberLazyListState(),
     onUpdateSettings: ((BrowserSettings) -> BrowserSettings) -> Unit,
     onBack: () -> Unit
 ) {
@@ -1151,6 +1341,7 @@ fun TrackingProtectionScreen(
         RufoxTopTitle(title = "Защита от отслеживания")
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
         ) {
@@ -1176,7 +1367,8 @@ fun TrackingProtectionScreen(
                     }
                 }
 
-                RufoxSectionLabel(text = "Дополнительно")
+                Spacer(Modifier.height(6.dp))
+                RufoxSectionLabel(text = "Переключатели", muted = true)
                 RufoxSegmentedGroup {
                     RufoxSwitchRow(
                         title = "Очищать UTM и параметры слежки в URL",
@@ -1231,6 +1423,7 @@ fun TrackingProtectionScreen(
 @Composable
 fun DnsSettingsScreen(
     settings: BrowserSettings,
+    listState: LazyListState = rememberLazyListState(),
     onUpdateSettings: ((BrowserSettings) -> BrowserSettings) -> Unit,
     onBack: () -> Unit
 ) {
@@ -1246,6 +1439,7 @@ fun DnsSettingsScreen(
         RufoxTopTitle(title = "Настройка DNS")
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
         ) {
@@ -1359,6 +1553,7 @@ fun DnsSettingsScreen(
 fun CookiesScreen(
     domains: List<String>,
     statusMessage: String?,
+    listState: LazyListState = rememberLazyListState(),
     hapticsEnabled: Boolean,
     onClearDomainCookies: (String) -> Unit,
     onClearAllCookies: () -> Unit,
@@ -1376,6 +1571,7 @@ fun CookiesScreen(
         RufoxTopTitle(title = "Cookie менеджер")
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -1419,7 +1615,11 @@ fun CookiesScreen(
             }
         }
 
-        RufoxBottomDock(onBack = onBack, hapticsEnabled = hapticsEnabled) {
+        RufoxBottomDock(
+            onBack = onBack,
+            hideBackButton = searchExpanded,
+            hapticsEnabled = hapticsEnabled
+        ) {
             if (searchExpanded) {
                 RufoxExpandableSearchBar(
                     expanded = true,
@@ -1481,6 +1681,7 @@ fun CookiesScreen(
 fun ContainersScreen(
     containers: List<RufoxContainer>,
     tabCountByContainer: Map<String, Int>,
+    listState: LazyListState = rememberLazyListState(),
     hapticsEnabled: Boolean,
     onAddContainer: (name: String) -> Unit,
     onDeleteContainer: (containerId: String) -> Unit,
@@ -1493,6 +1694,7 @@ fun ContainersScreen(
         RufoxTopTitle(title = "Контейнеры")
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
         ) {
@@ -1589,6 +1791,7 @@ fun ContainersScreen(
 @Composable
 fun DownloadsSettingsScreen(
     settings: BrowserSettings,
+    listState: LazyListState = rememberLazyListState(),
     onUpdateSettings: ((BrowserSettings) -> BrowserSettings) -> Unit,
     onBack: () -> Unit
 ) {
@@ -1596,10 +1799,12 @@ fun DownloadsSettingsScreen(
         RufoxTopTitle(title = "Параметры загрузки")
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
         ) {
             item {
+                RufoxSectionLabel(text = "Переключатели", muted = true)
                 RufoxSegmentedGroup {
                     RufoxSwitchRow(
                         title = "Спрашивать перед сохранением файла",
@@ -1625,6 +1830,7 @@ fun DownloadsSettingsScreen(
 
 @Composable
 fun BackupScreen(
+    listState: LazyListState = rememberLazyListState(),
     hapticsEnabled: Boolean,
     previewStats: ImportPreviewStats?,
     statusMessage: String?,
@@ -1641,6 +1847,7 @@ fun BackupScreen(
         RufoxTopTitle(title = "Импорт и экспорт данных")
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1721,10 +1928,13 @@ fun BackupScreen(
 fun ExtensionsScreen(
     extensions: List<InstalledExtensionInfo>,
     statusMessage: String?,
+    listState: LazyListState = rememberLazyListState(),
     hapticsEnabled: Boolean,
     onOpenAmoCatalog: () -> Unit,
     onPickXpiFile: () -> Unit,
     onInstallFromUrl: (String) -> Unit,
+    onToggleExtension: (extensionId: String, enabled: Boolean) -> Unit,
+    onUninstallExtension: (extensionId: String) -> Unit,
     onBack: () -> Unit
 ) {
     var showUrlDialog by remember { mutableStateOf(false) }
@@ -1733,6 +1943,7 @@ fun ExtensionsScreen(
         RufoxTopTitle(title = "Расширения")
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1785,7 +1996,39 @@ fun ExtensionsScreen(
                         subtitle = "v${extInfo.version}",
                         shape = RufoxShapes.segmented(idx, extensions.size),
                         icon = Icons.Rounded.Extension,
-                        hapticsEnabled = hapticsEnabled
+                        hapticsEnabled = hapticsEnabled,
+                        trailing = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Switch(
+                                    checked = extInfo.enabled,
+                                    onCheckedChange = { next -> onToggleExtension(extInfo.id, next) },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                        checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                        uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        uncheckedBorderColor = Color.Transparent
+                                    )
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .clickable { onUninstallExtension(extInfo.id) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Удалить расширение",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
                     )
                 }
             }
@@ -1826,6 +2069,7 @@ fun ExtensionsScreen(
 @Composable
 fun AboutScreen(
     versionName: String,
+    listState: LazyListState = rememberLazyListState(),
     hapticsEnabled: Boolean,
     onBack: () -> Unit
 ) {
@@ -1833,6 +2077,7 @@ fun AboutScreen(
         RufoxTopTitle(title = "О приложении")
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
         ) {
@@ -1873,6 +2118,7 @@ fun AboutScreen(
 @Composable
 fun BookmarksScreen(
     bookmarks: List<RufoxBookmark>,
+    listState: LazyListState = rememberLazyListState(),
     hapticsEnabled: Boolean,
     onOpenUrl: (String) -> Unit,
     onDeleteBookmark: (String) -> Unit,
@@ -1891,6 +2137,7 @@ fun BookmarksScreen(
         RufoxTopTitle(title = "Закладки")
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -1929,7 +2176,11 @@ fun BookmarksScreen(
             }
         }
 
-        RufoxBottomDock(onBack = onBack, hapticsEnabled = hapticsEnabled) {
+        RufoxBottomDock(
+            onBack = onBack,
+            hideBackButton = searchExpanded,
+            hapticsEnabled = hapticsEnabled
+        ) {
             if (searchExpanded) {
                 RufoxExpandableSearchBar(
                     expanded = true,
@@ -1958,6 +2209,7 @@ fun BookmarksScreen(
 @Composable
 fun HistoryScreen(
     history: List<RufoxHistoryItem>,
+    listState: LazyListState = rememberLazyListState(),
     hapticsEnabled: Boolean,
     onOpenUrl: (String) -> Unit,
     onClearHistoryRange: (HistoryClearRange) -> Unit,
@@ -1979,6 +2231,7 @@ fun HistoryScreen(
         RufoxTopTitle(title = "История")
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -2001,7 +2254,11 @@ fun HistoryScreen(
             }
         }
 
-        RufoxBottomDock(onBack = onBack, hapticsEnabled = hapticsEnabled) {
+        RufoxBottomDock(
+            onBack = onBack,
+            hideBackButton = searchExpanded,
+            hapticsEnabled = hapticsEnabled
+        ) {
             if (searchExpanded) {
                 RufoxExpandableSearchBar(
                     expanded = true,

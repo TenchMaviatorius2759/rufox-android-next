@@ -273,5 +273,14 @@ data class ContextMenuData(
 data class InstalledExtensionInfo(
     val id: String,
     val name: String,
-    val version: String
+    val version: String,
+    val enabled: Boolean = true
+)
+
+data class PendingExtensionInstallPrompt(
+    val id: String,
+    val name: String,
+    val version: String,
+    val permissions: List<String>,
+    val onRespond: (allow: Boolean, allowPrivate: Boolean) -> Unit
 )
