@@ -1,5 +1,11 @@
 package org.rufox.next.core.design
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -97,17 +103,26 @@ fun RufoxTabCountIcon(
                 style = Stroke(width = strokePx)
             )
         }
-        Text(
-            text = label,
-            color = tint,
-            maxLines = 1,
-            softWrap = false,
-            style = TextStyle(
-                fontSize = fontSize,
-                lineHeight = fontSize,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = letterSpacing
+        AnimatedContent(
+            targetState = label,
+            transitionSpec = {
+                (slideInVertically(RufoxMotion.effectsSpec(160)) { it / 2 } + fadeIn(RufoxMotion.effectsSpec(140))) togetherWith
+                    (slideOutVertically(RufoxMotion.effectsSpec(120)) { -it / 2 } + fadeOut(RufoxMotion.effectsSpec(100)))
+            },
+            label = "rufoxTabCountRoll"
+        ) { animatedLabel ->
+            Text(
+                text = animatedLabel,
+                color = tint,
+                maxLines = 1,
+                softWrap = false,
+                style = TextStyle(
+                    fontSize = fontSize,
+                    lineHeight = fontSize,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = letterSpacing
+                )
             )
-        )
+        }
     }
 }

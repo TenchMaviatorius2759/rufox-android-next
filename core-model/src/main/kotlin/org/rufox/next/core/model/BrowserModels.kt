@@ -179,7 +179,9 @@ data class TranslatorConfig(
 @Serializable
 data class DownloadConfig(
     val askBeforeDownload: Boolean = true,
-    val externalManager: Boolean = false
+    val externalManager: Boolean = false,
+    val downloadFolderUri: String? = null,
+    val downloadFolderPath: String = "/storage/emulated/0/Download"
 )
 
 @Serializable
@@ -447,3 +449,46 @@ data class MediaPlaybackState(
     val isPlaying: Boolean = false,
     val isActive: Boolean = false
 )
+
+data class WebChoiceOption(
+    val id: String,
+    val label: String,
+    val selected: Boolean,
+    val disabled: Boolean = false
+)
+
+sealed interface WebPromptRequest {
+    data class Alert(
+        val title: String,
+        val message: String,
+        val onDismiss: () -> Unit
+    ) : WebPromptRequest
+
+    data class Confirm(
+        val title: String,
+        val message: String,
+        val onResult: (accepted: Boolean) -> Unit
+    ) : WebPromptRequest
+
+    data class TextInput(
+        val title: String,
+        val message: String,
+        val defaultValue: String,
+        val onResult: (value: String?) -> Unit
+    ) : WebPromptRequest
+
+    data class Choice(
+        val title: String,
+        val message: String,
+        val isMultiple: Boolean,
+        val options: List<WebChoiceOption>,
+        val onResult: (selectedIds: List<String>?) -> Unit
+    ) : WebPromptRequest
+
+    data class FilePicker(
+        val title: String,
+        val allowMultiple: Boolean,
+        val mimeTypes: List<String>,
+        val onResult: (uriStrings: List<String>?) -> Unit
+    ) : WebPromptRequest
+}

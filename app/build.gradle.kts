@@ -15,8 +15,8 @@ android {
         applicationId = "org.rufox.next"
         minSdk = 29
         targetSdk = 36
-        versionCode = 6
-        versionName = "0.4.1"
+        versionCode = 7
+        versionName = "0.5.0"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -46,6 +46,10 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    androidResources {
+        ignoreAssetsPattern = "manifest.template.json"
     }
 
     packaging {

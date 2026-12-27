@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Notifications
@@ -1818,8 +1819,12 @@ fun DownloadsSettingsScreen(
     settings: BrowserSettings,
     listState: LazyListState = rememberLazyListState(),
     onUpdateSettings: ((BrowserSettings) -> BrowserSettings) -> Unit,
+    onPickDownloadFolder: () -> Unit,
     onBack: () -> Unit
 ) {
+    var showFolderDialog by remember { mutableStateOf(false) }
+    val currentPath = settings.downloads.downloadFolderPath.ifBlank { "/storage/emulated/0/Download" }
+
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         RufoxTopTitle(title = "Параметры загрузки")
 
@@ -1829,6 +1834,21 @@ fun DownloadsSettingsScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
         ) {
             item {
+                RufoxSectionLabel(text = "Папка сохранения")
+                RufoxSegmentedGroup {
+                    RufoxSegmentedRow(
+                        title = "Путь для сохранения загрузок",
+                        subtitle = currentPath,
+                        shape = RufoxShapes.Card,
+                        icon = Icons.Rounded.Folder,
+                        showChevron = true,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onClick = { showFolderDialog = true }
+                    )
+                }
+
+                Spacer(Modifier.height(14.dp))
+
                 RufoxSegmentedGroup {
                     RufoxSwitchRow(
                         title = "Спрашивать перед сохранением файла",
@@ -1849,6 +1869,65 @@ fun DownloadsSettingsScreen(
         }
 
         RufoxBottomDock(onBack = onBack, hapticsEnabled = settings.hapticsEnabled)
+    }
+
+    if (showFolderDialog) {
+        val isCustom = !settings.downloads.downloadFolderUri.isNullOrBlank()
+        val presets = listOf(
+            "/storage/emulated/0/Download" to "Общая папка загрузок системы",
+            "/storage/emulated/0/Download/Rufox" to "Отдельная подпапка Rufox"
+        )
+        AlertDialog(
+            onDismissRequest = { showFolderDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RufoxShapes.Dialog,
+            title = { Text("Папка для загрузок", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    RufoxSegmentedGroup {
+                        presets.forEachIndexed { idx, (path, desc) ->
+                            val selected = !isCustom && currentPath == path
+                            RufoxSegmentedRow(
+                                title = path,
+                                subtitle = desc,
+                                shape = RufoxShapes.segmented(idx, presets.size),
+                                hapticsEnabled = settings.hapticsEnabled,
+                                onClick = {
+                                    onUpdateSettings {
+                                        it.copy(
+                                            downloads = it.downloads.copy(
+                                                downloadFolderUri = null,
+                                                downloadFolderPath = path
+                                            )
+                                        )
+                                    }
+                                    showFolderDialog = false
+                                },
+                                trailing = {
+                                    Icon(
+                                        imageVector = if (selected) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
+                                        contentDescription = null,
+                                        tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            )
+                        }
+                    }
+                    RufoxSegmentedRow(
+                        title = "Выбрать другую папку…",
+                        subtitle = if (isCustom) currentPath else "Любая папка на устройстве или SD-карте",
+                        icon = Icons.Rounded.Folder,
+                        showChevron = true,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onClick = {
+                            showFolderDialog = false
+                            onPickDownloadFolder()
+                        }
+                    )
+                }
+            },
+            confirmButton = { RufoxPillButton(text = "Закрыть", primary = false) { showFolderDialog = false } }
+        )
     }
 }
 

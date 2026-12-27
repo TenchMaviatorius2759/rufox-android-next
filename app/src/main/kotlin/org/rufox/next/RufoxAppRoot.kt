@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -36,6 +39,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -43,6 +47,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.RadioButtonChecked
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -115,7 +121,9 @@ import org.rufox.next.core.model.SearchEngineConfig
 import org.rufox.next.core.model.TabsPage
 import org.rufox.next.core.model.TabsViewMode
 import org.rufox.next.core.model.TrackingProtectionLevel
+import org.rufox.next.core.model.WebPromptRequest
 import org.rufox.next.core.storage.RufoxBackupCrypto
+import org.rufox.next.core.storage.RufoxBookmarkHtmlCodec
 import org.rufox.next.core.storage.RufoxDownloadManager
 import org.rufox.next.core.storage.RufoxPreferencesRepository
 import org.rufox.next.core.storage.StoredBrowserData
@@ -174,6 +182,8 @@ fun RufoxAppRoot(
     contextMenuData: ContextMenuData?,
     extensionPrompt: PendingExtensionInstallPrompt?,
     pendingDownload: PendingDownloadRequest?,
+    pendingWebPrompt: WebPromptRequest?,
+    pendingExtensionOptionsUrl: String?,
     extensionsRevision: Int,
     popupRouteRequest: Int,
     onClearExternalUrl: () -> Unit,
@@ -181,6 +191,8 @@ fun RufoxAppRoot(
     onClearContextMenu: () -> Unit,
     onClearExtensionPrompt: () -> Unit,
     onClearPendingDownload: (closeStream: Boolean) -> Unit,
+    onClearWebPrompt: () -> Unit,
+    onClearExtensionOptionsUrl: () -> Unit,
     onOpenSystemNotifications: () -> Unit,
     onUpdateSecureScreen: (Boolean) -> Unit
 ) {
@@ -212,6 +224,7 @@ fun RufoxAppRoot(
     var parsedImportPayload by remember { mutableStateOf<RufoxBackupPayload?>(null) }
     var importPreviewStats by remember { mutableStateOf<ImportPreviewStats?>(null) }
     var backupStatus by remember { mutableStateOf<String?>(null) }
+    var bookmarksStatus by remember { mutableStateOf<String?>(null) }
 
     var cookieGroups by remember { mutableStateOf<List<DomainCookieGroup>>(emptyList()) }
     var cookiesLoading by remember { mutableStateOf(false) }
@@ -297,9 +310,23 @@ fun RufoxAppRoot(
         onUpdateSecureScreen(effectivePrivate && stored.settings.blockIncognitoScreenshots)
     }
 
-    LaunchedEffect(stored.isLoaded, stored.extensionMeta, extensionsRevision) {
+    LaunchedEffect(stored.isLoaded, stored.extensionMeta) {
         if (stored.isLoaded) {
             refreshExtensions()
+        }
+    }
+
+    LaunchedEffect(extensionsRevision) {
+        if (extensionsRevision > 0) {
+            installedExtensions = RufoxGeckoRuntime.snapshotInstalledExtensions(stored.extensionMeta)
+        }
+    }
+
+    LaunchedEffect(pendingExtensionOptionsUrl) {
+        val target = pendingExtensionOptionsUrl
+        if (!target.isNullOrBlank()) {
+            onClearExtensionOptionsUrl()
+            openUrlInContext(target, isPrivate = false, contextId = null, allowExtensionUrl = true)
         }
     }
 
@@ -509,6 +536,181 @@ fun RufoxAppRoot(
                 }.onFailure {
                     extensionStatus = "Ошибка файла: ${it.localizedMessage}"
                 }
+            }
+        }
+    }
+
+    val exportBookmarksHtmlLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/html")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                runCatching {
+                    val html = withContext(Dispatchers.Default) {
+                        RufoxBookmarkHtmlCodec.exportToHtml(stored.bookmarkFolders, stored.bookmarks)
+                    }
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(html.toByteArray(StandardCharsets.UTF_8))
+                        } ?: error("Не удалось записать файл")
+                    }
+                    bookmarksStatus = "Экспортировано закладок: ${stored.bookmarks.size}"
+                }.onFailure {
+                    bookmarksStatus = "Ошибка экспорта: ${it.localizedMessage}"
+                }
+            }
+        }
+    }
+
+    val importBookmarksHtmlLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                runCatching {
+                    val raw = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }
+                            ?: error("Пустой файл")
+                    }
+                    val parsed = withContext(Dispatchers.Default) {
+                        RufoxBookmarkHtmlCodec.importFromHtml(raw)
+                    }
+                    var addedFolders = 0
+                    var addedBookmarks = 0
+                    repository.updateBookmarksAndFolders(
+                        transformFolders = { existing ->
+                            val byLower = existing.associateBy { it.name.lowercase() }.toMutableMap()
+                            val extra = mutableListOf<BookmarkFolder>()
+                            parsed.folders.forEach { f ->
+                                val key = f.name.lowercase()
+                                if (!byLower.containsKey(key)) {
+                                    byLower[key] = f
+                                    extra.add(f)
+                                }
+                            }
+                            addedFolders = extra.size
+                            existing + extra
+                        },
+                        transformBookmarks = { existing ->
+                            val existingUrls = existing.map { it.url }.toMutableSet()
+                            val folderIdMap = parsed.folders.associate { imported ->
+                                val matched = stored.bookmarkFolders.firstOrNull { it.name.equals(imported.name, ignoreCase = true) }
+                                imported.id to (matched?.id ?: imported.id)
+                            }
+                            val toAdd = parsed.bookmarks.mapNotNull { bm ->
+                                if (existingUrls.add(bm.url)) {
+                                    bm.copy(folderId = bm.folderId?.let { folderIdMap[it] ?: it })
+                                } else {
+                                    null
+                                }
+                            }
+                            addedBookmarks = toAdd.size
+                            existing + toAdd
+                        }
+                    )
+                    bookmarksStatus = "Импортировано: +$addedBookmarks закладок, +$addedFolders папок"
+                }.onFailure {
+                    bookmarksStatus = "Ошибка импорта: ${it.localizedMessage}"
+                }
+            }
+        }
+    }
+
+    val pickDownloadFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            val readablePath = RufoxDownloadManager.formatTreeUriToPath(treeUri)
+            scope.launch {
+                repository.updateSettings {
+                    it.copy(
+                        downloads = it.downloads.copy(
+                            downloadFolderUri = treeUri.toString(),
+                            downloadFolderPath = readablePath
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    var activeFilePrompt by remember { mutableStateOf<WebPromptRequest.FilePicker?>(null) }
+
+    fun copyPickedUriToCache(uri: Uri): String? {
+        return runCatching {
+            val dir = File(context.cacheDir, "prompt_uploads").apply { mkdirs() }
+            var displayName: String? = null
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) displayName = cursor.getString(idx)
+                }
+            }
+            val safeName = (displayName ?: "file_${System.currentTimeMillis()}")
+                .replace('/', '_')
+                .replace('\\', '_')
+                .take(120)
+            val target = File(dir, safeName)
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                target.outputStream().use { output -> input.copyTo(output) }
+            } ?: return null
+            Uri.fromFile(target).toString()
+        }.getOrNull()
+    }
+
+    val webFileSingleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val prompt = activeFilePrompt
+        activeFilePrompt = null
+        onClearWebPrompt()
+        if (prompt != null) {
+            if (uri == null) {
+                prompt.onResult(null)
+            } else {
+                scope.launch {
+                    val copied = withContext(Dispatchers.IO) { copyPickedUriToCache(uri) }
+                    prompt.onResult(listOf(copied ?: uri.toString()))
+                }
+            }
+        }
+    }
+
+    val webFileMultipleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        val prompt = activeFilePrompt
+        activeFilePrompt = null
+        onClearWebPrompt()
+        if (prompt != null) {
+            if (uris.isEmpty()) {
+                prompt.onResult(null)
+            } else {
+                scope.launch {
+                    val copied = withContext(Dispatchers.IO) {
+                        uris.map { u -> copyPickedUriToCache(u) ?: u.toString() }
+                    }
+                    prompt.onResult(copied)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(pendingWebPrompt) {
+        val fp = pendingWebPrompt as? WebPromptRequest.FilePicker
+        if (fp != null && activeFilePrompt !== fp) {
+            activeFilePrompt = fp
+            val mimes = arrayOf("*/*")
+            if (fp.allowMultiple) {
+                webFileMultipleLauncher.launch(mimes)
+            } else {
+                webFileSingleLauncher.launch(mimes)
             }
         }
     }
@@ -984,6 +1186,7 @@ fun RufoxAppRoot(
                                     )
                                     SettingsDestination.DOWNLOADS_LIST -> DownloadsScreen(
                                         downloads = stored.downloads,
+                                        downloadFolderPath = stored.settings.downloads.downloadFolderPath,
                                         listState = listState,
                                         hapticsEnabled = stored.settings.hapticsEnabled,
                                         onOpenDownload = { item -> downloadManager.openDownload(item) },
@@ -998,6 +1201,7 @@ fun RufoxAppRoot(
                                         settings = stored.settings,
                                         listState = listState,
                                         onUpdateSettings = { transform -> scope.launch { repository.updateSettings(transform) } },
+                                        onPickDownloadFolder = { pickDownloadFolderLauncher.launch(null) },
                                         onBack = { navigateBack() }
                                     )
                                     SettingsDestination.BACKUP -> BackupScreen(
@@ -1147,6 +1351,7 @@ fun RufoxAppRoot(
                                     SettingsDestination.BOOKMARKS -> BookmarksScreen(
                                         folders = stored.bookmarkFolders,
                                         bookmarks = stored.bookmarks,
+                                        statusMessage = bookmarksStatus,
                                         listState = listState,
                                         hapticsEnabled = stored.settings.hapticsEnabled,
                                         onOpenUrl = { url -> openUrlInContext(url, homeIsPrivate, homeContainerId) },
@@ -1231,7 +1436,16 @@ fun RufoxAppRoot(
                                                 )
                                             }
                                         },
-                                        onBack = { navigateBack() }
+                                        onExportBookmarksHtml = {
+                                            exportBookmarksHtmlLauncher.launch("rufox-bookmarks.html")
+                                        },
+                                        onImportBookmarksHtml = {
+                                            importBookmarksHtmlLauncher.launch(arrayOf("text/html", "application/xhtml+xml", "*/*"))
+                                        },
+                                        onBack = {
+                                            bookmarksStatus = null
+                                            navigateBack()
+                                        }
                                     )
                                     SettingsDestination.HISTORY -> HistoryScreen(
                                         history = stored.history,
@@ -1488,6 +1702,160 @@ fun RufoxAppRoot(
                 onCopyUrl = { copyToClipboard(it) },
                 onShareUrl = { shareText(it) }
             )
+        }
+
+        when (val prompt = pendingWebPrompt) {
+            is WebPromptRequest.Alert -> {
+                AlertDialog(
+                    onDismissRequest = {
+                        prompt.onDismiss()
+                        onClearWebPrompt()
+                    },
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RufoxShapes.Dialog,
+                    title = { Text(prompt.title, style = MaterialTheme.typography.titleMedium) },
+                    text = {
+                        if (prompt.message.isNotBlank()) {
+                            Text(prompt.message, style = MaterialTheme.typography.bodySmall)
+                        }
+                    },
+                    confirmButton = {
+                        RufoxPillButton(text = "ОК") {
+                            prompt.onDismiss()
+                            onClearWebPrompt()
+                        }
+                    }
+                )
+            }
+            is WebPromptRequest.Confirm -> {
+                AlertDialog(
+                    onDismissRequest = {
+                        prompt.onResult(false)
+                        onClearWebPrompt()
+                    },
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RufoxShapes.Dialog,
+                    title = { Text(prompt.title, style = MaterialTheme.typography.titleMedium) },
+                    text = {
+                        if (prompt.message.isNotBlank()) {
+                            Text(prompt.message, style = MaterialTheme.typography.bodySmall)
+                        }
+                    },
+                    dismissButton = {
+                        RufoxPillButton(text = "Отмена", primary = false) {
+                            prompt.onResult(false)
+                            onClearWebPrompt()
+                        }
+                    },
+                    confirmButton = {
+                        RufoxPillButton(text = "ОК") {
+                            prompt.onResult(true)
+                            onClearWebPrompt()
+                        }
+                    }
+                )
+            }
+            is WebPromptRequest.TextInput -> {
+                var value by remember(prompt) { mutableStateOf(prompt.defaultValue) }
+                AlertDialog(
+                    onDismissRequest = {
+                        prompt.onResult(null)
+                        onClearWebPrompt()
+                    },
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RufoxShapes.Dialog,
+                    title = { Text(prompt.title, style = MaterialTheme.typography.titleMedium) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (prompt.message.isNotBlank()) {
+                                Text(prompt.message, style = MaterialTheme.typography.bodySmall)
+                            }
+                            OutlinedTextField(
+                                value = value,
+                                onValueChange = { value = it },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    },
+                    dismissButton = {
+                        RufoxPillButton(text = "Отмена", primary = false) {
+                            prompt.onResult(null)
+                            onClearWebPrompt()
+                        }
+                    },
+                    confirmButton = {
+                        RufoxPillButton(text = "ОК") {
+                            prompt.onResult(value)
+                            onClearWebPrompt()
+                        }
+                    }
+                )
+            }
+            is WebPromptRequest.Choice -> {
+                var chosenIds by remember(prompt) {
+                    mutableStateOf(prompt.options.filter { it.selected }.map { it.id }.toSet())
+                }
+                AlertDialog(
+                    onDismissRequest = {
+                        prompt.onResult(null)
+                        onClearWebPrompt()
+                    },
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RufoxShapes.Dialog,
+                    title = { Text(prompt.title, style = MaterialTheme.typography.titleMedium) },
+                    text = {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            RufoxSegmentedGroup {
+                                prompt.options.forEachIndexed { idx, opt ->
+                                    val selected = opt.id in chosenIds
+                                    RufoxSegmentedRow(
+                                        title = opt.label,
+                                        shape = RufoxShapes.segmented(idx, prompt.options.size),
+                                        hapticsEnabled = stored.settings.hapticsEnabled,
+                                        onClick = {
+                                            if (opt.disabled) return@RufoxSegmentedRow
+                                            if (prompt.isMultiple) {
+                                                chosenIds = if (selected) chosenIds - opt.id else chosenIds + opt.id
+                                            } else {
+                                                prompt.onResult(listOf(opt.id))
+                                                onClearWebPrompt()
+                                            }
+                                        },
+                                        trailing = {
+                                            Icon(
+                                                imageVector = if (selected) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
+                                                contentDescription = null,
+                                                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    dismissButton = {
+                        RufoxPillButton(text = "Отмена", primary = false) {
+                            prompt.onResult(null)
+                            onClearWebPrompt()
+                        }
+                    },
+                    confirmButton = {
+                        if (prompt.isMultiple) {
+                            RufoxPillButton(text = "Готово") {
+                                prompt.onResult(chosenIds.toList())
+                                onClearWebPrompt()
+                            }
+                        }
+                    }
+                )
+            }
+            is WebPromptRequest.FilePicker, null -> Unit
         }
 
         if (pendingDownload != null) {

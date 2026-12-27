@@ -30,6 +30,7 @@ import org.rufox.next.core.model.MediaPlaybackState
 import org.rufox.next.core.model.PendingExtensionInstallPrompt
 import org.rufox.next.core.model.RufoxHistoryItem
 import org.rufox.next.core.model.ThemeMode
+import org.rufox.next.core.model.WebPromptRequest
 import org.rufox.next.core.storage.RufoxDownloadManager
 import org.rufox.next.core.storage.RufoxPreferencesRepository
 import org.rufox.next.core.storage.StoredBrowserData
@@ -47,6 +48,8 @@ class MainActivity : ComponentActivity() {
     private var pendingContextMenu by mutableStateOf<ContextMenuData?>(null)
     private var pendingExtensionPrompt by mutableStateOf<PendingExtensionInstallPrompt?>(null)
     private var pendingDownload by mutableStateOf<PendingDownloadRequest?>(null)
+    private var pendingWebPrompt by mutableStateOf<WebPromptRequest?>(null)
+    private var pendingExtensionOptionsUrl by mutableStateOf<String?>(null)
     private var extensionsRevision by mutableIntStateOf(0)
     private var popupRouteRequest by mutableIntStateOf(0)
     private var notifPermissionRequested: Boolean = false
@@ -67,6 +70,7 @@ class MainActivity : ComponentActivity() {
             context = applicationContext,
             repository = repository,
             scope = lifecycleScope,
+            downloadConfigProvider = { currentSettings.downloads },
             onDownloadNotification = { item ->
                 requestPostNotificationsIfNeeded()
                 RufoxNotificationHub.updateDownloadNotification(applicationContext, item)
@@ -78,6 +82,7 @@ class MainActivity : ComponentActivity() {
             pendingExtensionPrompt = prompt
         }
         tabController = RufoxTabController(
+            appContext = applicationContext,
             runtime = runtime,
             settingsProvider = { currentSettings },
             onHistoryVisit = { url, title, contextId ->
@@ -97,7 +102,7 @@ class MainActivity : ComponentActivity() {
             },
             onExternalDownload = { req ->
                 val cfg = currentSettings.downloads
-                if (cfg.externalManager) {
+                if (cfg.externalManager && (req.url.startsWith("http://") || req.url.startsWith("https://"))) {
                     runCatching { req.body?.close() }
                     downloadManager.handoffExternalManager(req.url, req.mimeType)
                 } else if (cfg.askBeforeDownload) {
@@ -112,6 +117,9 @@ class MainActivity : ComponentActivity() {
                         body = req.body
                     )
                 }
+            },
+            onWebPrompt = { request ->
+                pendingWebPrompt = request
             },
             onMediaPlaybackChanged = { mediaState ->
                 if (mediaState.isActive) {
@@ -134,11 +142,18 @@ class MainActivity : ComponentActivity() {
         RufoxNotificationHub.onCloseAllPrivateTabs = {
             runOnUiThread { tabController.closeAllPrivateTabs() }
         }
-        RufoxGeckoRuntime.setExtensionActionCallbacks(
+        RufoxGeckoRuntime.setExtensionCallbacks(
             onBadgeUpdated = { extensionsRevision += 1 },
             onCreatePopupSession = { title ->
                 popupRouteRequest += 1
                 tabController.createUnopenedExtensionPopupTab(title)
+            },
+            onCreateExtensionTab = { url, select ->
+                if (select) popupRouteRequest += 1
+                tabController.createUnopenedExtensionTab(url, select)
+            },
+            onOpenOptionsUrl = { optUrl ->
+                pendingExtensionOptionsUrl = optUrl
             }
         )
 
@@ -193,6 +208,8 @@ class MainActivity : ComponentActivity() {
                 contextMenuData = pendingContextMenu,
                 extensionPrompt = pendingExtensionPrompt,
                 pendingDownload = pendingDownload,
+                pendingWebPrompt = pendingWebPrompt,
+                pendingExtensionOptionsUrl = pendingExtensionOptionsUrl,
                 extensionsRevision = extensionsRevision,
                 popupRouteRequest = popupRouteRequest,
                 onClearExternalUrl = { pendingExternalUrl = null },
@@ -205,6 +222,8 @@ class MainActivity : ComponentActivity() {
                     }
                     pendingDownload = null
                 },
+                onClearWebPrompt = { pendingWebPrompt = null },
+                onClearExtensionOptionsUrl = { pendingExtensionOptionsUrl = null },
                 onOpenSystemNotifications = {
                     RufoxNotificationHub.openSystemNotificationSettings(this@MainActivity)
                 },

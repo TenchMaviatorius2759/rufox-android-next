@@ -1,5 +1,12 @@
 package org.rufox.next.feature.browser
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -56,6 +63,7 @@ import org.rufox.next.core.design.LocalRufoxColors
 import org.rufox.next.core.design.RufoxCircleButton
 import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.design.RufoxIcons
+import org.rufox.next.core.design.RufoxMotion
 import org.rufox.next.core.design.RufoxPillButton
 import org.rufox.next.core.design.RufoxSegmentedGroup
 import org.rufox.next.core.design.RufoxSegmentedRow
@@ -496,14 +504,26 @@ fun RufoxSiteInfoSheet(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
         shape = RufoxShapes.SheetCompact
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            when (page) {
+        AnimatedContent(
+            targetState = page,
+            transitionSpec = {
+                val forward = targetState > initialState
+                val enter = slideInHorizontally(RufoxMotion.effectsSpec(180)) { if (forward) it / 8 else -it / 8 } +
+                    fadeIn(RufoxMotion.effectsSpec(150))
+                val exit = slideOutHorizontally(RufoxMotion.effectsSpec(140)) { if (forward) -it / 10 else it / 10 } +
+                    fadeOut(RufoxMotion.effectsSpec(110))
+                (enter togetherWith exit).using(SizeTransform(clip = false))
+            },
+            label = "rufoxShieldPageTransition"
+        ) { activePage ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                when (activePage) {
                 0 -> {
                     Row(
                         modifier = Modifier
@@ -768,6 +788,7 @@ fun RufoxSiteInfoSheet(
                         }
                     )
                 }
+            }
             }
         }
     }

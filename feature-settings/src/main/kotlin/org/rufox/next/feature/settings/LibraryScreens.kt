@@ -34,6 +34,8 @@ import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -95,6 +97,7 @@ import kotlin.math.abs
 fun BookmarksScreen(
     folders: List<BookmarkFolder>,
     bookmarks: List<RufoxBookmark>,
+    statusMessage: String?,
     listState: LazyListState = rememberLazyListState(),
     hapticsEnabled: Boolean,
     onOpenUrl: (String) -> Unit,
@@ -106,6 +109,8 @@ fun BookmarksScreen(
     onAddFolder: (name: String) -> Unit,
     onRenameFolder: (folderId: String, name: String) -> Unit,
     onDeleteFolder: (folderId: String) -> Unit,
+    onExportBookmarksHtml: () -> Unit,
+    onImportBookmarksHtml: () -> Unit,
     onBack: () -> Unit
 ) {
     val view = LocalView.current
@@ -116,6 +121,7 @@ fun BookmarksScreen(
     var searchExpanded by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var showAddMenu by remember { mutableStateOf(false) }
+    var showTransferDialog by remember { mutableStateOf(false) }
     var editingBookmark by remember { mutableStateOf<RufoxBookmark?>(null) }
     var editingFolder by remember { mutableStateOf<BookmarkFolder?>(null) }
 
@@ -190,6 +196,12 @@ fun BookmarksScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
+            if (!statusMessage.isNullOrBlank()) {
+                item(key = "bm_status") {
+                    RufoxStatusPill(text = statusMessage, tone = StatusTone.OK)
+                    Spacer(Modifier.height(6.dp))
+                }
+            }
             if (visibleFolders.isNotEmpty()) {
                 itemsIndexed(visibleFolders, key = { _, f -> "bmf_${f.id}" }) { idx, folder ->
                     val count = bookmarks.count { it.folderId == folder.id }
@@ -362,6 +374,12 @@ fun BookmarksScreen(
                 )
             } else {
                 Spacer(Modifier.weight(1f))
+                RufoxCircleButton(
+                    icon = Icons.Rounded.SwapVert,
+                    contentDescription = "Импорт и экспорт закладок",
+                    hapticsEnabled = hapticsEnabled,
+                    onClick = { showTransferDialog = true }
+                )
                 RufoxExpandableSearchBar(
                     expanded = false,
                     query = query,
@@ -380,6 +398,42 @@ fun BookmarksScreen(
                 )
             }
         }
+    }
+
+    if (showTransferDialog) {
+        AlertDialog(
+            onDismissRequest = { showTransferDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RufoxShapes.Dialog,
+            title = { Text("Импорт и экспорт закладок", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                RufoxSegmentedGroup {
+                    RufoxSegmentedRow(
+                        title = "Экспортировать закладки (HTML)",
+                        subtitle = "${bookmarks.size} закладок · ${folders.size} папок · формат Firefox/Chrome",
+                        shape = RufoxShapes.segmented(0, 2),
+                        icon = Icons.Rounded.Upload,
+                        hapticsEnabled = hapticsEnabled,
+                        onClick = {
+                            showTransferDialog = false
+                            onExportBookmarksHtml()
+                        }
+                    )
+                    RufoxSegmentedRow(
+                        title = "Импортировать закладки (HTML)",
+                        subtitle = "Поддержка файлов bookmarks.html из Chrome, Firefox и Rufox",
+                        shape = RufoxShapes.segmented(1, 2),
+                        icon = Icons.Rounded.Download,
+                        hapticsEnabled = hapticsEnabled,
+                        onClick = {
+                            showTransferDialog = false
+                            onImportBookmarksHtml()
+                        }
+                    )
+                }
+            },
+            confirmButton = { RufoxPillButton(text = "Закрыть", primary = false) { showTransferDialog = false } }
+        )
     }
 
     if (showAddMenu) {
@@ -697,6 +751,7 @@ fun HistoryScreen(
 @Composable
 fun DownloadsScreen(
     downloads: List<RufoxDownloadItem>,
+    downloadFolderPath: String,
     listState: LazyListState = rememberLazyListState(),
     hapticsEnabled: Boolean,
     onOpenDownload: (RufoxDownloadItem) -> Unit,
@@ -720,7 +775,10 @@ fun DownloadsScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
-        RufoxTopTitle(title = "Загрузки")
+        RufoxTopTitle(
+            title = "Загрузки",
+            subtitle = downloadFolderPath
+        )
 
         LazyColumn(
             state = listState,
@@ -732,7 +790,7 @@ fun DownloadsScreen(
                 item {
                     RufoxSegmentedRow(
                         title = "Загрузок пока нет",
-                        subtitle = "Скачанные файлы сохраняются в Downloads/Rufox"
+                        subtitle = "Папка сохранения: $downloadFolderPath"
                     )
                 }
             } else {

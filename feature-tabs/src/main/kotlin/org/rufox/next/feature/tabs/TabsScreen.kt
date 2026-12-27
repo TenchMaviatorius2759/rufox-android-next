@@ -1,8 +1,11 @@
 package org.rufox.next.feature.tabs
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
@@ -946,6 +949,11 @@ private fun TabGroupBlock(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            val chevronAngle by animateFloatAsState(
+                targetValue = if (group.isCollapsed) -90f else 0f,
+                animationSpec = RufoxMotion.spatialSpec(),
+                label = "groupChevronAngle"
+            )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
@@ -953,7 +961,7 @@ private fun TabGroupBlock(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .size(20.dp)
-                        .graphicsLayer { rotationZ = if (group.isCollapsed) -90f else 0f }
+                        .graphicsLayer { rotationZ = chevronAngle }
                 )
                 Box(
                     modifier = Modifier
@@ -972,7 +980,11 @@ private fun TabGroupBlock(
             }
         }
 
-        if (menuOpen) {
+        AnimatedVisibility(
+            visible = menuOpen,
+            enter = expandVertically(RufoxMotion.spatialSpec()) + fadeIn(RufoxMotion.effectsSpec(140)),
+            exit = shrinkVertically(RufoxMotion.effectsSpec(150)) + fadeOut(RufoxMotion.effectsSpec(110))
+        ) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 RufoxPillButton(text = "Имя", primary = false, hapticsEnabled = hapticsEnabled, onClick = onRename)
                 RufoxPillButton(text = "Расформировать", primary = false, hapticsEnabled = hapticsEnabled, onClick = onUngroup)
@@ -980,7 +992,11 @@ private fun TabGroupBlock(
             }
         }
 
-        if (!group.isCollapsed) {
+        AnimatedVisibility(
+            visible = !group.isCollapsed,
+            enter = expandVertically(RufoxMotion.spatialSpec()) + fadeIn(RufoxMotion.effectsSpec(150)),
+            exit = shrinkVertically(RufoxMotion.effectsSpec(160)) + fadeOut(RufoxMotion.effectsSpec(120))
+        ) {
             if (viewMode == TabsViewMode.LIST) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     tabs.forEachIndexed { idx, tab ->

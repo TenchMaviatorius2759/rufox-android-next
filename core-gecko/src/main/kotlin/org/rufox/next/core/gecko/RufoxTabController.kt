@@ -1,5 +1,7 @@
 package org.rufox.next.core.gecko
 
+import android.content.Context
+import android.net.Uri
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,6 +30,8 @@ import org.rufox.next.core.model.TabPartitionLogic
 import org.rufox.next.core.model.TrackingProtectionLevel
 import org.rufox.next.core.model.TranslatorConfig
 import org.rufox.next.core.model.TranslatorProvider
+import org.rufox.next.core.model.WebChoiceOption
+import org.rufox.next.core.model.WebPromptRequest
 import java.io.InputStream
 import java.net.URI
 import java.net.URLDecoder
@@ -57,15 +61,18 @@ data class BrowserEngineState(
 }
 
 class RufoxTabController(
+    private val appContext: Context,
     private val runtime: GeckoRuntime,
     private val settingsProvider: () -> BrowserSettings,
     private val onHistoryVisit: (url: String, title: String, contextId: String?) -> Unit,
     private val onContextMenu: (ContextMenuData) -> Unit,
     private val onExternalDownload: (PendingDownloadRequest) -> Unit,
+    private val onWebPrompt: (WebPromptRequest) -> Unit = {},
     private val onMediaPlaybackChanged: (MediaPlaybackState) -> Unit = {},
     private val onPersistSession: (PersistedSessionState) -> Unit
 ) {
     private val sessions = LinkedHashMap<String, GeckoSession>()
+    private val committedUrls = LinkedHashMap<String, String>()
     private val _state = MutableStateFlow(BrowserEngineState())
     val state: StateFlow<BrowserEngineState> = _state.asStateFlow()
     private var restored = false
@@ -80,7 +87,9 @@ class RufoxTabController(
         val created = createAndAttachSession(tab)
         sessions[tabId] = created
         created.open(runtime)
-        created.setActive(tabId == _state.value.activeTabId)
+        val isActive = tabId == _state.value.activeTabId
+        created.setActive(isActive)
+        runtime.webExtensionController.setTabActive(created, isActive)
         val canLoad = RufoxUrlResolver.isSafeNavigableUrl(tab.url) || RufoxUrlResolver.isSafeExtensionPageUrl(tab.url)
         if (tab.url.isNotBlank() && tab.url != "about:blank" && canLoad) {
             created.loadUri(tab.url)
@@ -170,6 +179,32 @@ class RufoxTabController(
         return session
     }
 
+    fun createUnopenedExtensionTab(url: String, select: Boolean): GeckoSession {
+        val safe = RufoxUrlResolver.isSafeNavigableUrl(url) || RufoxUrlResolver.isSafeExtensionPageUrl(url)
+        val safeUrl = if (safe) url else "about:blank"
+        val tabId = UUID.randomUUID().toString()
+        val tab = RufoxTab(
+            id = tabId,
+            url = safeUrl,
+            title = RufoxUrlResolver.extractHost(safeUrl).ifEmpty { "Новая вкладка" },
+            isPrivate = false,
+            contextId = null,
+            groupId = null,
+            isDesktopMode = false,
+            isSecure = safeUrl.startsWith("https://") || safeUrl.startsWith("moz-extension://"),
+            createdAt = System.currentTimeMillis()
+        )
+        val session = createAndAttachSession(tab)
+        sessions[tabId] = session
+        _state.update { cur ->
+            cur.copy(
+                tabs = cur.tabs + tab,
+                activeTabId = if (select) tabId else cur.activeTabId
+            )
+        }
+        return session
+    }
+
     fun selectTab(tabId: String) {
         if (_state.value.tabs.none { it.id == tabId }) return
         getSession(tabId)
@@ -215,8 +250,17 @@ class RufoxTabController(
         val session = getSession(active.id) ?: return
         if (active.isLoading) {
             session.stop()
+            updateTab(active.id) { it.copy(isLoading = false, progress = 0) }
         } else {
-            session.reload()
+            val committed = committedUrls[active.id]
+            val targetUrl = active.url
+            val canLoad = RufoxUrlResolver.isSafeNavigableUrl(targetUrl) || RufoxUrlResolver.isSafeExtensionPageUrl(targetUrl)
+            updateTab(active.id) { it.copy(isLoading = true, progress = 10) }
+            if ((committed.isNullOrBlank() || committed == "about:blank") && targetUrl != "about:blank" && canLoad) {
+                session.loadUri(targetUrl)
+            } else {
+                session.reload()
+            }
         }
     }
 
@@ -361,6 +405,7 @@ class RufoxTabController(
             onMediaPlaybackChanged(currentMediaState)
         }
         sessions.remove(tabId)?.close()
+        committedUrls.remove(tabId)
         val remaining = cur.tabs.filterNot { it.id == tabId }
         val prunedGroups = TabPartitionLogic.pruneEmptyGroups(remaining, cur.groups)
         val nextActiveId = if (cur.activeTabId == tabId) {
@@ -467,7 +512,10 @@ class RufoxTabController(
             currentMediaState = MediaPlaybackState()
             onMediaPlaybackChanged(currentMediaState)
         }
-        privateIds.forEach { id -> sessions.remove(id)?.close() }
+        privateIds.forEach { id ->
+            sessions.remove(id)?.close()
+            committedUrls.remove(id)
+        }
         val remaining = cur.tabs.filterNot { it.id in privateIds }
         val nextActive = if (cur.activeTabId in privateIds) remaining.lastOrNull()?.id else cur.activeTabId
         _state.value = cur.copy(
@@ -520,7 +568,9 @@ class RufoxTabController(
     private fun updateSessionActivity(activeId: String?) {
         sessions.forEach { (id, session) ->
             if (session.isOpen) {
-                session.setActive(id == activeId)
+                val active = id == activeId
+                session.setActive(active)
+                runtime.webExtensionController.setTabActive(session, active)
             }
         }
     }
@@ -643,7 +693,7 @@ class RufoxTabController(
         }
     }
 
-    private fun extractDownloadFileName(response: WebResponse): String {
+    private fun extractDownloadFileName(response: WebResponse, mimeType: String): String {
         val disposition = response.headers.entries
             .firstOrNull { it.key.equals("content-disposition", ignoreCase = true) }
             ?.value
@@ -671,7 +721,25 @@ class RufoxTabController(
         if (!pathSegment.isNullOrBlank() && pathSegment.contains('.')) {
             return pathSegment
         }
-        return "download_${System.currentTimeMillis()}.bin"
+        val ext = when {
+            mimeType.contains("json") -> "json"
+            mimeType.contains("plain") || mimeType.contains("text") -> "txt"
+            mimeType.contains("html") -> "html"
+            mimeType.contains("pdf") -> "pdf"
+            mimeType.contains("zip") -> "zip"
+            mimeType.contains("png") -> "png"
+            mimeType.contains("jpeg") -> "jpg"
+            else -> "bin"
+        }
+        return "download_${System.currentTimeMillis()}.$ext"
+    }
+
+    private fun isAllowedDownloadUri(uri: String): Boolean {
+        val lower = uri.trim().lowercase(Locale.ROOT)
+        return lower.startsWith("http://") ||
+            lower.startsWith("https://") ||
+            lower.startsWith("blob:") ||
+            lower.startsWith("data:")
     }
 
     private fun createAndAttachSession(tab: RufoxTab): GeckoSession {
@@ -759,6 +827,143 @@ class RufoxTabController(
             }
         }
 
+        session.promptDelegate = object : GeckoSession.PromptDelegate {
+            override fun onAlertPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.AlertPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                onWebPrompt(
+                    WebPromptRequest.Alert(
+                        title = prompt.title?.takeIf { it.isNotBlank() } ?: "Сообщение сайта",
+                        message = prompt.message.orEmpty(),
+                        onDismiss = { result.complete(prompt.dismiss()) }
+                    )
+                )
+                return result
+            }
+
+            override fun onButtonPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ButtonPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                onWebPrompt(
+                    WebPromptRequest.Confirm(
+                        title = prompt.title?.takeIf { it.isNotBlank() } ?: "Подтверждение",
+                        message = prompt.message.orEmpty(),
+                        onResult = { accepted ->
+                            val type = if (accepted) {
+                                GeckoSession.PromptDelegate.ButtonPrompt.Type.POSITIVE
+                            } else {
+                                GeckoSession.PromptDelegate.ButtonPrompt.Type.NEGATIVE
+                            }
+                            result.complete(prompt.confirm(type))
+                        }
+                    )
+                )
+                return result
+            }
+
+            override fun onTextPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.TextPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                onWebPrompt(
+                    WebPromptRequest.TextInput(
+                        title = prompt.title?.takeIf { it.isNotBlank() } ?: "Запрос сайта",
+                        message = prompt.message.orEmpty(),
+                        defaultValue = prompt.defaultValue.orEmpty(),
+                        onResult = { text ->
+                            if (text != null) {
+                                result.complete(prompt.confirm(text))
+                            } else {
+                                result.complete(prompt.dismiss())
+                            }
+                        }
+                    )
+                )
+                return result
+            }
+
+            override fun onChoicePrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ChoicePrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                val flatOptions = buildList<WebChoiceOption> {
+                    prompt.choices.forEach { ch ->
+                        val children = ch.items
+                        if (children != null && children.isNotEmpty()) {
+                            children.forEach { sub ->
+                                if (!sub.separator) {
+                                    add(WebChoiceOption(sub.id, sub.label, sub.selected, sub.disabled))
+                                }
+                            }
+                        } else if (!ch.separator) {
+                            add(WebChoiceOption(ch.id, ch.label, ch.selected, ch.disabled))
+                        }
+                    }
+                }
+                val multi = prompt.type == GeckoSession.PromptDelegate.ChoicePrompt.Type.MULTIPLE
+                onWebPrompt(
+                    WebPromptRequest.Choice(
+                        title = prompt.title?.takeIf { it.isNotBlank() } ?: "Выберите вариант",
+                        message = prompt.message.orEmpty(),
+                        isMultiple = multi,
+                        options = flatOptions,
+                        onResult = { selectedIds ->
+                            if (selectedIds == null) {
+                                result.complete(prompt.dismiss())
+                            } else if (multi) {
+                                result.complete(prompt.confirm(selectedIds.toTypedArray()))
+                            } else {
+                                val firstId = selectedIds.firstOrNull()
+                                if (firstId != null) {
+                                    result.complete(prompt.confirm(firstId))
+                                } else {
+                                    result.complete(prompt.dismiss())
+                                }
+                            }
+                        }
+                    )
+                )
+                return result
+            }
+
+            override fun onFilePrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.FilePrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                val multiple = prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE
+                val mimes = prompt.mimeTypes?.filter { it.isNotBlank() }.orEmpty()
+                onWebPrompt(
+                    WebPromptRequest.FilePicker(
+                        title = prompt.title?.takeIf { it.isNotBlank() } ?: "Выбор файла",
+                        allowMultiple = multiple,
+                        mimeTypes = mimes,
+                        onResult = { uriStrings ->
+                            if (uriStrings.isNullOrEmpty()) {
+                                result.complete(prompt.dismiss())
+                            } else {
+                                val uris = uriStrings.mapNotNull { s -> runCatching { Uri.parse(s) }.getOrNull() }
+                                if (uris.isEmpty()) {
+                                    result.complete(prompt.dismiss())
+                                } else if (multiple) {
+                                    result.complete(prompt.confirm(appContext, uris.toTypedArray()))
+                                } else {
+                                    result.complete(prompt.confirm(appContext, uris.first()))
+                                }
+                            }
+                        }
+                    )
+                )
+                return result
+            }
+        }
+
         session.permissionDelegate = object : GeckoSession.PermissionDelegate {
             override fun onContentPermissionRequest(
                 session: GeckoSession,
@@ -770,6 +975,9 @@ class RufoxTabController(
 
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
+                if (tabId == _state.value.activeTabId) {
+                    runtime.webExtensionController.setTabActive(session, true)
+                }
                 updateTab(tabId) { it.copy(url = url, isLoading = true, progress = 10) }
             }
 
@@ -803,7 +1011,7 @@ class RufoxTabController(
 
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
                 val uri = response.uri
-                if (!RufoxUrlResolver.isSafeNavigableUrl(uri)) {
+                if (!isAllowedDownloadUri(uri)) {
                     runCatching { response.body?.close() }
                     return
                 }
@@ -822,7 +1030,7 @@ class RufoxTabController(
                 onExternalDownload(
                     PendingDownloadRequest(
                         url = uri,
-                        fileName = extractDownloadFileName(response),
+                        fileName = extractDownloadFileName(response, mime),
                         mimeType = mime,
                         totalBytes = contentLength,
                         body = response.body
@@ -861,6 +1069,7 @@ class RufoxTabController(
                 hasUserGesture: Boolean
             ) {
                 if (!url.isNullOrBlank()) {
+                    committedUrls[tabId] = url
                     updateTab(tabId) { current ->
                         val fallbackTitle = RufoxUrlResolver.extractHost(url).ifEmpty { current.title }
                         current.copy(

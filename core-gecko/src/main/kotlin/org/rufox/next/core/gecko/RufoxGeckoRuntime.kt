@@ -24,6 +24,7 @@ import java.util.concurrent.ConcurrentHashMap
 object RufoxGeckoRuntime {
     private val builtInExtensionIds: Set<String> = setOf("darkreader@rufox", "cookies@rufox")
     private val extensionRefs = ConcurrentHashMap<String, WebExtension>()
+    private val delegatedExtensions = ConcurrentHashMap<String, WebExtension>()
     private val extensionActions = ConcurrentHashMap<String, WebExtension.Action>()
     private val extensionBadges = ConcurrentHashMap<String, String?>()
 
@@ -36,6 +37,12 @@ object RufoxGeckoRuntime {
     @Volatile
     private var popupSessionProvider: ((String) -> GeckoSession)? = null
 
+    @Volatile
+    private var extensionTabProvider: ((url: String, select: Boolean) -> GeckoSession)? = null
+
+    @Volatile
+    private var extensionOptionsOpener: ((String) -> Unit)? = null
+
     fun getOrCreate(context: Context, settings: BrowserSettings): GeckoRuntime {
         instance?.let { return it }
         return synchronized(this) {
@@ -43,12 +50,16 @@ object RufoxGeckoRuntime {
         }
     }
 
-    fun setExtensionActionCallbacks(
+    fun setExtensionCallbacks(
         onBadgeUpdated: () -> Unit,
-        onCreatePopupSession: (title: String) -> GeckoSession
+        onCreatePopupSession: (title: String) -> GeckoSession,
+        onCreateExtensionTab: (url: String, select: Boolean) -> GeckoSession,
+        onOpenOptionsUrl: (url: String) -> Unit
     ) {
         badgeListener = onBadgeUpdated
         popupSessionProvider = onCreatePopupSession
+        extensionTabProvider = onCreateExtensionTab
+        extensionOptionsOpener = onOpenOptionsUrl
     }
 
     fun applyRuntimeSettings(runtime: GeckoRuntime, settings: BrowserSettings) {
@@ -207,22 +218,29 @@ object RufoxGeckoRuntime {
         })
     }
 
-    private fun attachActionDelegate(ext: WebExtension) {
+    private fun attachExtensionDelegatesOnce(ext: WebExtension) {
         extensionRefs[ext.id] = ext
+        if (delegatedExtensions[ext.id] === ext) return
+        delegatedExtensions[ext.id] = ext
+
         ext.setActionDelegate(object : WebExtension.ActionDelegate {
             override fun onBrowserAction(
                 extension: WebExtension,
                 session: GeckoSession?,
                 action: WebExtension.Action
             ) {
+                val hadAction = extensionActions.containsKey(extension.id)
                 extensionActions[extension.id] = action
-                val badge = action.badgeText?.takeIf { it.isNotBlank() }
-                if (badge != null) {
-                    extensionBadges[extension.id] = badge
+                val nextBadge = action.badgeText?.takeIf { it.isNotBlank() }
+                val prevBadge = extensionBadges[extension.id]
+                if (nextBadge != null) {
+                    extensionBadges[extension.id] = nextBadge
                 } else {
                     extensionBadges.remove(extension.id)
                 }
-                badgeListener?.invoke()
+                if (!hadAction || prevBadge != nextBadge) {
+                    badgeListener?.invoke()
+                }
             }
 
             override fun onPageAction(
@@ -245,6 +263,33 @@ object RufoxGeckoRuntime {
                 return GeckoResult.fromValue(provider(title))
             }
         })
+
+        ext.setTabDelegate(object : WebExtension.TabDelegate {
+            override fun onNewTab(
+                source: WebExtension,
+                createDetails: WebExtension.CreateTabDetails
+            ): GeckoResult<GeckoSession>? {
+                val provider = extensionTabProvider ?: return null
+                val targetUrl = createDetails.url?.takeIf { it.isNotBlank() } ?: "about:blank"
+                val active = createDetails.active ?: true
+                return GeckoResult.fromValue(provider(targetUrl, active))
+            }
+
+            override fun onOpenOptionsPage(source: WebExtension) {
+                val optUrl = source.metaData.optionsPageUrl
+                if (!optUrl.isNullOrBlank()) {
+                    extensionOptionsOpener?.invoke(optUrl)
+                }
+            }
+        })
+    }
+
+    fun snapshotInstalledExtensions(metaRecords: List<ExtensionMetaRecord>): List<InstalledExtensionInfo> {
+        val metaById = metaRecords.associateBy { it.id }
+        return extensionRefs.values
+            .filter { !it.isBuiltIn && it.id !in builtInExtensionIds }
+            .map { mapExtensionInfo(it, metaById) }
+            .sortedBy { it.name.lowercase() }
     }
 
     private fun mapExtensionInfo(
@@ -295,8 +340,11 @@ object RufoxGeckoRuntime {
                 val userExtensions = list.orEmpty().filter { ext ->
                     !ext.isBuiltIn && ext.id !in builtInExtensionIds
                 }
-                userExtensions.forEach { attachActionDelegate(it) }
-                val mapped = userExtensions.map { mapExtensionInfo(it, metaById) }
+                val liveIds = userExtensions.map { it.id }.toSet()
+                extensionRefs.keys.retainAll(liveIds)
+                delegatedExtensions.keys.retainAll(liveIds)
+                userExtensions.forEach { attachExtensionDelegatesOnce(it) }
+                val mapped = userExtensions.map { mapExtensionInfo(it, metaById) }.sortedBy { it.name.lowercase() }
                 onResult(mapped)
             },
             { onResult(emptyList()) }
@@ -345,6 +393,7 @@ object RufoxGeckoRuntime {
         onDone: () -> Unit
     ) {
         extensionRefs.remove(extensionId)
+        delegatedExtensions.remove(extensionId)
         extensionActions.remove(extensionId)
         extensionBadges.remove(extensionId)
         runtime.webExtensionController.list().accept(
@@ -393,7 +442,7 @@ object RufoxGeckoRuntime {
         runtime.webExtensionController.install(uri).accept(
             { ext ->
                 if (ext != null) {
-                    attachActionDelegate(ext)
+                    attachExtensionDelegatesOnce(ext)
                     onSuccess(mapExtensionInfo(ext, emptyMap()))
                 } else {
                     onError("Не удалось установить расширение")
