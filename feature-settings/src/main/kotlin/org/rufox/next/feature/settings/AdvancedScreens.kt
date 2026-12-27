@@ -1,5 +1,6 @@
 package org.rufox.next.feature.settings
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -53,6 +54,7 @@ import org.rufox.next.core.design.LocalRufoxColors
 import org.rufox.next.core.design.RufoxBottomDock
 import org.rufox.next.core.design.RufoxCircleButton
 import org.rufox.next.core.design.RufoxExpandableSearchBar
+import org.rufox.next.core.design.RufoxMotion
 import org.rufox.next.core.design.RufoxPillButton
 import org.rufox.next.core.design.RufoxSectionLabel
 import org.rufox.next.core.design.RufoxSegmentedGroup
@@ -601,6 +603,8 @@ fun AboutConfigScreen(
 
 @Composable
 fun BackupScreen(
+    cookiesCount: Int,
+    containerCookiesCount: Int,
     containersCount: Int,
     homeFoldersCount: Int,
     homeShortcutsCount: Int,
@@ -620,10 +624,12 @@ fun BackupScreen(
     var exportSelection by remember { mutableStateOf(BackupExportSelection()) }
     var encrypt by remember { mutableStateOf(true) }
     var password by remember { mutableStateOf("") }
+    var repeatPassword by remember { mutableStateOf("") }
 
     var importSelection by remember(previewStats) {
         mutableStateOf(
             BackupExportSelection(
+                includeCookies = (previewStats?.cookiesCount ?: 0) > 0,
                 includeSettings = previewStats?.includesSettings ?: true,
                 includeContainers = (previewStats?.newContainers ?: 0) > 0,
                 includeHome = (previewStats?.newFolders ?: 0) > 0 || (previewStats?.newShortcuts ?: 0) > 0,
@@ -633,14 +639,21 @@ fun BackupScreen(
         )
     }
 
-    val anyExportSelected = exportSelection.includeSettings ||
+    val anyExportSelected = exportSelection.includeCookies ||
+        exportSelection.includeSettings ||
         exportSelection.includeContainers ||
         exportSelection.includeHome ||
         exportSelection.includeBookmarks ||
         exportSelection.includeHistory
+    val passwordTooShort = encrypt && password.length < 8
+    val passwordMismatch = encrypt && password != repeatPassword
+    val canExport = anyExportSelected && (!encrypt || (!passwordTooShort && !passwordMismatch))
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
-        RufoxTopTitle(title = "Импорт и экспорт данных")
+        RufoxTopTitle(
+            title = "Импорт и экспорт данных",
+            subtitle = "Поддерживает архивы Rufox, файлы cookie и bookmarks.html"
+        )
 
         LazyColumn(
             state = listState,
@@ -652,10 +665,21 @@ fun BackupScreen(
                 RufoxSectionLabel(text = "Данные для экспорта")
                 RufoxSegmentedGroup {
                     RufoxSwitchRow(
-                        title = "Настройки браузера",
+                        title = "Cookie-файлы",
+                        subtitle = "$cookiesCount cookie · $containerCookiesCount в контейнерах",
+                        checked = exportSelection.includeCookies,
+                        shape = RufoxShapes.segmented(0, 6),
+                        hapticsEnabled = hapticsEnabled,
+                        onCheckedChange = { enabled ->
+                            exportSelection = exportSelection.copy(includeCookies = enabled)
+                            if (enabled) encrypt = true
+                        }
+                    )
+                    RufoxSwitchRow(
+                        title = "Настройки браузера и about:config",
                         subtitle = "Тема, поиск, DNS, защита от отслеживания, Минцифра",
                         checked = exportSelection.includeSettings,
-                        shape = RufoxShapes.segmented(0, 5),
+                        shape = RufoxShapes.segmented(1, 6),
                         hapticsEnabled = hapticsEnabled,
                         onCheckedChange = { exportSelection = exportSelection.copy(includeSettings = it) }
                     )
@@ -663,7 +687,7 @@ fun BackupScreen(
                         title = "Контейнеры",
                         subtitle = "$containersCount контейнеров и автодомены",
                         checked = exportSelection.includeContainers,
-                        shape = RufoxShapes.segmented(1, 5),
+                        shape = RufoxShapes.segmented(2, 6),
                         hapticsEnabled = hapticsEnabled,
                         onCheckedChange = { exportSelection = exportSelection.copy(includeContainers = it) }
                     )
@@ -671,7 +695,7 @@ fun BackupScreen(
                         title = "Домашняя страница",
                         subtitle = "$homeShortcutsCount ярлыков · $homeFoldersCount папок",
                         checked = exportSelection.includeHome,
-                        shape = RufoxShapes.segmented(2, 5),
+                        shape = RufoxShapes.segmented(3, 6),
                         hapticsEnabled = hapticsEnabled,
                         onCheckedChange = { exportSelection = exportSelection.copy(includeHome = it) }
                     )
@@ -679,7 +703,7 @@ fun BackupScreen(
                         title = "Закладки",
                         subtitle = "$bookmarksCount закладок · $bookmarkFoldersCount папок",
                         checked = exportSelection.includeBookmarks,
-                        shape = RufoxShapes.segmented(3, 5),
+                        shape = RufoxShapes.segmented(4, 6),
                         hapticsEnabled = hapticsEnabled,
                         onCheckedChange = { exportSelection = exportSelection.copy(includeBookmarks = it) }
                     )
@@ -687,7 +711,7 @@ fun BackupScreen(
                         title = "История посещений",
                         subtitle = "$historyCount записей",
                         checked = exportSelection.includeHistory,
-                        shape = RufoxShapes.segmented(4, 5),
+                        shape = RufoxShapes.segmented(5, 6),
                         hapticsEnabled = hapticsEnabled,
                         onCheckedChange = { exportSelection = exportSelection.copy(includeHistory = it) }
                     )
@@ -698,23 +722,41 @@ fun BackupScreen(
                 RufoxSegmentedGroup {
                     RufoxSwitchRow(
                         title = "Шифровать файл паролем",
+                        subtitle = if (exportSelection.includeCookies && !encrypt) "Без пароля cookie будут в открытом виде" else "PBKDF2-HMAC-SHA256 · 310 000 итераций",
                         checked = encrypt,
                         shape = RufoxShapes.Card,
                         hapticsEnabled = hapticsEnabled,
                         onCheckedChange = { encrypt = it }
                     )
                 }
-                if (encrypt) {
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = { Text("Пароль для шифрования") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                AnimatedVisibility(
+                    visible = encrypt,
+                    enter = RufoxMotion.expandSectionEnter(),
+                    exit = RufoxMotion.expandSectionExit()
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Spacer(Modifier.height(2.dp))
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = { Text("Пароль (минимум 8 символов)") },
+                            singleLine = true,
+                            isError = password.isNotEmpty() && passwordTooShort,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = repeatPassword,
+                            onValueChange = { repeatPassword = it },
+                            label = { Text("Повторите пароль") },
+                            singleLine = true,
+                            isError = repeatPassword.isNotEmpty() && passwordMismatch,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -722,10 +764,10 @@ fun BackupScreen(
                         text = "Экспортировать",
                         hapticsEnabled = hapticsEnabled,
                         onClick = {
-                            if (anyExportSelected) {
+                            if (canExport) {
                                 onRequestExport(
                                     exportSelection,
-                                    if (encrypt && password.isNotBlank()) password else null
+                                    if (encrypt) password else null
                                 )
                             }
                         }
@@ -738,79 +780,116 @@ fun BackupScreen(
                     )
                 }
 
-                if (!statusMessage.isNullOrBlank()) {
-                    Spacer(Modifier.height(8.dp))
-                    RufoxStatusPill(text = statusMessage, tone = StatusTone.OK)
+                AnimatedVisibility(
+                    visible = !statusMessage.isNullOrBlank(),
+                    enter = RufoxMotion.expandSectionEnter(),
+                    exit = RufoxMotion.expandSectionExit()
+                ) {
+                    if (!statusMessage.isNullOrBlank()) {
+                        Column {
+                            Spacer(Modifier.height(8.dp))
+                            RufoxStatusPill(text = statusMessage, tone = StatusTone.OK)
+                        }
+                    }
                 }
 
-                if (previewStats != null) {
-                    Spacer(Modifier.height(12.dp))
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RufoxShapes.Card)
-                            .background(MaterialTheme.colorScheme.surfaceContainer)
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "Содержимое файла резервной копии",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                        )
-                        Text(
-                            text = "Дубликатов будет пропущено: ${previewStats.duplicatesSkipped}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        RufoxSegmentedGroup {
-                            RufoxSwitchRow(
-                                title = "Настройки",
-                                subtitle = if (previewStats.includesSettings) "Есть в архиве" else "Отсутствуют",
-                                checked = importSelection.includeSettings && previewStats.includesSettings,
-                                shape = RufoxShapes.segmented(0, 5),
-                                hapticsEnabled = hapticsEnabled,
-                                onCheckedChange = {
-                                    if (previewStats.includesSettings) {
-                                        importSelection = importSelection.copy(includeSettings = it)
-                                    }
+                AnimatedVisibility(
+                    visible = previewStats != null,
+                    enter = RufoxMotion.expandSectionEnter(),
+                    exit = RufoxMotion.expandSectionExit()
+                ) {
+                    if (previewStats != null) {
+                        Column {
+                            Spacer(Modifier.height(12.dp))
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RufoxShapes.Card)
+                                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Содержимое файла резервной копии",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                                )
+                                Text(
+                                    text = "Дубликатов будет пропущено: ${previewStats.duplicatesSkipped}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                RufoxSegmentedGroup {
+                                    RufoxSwitchRow(
+                                        title = "Cookie-файлы",
+                                        subtitle = if (previewStats.cookiesCount > 0) {
+                                            "+${previewStats.cookiesCount} cookie · ${previewStats.containerCookiesCount} в контейнерах"
+                                        } else {
+                                            "Отсутствуют"
+                                        },
+                                        checked = importSelection.includeCookies && previewStats.cookiesCount > 0,
+                                        shape = RufoxShapes.segmented(0, 6),
+                                        hapticsEnabled = hapticsEnabled,
+                                        onCheckedChange = {
+                                            if (previewStats.cookiesCount > 0) {
+                                                importSelection = importSelection.copy(includeCookies = it)
+                                            }
+                                        }
+                                    )
+                                    RufoxSwitchRow(
+                                        title = "Настройки",
+                                        subtitle = when {
+                                            previewStats.includesSettings && previewStats.geckoPrefsCount > 0 ->
+                                                "Есть в файле · about:config: ${previewStats.geckoPrefsCount}"
+                                            previewStats.includesSettings -> "Есть в файле"
+                                            else -> "Отсутствуют"
+                                        },
+                                        checked = importSelection.includeSettings && previewStats.includesSettings,
+                                        shape = RufoxShapes.segmented(1, 6),
+                                        hapticsEnabled = hapticsEnabled,
+                                        onCheckedChange = {
+                                            if (previewStats.includesSettings) {
+                                                importSelection = importSelection.copy(includeSettings = it)
+                                            }
+                                        }
+                                    )
+                                    RufoxSwitchRow(
+                                        title = "Контейнеры",
+                                        subtitle = "+${previewStats.newContainers} новых",
+                                        checked = importSelection.includeContainers,
+                                        shape = RufoxShapes.segmented(2, 6),
+                                        hapticsEnabled = hapticsEnabled,
+                                        onCheckedChange = { importSelection = importSelection.copy(includeContainers = it) }
+                                    )
+                                    RufoxSwitchRow(
+                                        title = "Домашняя страница",
+                                        subtitle = "+${previewStats.newShortcuts} ярлыков · +${previewStats.newFolders} папок",
+                                        checked = importSelection.includeHome,
+                                        shape = RufoxShapes.segmented(3, 6),
+                                        hapticsEnabled = hapticsEnabled,
+                                        onCheckedChange = { importSelection = importSelection.copy(includeHome = it) }
+                                    )
+                                    RufoxSwitchRow(
+                                        title = "Закладки",
+                                        subtitle = "+${previewStats.newBookmarks} закладок · +${previewStats.newBookmarkFolders} папок",
+                                        checked = importSelection.includeBookmarks,
+                                        shape = RufoxShapes.segmented(4, 6),
+                                        hapticsEnabled = hapticsEnabled,
+                                        onCheckedChange = { importSelection = importSelection.copy(includeBookmarks = it) }
+                                    )
+                                    RufoxSwitchRow(
+                                        title = "История",
+                                        subtitle = "+${previewStats.newHistory} записей",
+                                        checked = importSelection.includeHistory,
+                                        shape = RufoxShapes.segmented(5, 6),
+                                        hapticsEnabled = hapticsEnabled,
+                                        onCheckedChange = { importSelection = importSelection.copy(includeHistory = it) }
+                                    )
                                 }
-                            )
-                            RufoxSwitchRow(
-                                title = "Контейнеры",
-                                subtitle = "+${previewStats.newContainers} новых",
-                                checked = importSelection.includeContainers,
-                                shape = RufoxShapes.segmented(1, 5),
-                                hapticsEnabled = hapticsEnabled,
-                                onCheckedChange = { importSelection = importSelection.copy(includeContainers = it) }
-                            )
-                            RufoxSwitchRow(
-                                title = "Домашняя страница",
-                                subtitle = "+${previewStats.newShortcuts} ярлыков · +${previewStats.newFolders} папок",
-                                checked = importSelection.includeHome,
-                                shape = RufoxShapes.segmented(2, 5),
-                                hapticsEnabled = hapticsEnabled,
-                                onCheckedChange = { importSelection = importSelection.copy(includeHome = it) }
-                            )
-                            RufoxSwitchRow(
-                                title = "Закладки",
-                                subtitle = "+${previewStats.newBookmarks} закладок · +${previewStats.newBookmarkFolders} папок",
-                                checked = importSelection.includeBookmarks,
-                                shape = RufoxShapes.segmented(3, 5),
-                                hapticsEnabled = hapticsEnabled,
-                                onCheckedChange = { importSelection = importSelection.copy(includeBookmarks = it) }
-                            )
-                            RufoxSwitchRow(
-                                title = "История",
-                                subtitle = "+${previewStats.newHistory} записей",
-                                checked = importSelection.includeHistory,
-                                shape = RufoxShapes.segmented(4, 5),
-                                hapticsEnabled = hapticsEnabled,
-                                onCheckedChange = { importSelection = importSelection.copy(includeHistory = it) }
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            RufoxPillButton(text = "Применить") { onConfirmImport(importSelection) }
-                            RufoxPillButton(text = "Отмена", primary = false, onClick = onCancelImportPreview)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    RufoxPillButton(text = "Применить") { onConfirmImport(importSelection) }
+                                    RufoxPillButton(text = "Отмена", primary = false, onClick = onCancelImportPreview)
+                                }
+                            }
                         }
                     }
                 }

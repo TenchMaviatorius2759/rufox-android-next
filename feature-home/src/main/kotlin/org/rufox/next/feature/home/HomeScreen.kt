@@ -1,6 +1,10 @@
 package org.rufox.next.feature.home
 
 import android.os.Build
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -71,6 +75,7 @@ import org.rufox.next.core.design.LocalRufoxColors
 import org.rufox.next.core.design.RufoxCircleButton
 import org.rufox.next.core.design.RufoxFaviconIcon
 import org.rufox.next.core.design.RufoxHaptics
+import org.rufox.next.core.design.RufoxMotion
 import org.rufox.next.core.design.RufoxPillButton
 import org.rufox.next.core.design.RufoxSegmentedGroup
 import org.rufox.next.core.design.RufoxSegmentedRow
@@ -150,8 +155,13 @@ fun HomeScreen(
     }
 
     val blurActive = openFolderId != null
-    val contentModifier = if (blurActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        Modifier.fillMaxSize().blur(18.dp)
+    val animatedBlur by animateDpAsState(
+        targetValue = if (blurActive) 18.dp else 0.dp,
+        animationSpec = RufoxMotion.effectsSpec(180),
+        label = "homeFolderBlur"
+    )
+    val contentModifier = if (animatedBlur > 0.5.dp && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        Modifier.fillMaxSize().blur(animatedBlur)
     } else {
         Modifier.fillMaxSize()
     }
@@ -497,8 +507,16 @@ fun HomeScreen(
         }
 
         val openedFolder = folders.firstOrNull { it.id == openFolderId }
+        var cachedFolder by remember { mutableStateOf<HomeFolder?>(null) }
         if (openedFolder != null) {
-            val folderItems = shortcuts.filter { it.folderId == openedFolder.id }
+            cachedFolder = openedFolder
+        }
+
+        AnimatedVisibility(
+            visible = openedFolder != null,
+            enter = fadeIn(RufoxMotion.effectsSpec(150)),
+            exit = fadeOut(RufoxMotion.effectsSpec(120))
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -506,93 +524,112 @@ fun HomeScreen(
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
-                    ) { openFolderId = null },
-                contentAlignment = Alignment.Center
-            ) {
-                Surface(
-                    shape = RufoxShapes.Dialog,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ) { openFolderId = null }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = openedFolder != null,
+            enter = RufoxMotion.folderModalEnter(),
+            exit = RufoxMotion.folderModalExit()
+        ) {
+            val shownFolder = openedFolder ?: cachedFolder
+            if (shownFolder != null) {
+                val folderItems = shortcuts.filter { it.folderId == shownFolder.id }
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp)
+                        .fillMaxSize()
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
-                        ) {}
+                        ) { openFolderId = null },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    Surface(
+                        shape = RufoxShapes.Dialog,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {}
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            Text(
-                                text = "${openedFolder.name} (${folderItems.size})",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .clickable { openFolderId = null },
-                                contentAlignment = Alignment.Center
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Закрыть",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                Text(
+                                    text = "${shownFolder.name} (${folderItems.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .clickable { openFolderId = null },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Закрыть",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
-                        }
 
-                        if (folderItems.isEmpty()) {
-                            Text(
-                                text = "Папка пуста. Перетащите любой ярлык на папку, чтобы добавить его сюда.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            val rows = folderItems.chunked(4)
-                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                rows.forEach { chunk ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        chunk.forEach { sc ->
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .pointerInput(sc.id) {
-                                                        detectDragGesturesAfterLongPress(
-                                                            onDragStart = { RufoxHaptics.confirm(view, settings.hapticsEnabled) },
-                                                            onDrag = { change, _ -> change.consume() },
-                                                            onDragEnd = {
-                                                                openFolderId = null
-                                                                editingShortcut = sc
-                                                            },
-                                                            onDragCancel = {}
-                                                        )
-                                                    },
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                ShortcutTileView(
-                                                    shortcut = sc,
-                                                    tileSizeDp = 56.dp,
-                                                    hapticsEnabled = settings.hapticsEnabled,
-                                                    onClick = {
-                                                        openFolderId = null
-                                                        onOpenUrl(sc.url)
-                                                    }
-                                                )
+                            if (folderItems.isEmpty()) {
+                                Text(
+                                    text = "Папка пуста. Перетащите любой ярлык на папку, чтобы добавить его сюда.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                val rows = folderItems.chunked(4)
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    rows.forEach { chunk ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            chunk.forEach { sc ->
+                                                Box(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .pointerInput(sc.id) {
+                                                            detectDragGesturesAfterLongPress(
+                                                                onDragStart = { RufoxHaptics.confirm(view, settings.hapticsEnabled) },
+                                                                onDrag = { change, _ -> change.consume() },
+                                                                onDragEnd = {
+                                                                    openFolderId = null
+                                                                    editingShortcut = sc
+                                                                },
+                                                                onDragCancel = {}
+                                                            )
+                                                        },
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    ShortcutTileView(
+                                                        shortcut = sc,
+                                                        tileSizeDp = 56.dp,
+                                                        hapticsEnabled = settings.hapticsEnabled,
+                                                        onClick = {
+                                                            openFolderId = null
+                                                            onOpenUrl(sc.url)
+                                                        }
+                                                    )
+                                                }
                                             }
-                                        }
-                                        repeat(4 - chunk.size) {
-                                            Box(modifier = Modifier.weight(1f))
+                                            repeat(4 - chunk.size) {
+                                                Box(modifier = Modifier.weight(1f))
+                                            }
                                         }
                                     }
                                 }

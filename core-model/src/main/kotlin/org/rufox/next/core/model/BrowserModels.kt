@@ -316,6 +316,8 @@ data class BrowserSettings(
     val stripTrackingParams: Boolean = true,
     val blockIncognitoScreenshots: Boolean = true,
     val askExternalLinkMode: Boolean = true,
+    val cookieAutoDelete: Boolean = false,
+    val keptCookieSites: List<String> = emptyList(),
     val dns: DnsConfig = DnsConfig(),
     val sitePermissions: SitePermissionsConfig = SitePermissionsConfig(),
     val downloads: DownloadConfig = DownloadConfig(),
@@ -323,7 +325,16 @@ data class BrowserSettings(
 )
 
 @Serializable
+data class ExportedGeckoPref(
+    val key: String,
+    val boolValue: Boolean? = null,
+    val intValue: Int? = null,
+    val stringValue: String? = null
+)
+
+@Serializable
 data class BackupExportSelection(
+    val includeCookies: Boolean = true,
     val includeSettings: Boolean = true,
     val includeContainers: Boolean = true,
     val includeHome: Boolean = true,
@@ -333,9 +344,11 @@ data class BackupExportSelection(
 
 @Serializable
 data class RufoxBackupPayload(
-    val schemaVersion: Int = 3,
+    val schemaVersion: Int = 4,
     val exportedAtMillis: Long,
     val settings: BrowserSettings? = null,
+    val cookies: List<RufoxCookieItem> = emptyList(),
+    val geckoPrefs: List<ExportedGeckoPref> = emptyList(),
     val containers: List<RufoxContainer> = emptyList(),
     val homeFolders: List<HomeFolder> = emptyList(),
     val homeShortcuts: List<HomeShortcut> = emptyList(),
@@ -345,6 +358,9 @@ data class RufoxBackupPayload(
 )
 
 data class ImportPreviewStats(
+    val cookiesCount: Int = 0,
+    val containerCookiesCount: Int = 0,
+    val geckoPrefsCount: Int = 0,
     val newBookmarks: Int,
     val newBookmarkFolders: Int = 0,
     val newFolders: Int,
@@ -391,9 +407,11 @@ data class PendingExtensionInstallPrompt(
     val version: String,
     val permissions: List<String>,
     val downloadUrl: String? = null,
+    val isOptional: Boolean = false,
     val onRespond: (allow: Boolean, allowPrivate: Boolean) -> Unit
 )
 
+@Serializable
 data class RufoxCookieItem(
     val name: String,
     val value: String,
@@ -407,11 +425,24 @@ data class RufoxCookieItem(
     val storeId: String,
     val firstPartyDomain: String = "",
     val partitionTopLevelSite: String = ""
-)
+) {
+    val host: String
+        get() = domain.removePrefix(".")
+}
 
 data class DomainCookieGroup(
     val host: String,
     val cookies: List<RufoxCookieItem>
+)
+
+data class ContainerSiteSummary(
+    val host: String,
+    val tabCount: Int
+)
+
+data class ContainerTabDetails(
+    val tabCount: Int = 0,
+    val sites: List<ContainerSiteSummary> = emptyList()
 )
 
 enum class GeckoPrefKind {

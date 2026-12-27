@@ -1,5 +1,6 @@
 package org.rufox.next.feature.tabs
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
@@ -141,37 +142,64 @@ fun TabsScreen(
             .background(MaterialTheme.colorScheme.surface)
             .statusBarsPadding()
     ) {
-        TabsCollectionList(
-            pageTabs = pageTabs,
-            pageGroups = pageGroups,
-            containers = containers,
-            activeTabId = activeTabId,
-            viewMode = viewMode,
-            expandedMenuGroupId = expandedMenuGroupId,
-            hapticsEnabled = hapticsEnabled,
-            onSelectTab = onSelectTab,
-            onOpenTabMenu = { managingTab = it },
-            onCloseTab = onCloseTab,
-            onReorderTab = onReorderTab,
-            onMoveTabToGroup = onMoveTabToGroup,
-            onToggleGroupCollapse = onToggleGroupCollapse,
-            onToggleGroupMenu = { gid ->
-                expandedMenuGroupId = if (expandedMenuGroupId == gid) null else gid
+        AnimatedContent(
+            targetState = activePage to viewMode,
+            transitionSpec = {
+                val (prevPage, _) = initialState
+                val (nextPage, _) = targetState
+                if (prevPage != nextPage) {
+                    RufoxMotion.sharedAxisX(forward = nextPage.ordinal > prevPage.ordinal)
+                } else {
+                    RufoxMotion.fadeThrough()
+                }
             },
-            onRequestRenameGroup = { g ->
-                expandedMenuGroupId = null
-                renamingGroup = g
-            },
-            onUngroup = { gid ->
-                expandedMenuGroupId = null
-                onUngroup(gid)
-            },
-            onDeleteGroup = { gid ->
-                expandedMenuGroupId = null
-                onDeleteGroup(gid)
-            },
-            modifier = Modifier.weight(1f)
-        )
+            modifier = Modifier.weight(1f),
+            label = "rufoxTabsPageTransition"
+        ) { (page, mode) ->
+            val currentTabs = when (page) {
+                TabsPage.NORMAL -> normalTabs
+                TabsPage.INCOGNITO -> incognitoTabs
+                TabsPage.CONTAINERS -> containerTabs
+            }
+            val currentGroups = groups.filter { g ->
+                when (page) {
+                    TabsPage.NORMAL -> !g.isPrivate && g.contextId == null
+                    TabsPage.INCOGNITO -> g.isPrivate
+                    TabsPage.CONTAINERS -> !g.isPrivate && g.contextId != null
+                }
+            }
+            TabsCollectionList(
+                pageTabs = currentTabs,
+                pageGroups = currentGroups,
+                containers = containers,
+                activeTabId = activeTabId,
+                viewMode = mode,
+                expandedMenuGroupId = expandedMenuGroupId,
+                hapticsEnabled = hapticsEnabled,
+                onSelectTab = onSelectTab,
+                onOpenTabMenu = { managingTab = it },
+                onCloseTab = onCloseTab,
+                onReorderTab = onReorderTab,
+                onMoveTabToGroup = onMoveTabToGroup,
+                onToggleGroupCollapse = onToggleGroupCollapse,
+                onToggleGroupMenu = { gid ->
+                    expandedMenuGroupId = if (expandedMenuGroupId == gid) null else gid
+                },
+                onRequestRenameGroup = { g ->
+                    expandedMenuGroupId = null
+                    renamingGroup = g
+                },
+                onUngroup = { gid ->
+                    expandedMenuGroupId = null
+                    onUngroup(gid)
+                },
+                onDeleteGroup = { gid ->
+                    expandedMenuGroupId = null
+                    onDeleteGroup(gid)
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         Column(
             modifier = Modifier
@@ -769,6 +797,7 @@ private fun TabsCollectionList(
                 val insertTarget = hoverTabInsert?.takeIf { it.first == tab.id }
                 Box(
                     modifier = Modifier
+                        .animateItem()
                         .zIndex(if (isDragged) 10f else 0f)
                         .onGloballyPositioned { coords ->
                             if (!isDragged) itemBounds["tab_${tab.id}"] = coords.boundsInRoot()

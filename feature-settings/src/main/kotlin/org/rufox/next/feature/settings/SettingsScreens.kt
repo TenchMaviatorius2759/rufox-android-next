@@ -1,10 +1,16 @@
 package org.rufox.next.feature.settings
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,8 +21,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
@@ -28,6 +40,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
@@ -45,6 +58,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -56,8 +70,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.rufox.next.core.design.LocalRufoxColors
 import org.rufox.next.core.design.RufoxBottomDock
@@ -65,6 +84,7 @@ import org.rufox.next.core.design.RufoxCircleButton
 import org.rufox.next.core.design.RufoxExpandableSearchBar
 import org.rufox.next.core.design.RufoxFaviconIcon
 import org.rufox.next.core.design.RufoxIcons
+import org.rufox.next.core.design.RufoxMotion
 import org.rufox.next.core.design.RufoxPillButton
 import org.rufox.next.core.design.RufoxSectionLabel
 import org.rufox.next.core.design.RufoxSegmentedGroup
@@ -74,11 +94,13 @@ import org.rufox.next.core.design.RufoxSwitchRow
 import org.rufox.next.core.design.RufoxTopTitle
 import org.rufox.next.core.model.AutoplayPolicy
 import org.rufox.next.core.model.BrowserSettings
+import org.rufox.next.core.model.ContainerTabDetails
 import org.rufox.next.core.model.DnsMode
 import org.rufox.next.core.model.MinistryCertConfig
 import org.rufox.next.core.model.MinistryCertPolicy
 import org.rufox.next.core.model.PermissionPolicy
 import org.rufox.next.core.model.RufoxContainer
+import org.rufox.next.core.model.RufoxContainerSpec
 import org.rufox.next.core.model.SearchEngineConfig
 import org.rufox.next.core.model.ThemeMode
 import org.rufox.next.core.model.TrackingProtectionLevel
@@ -154,8 +176,8 @@ fun SettingsHubScreen(
         SearchableSettingEntry("Данные и память", "Разделы", Icons.Rounded.Storage) { onNavigate(SettingsDestination.DATA_SECTION) },
         SearchableSettingEntry("Cookie менеджер", "Данные и память", Icons.Rounded.Storage) { onNavigate(SettingsDestination.COOKIES) },
         SearchableSettingEntry("Контейнеры", "Данные и память", RufoxIcons.Container) { onNavigate(SettingsDestination.CONTAINERS) },
-        SearchableSettingEntry("Загрузки", "Данные и память", Icons.Rounded.Download) { onNavigate(SettingsDestination.DOWNLOADS_LIST) },
-        SearchableSettingEntry("Параметры загрузки", "Данные и память", Icons.Rounded.Download) { onNavigate(SettingsDestination.DOWNLOADS) },
+        SearchableSettingEntry("Загрузки (список файлов)", "Библиотека", Icons.Rounded.Download) { onNavigate(SettingsDestination.DOWNLOADS_LIST) },
+        SearchableSettingEntry("Параметры загрузки", "Данные и память", Icons.Rounded.Tune) { onNavigate(SettingsDestination.DOWNLOADS) },
         SearchableSettingEntry("Импорт и экспорт данных", "Данные и память", Icons.Rounded.Upload) { onNavigate(SettingsDestination.BACKUP) },
         SearchableSettingEntry("about:config", "Данные и память", Icons.Rounded.Code) { onNavigate(SettingsDestination.ABOUT_CONFIG) },
         SearchableSettingEntry("Расширения", "Разделы", Icons.Rounded.Extension) { onNavigate(SettingsDestination.EXTENSIONS) },
@@ -451,7 +473,7 @@ fun DataSectionScreen(
                 RufoxSegmentedGroup {
                     RufoxSegmentedRow(
                         title = "Cookie менеджер",
-                        shape = RufoxShapes.segmented(0, 6),
+                        shape = RufoxShapes.segmented(0, 5),
                         icon = Icons.Rounded.Storage,
                         showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
@@ -459,23 +481,15 @@ fun DataSectionScreen(
                     )
                     RufoxSegmentedRow(
                         title = "Контейнеры",
-                        shape = RufoxShapes.segmented(1, 6),
+                        shape = RufoxShapes.segmented(1, 5),
                         icon = RufoxIcons.Container,
                         showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { onNavigate(SettingsDestination.CONTAINERS) }
                     )
                     RufoxSegmentedRow(
-                        title = "Загрузки",
-                        shape = RufoxShapes.segmented(2, 6),
-                        icon = Icons.Rounded.Download,
-                        showChevron = true,
-                        hapticsEnabled = settings.hapticsEnabled,
-                        onClick = { onNavigate(SettingsDestination.DOWNLOADS_LIST) }
-                    )
-                    RufoxSegmentedRow(
                         title = "Параметры загрузки",
-                        shape = RufoxShapes.segmented(3, 6),
+                        shape = RufoxShapes.segmented(2, 5),
                         icon = Icons.Rounded.Tune,
                         showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
@@ -483,7 +497,7 @@ fun DataSectionScreen(
                     )
                     RufoxSegmentedRow(
                         title = "Импорт и экспорт данных",
-                        shape = RufoxShapes.segmented(4, 6),
+                        shape = RufoxShapes.segmented(3, 5),
                         icon = Icons.Rounded.Upload,
                         showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
@@ -491,7 +505,7 @@ fun DataSectionScreen(
                     )
                     RufoxSegmentedRow(
                         title = "about:config",
-                        shape = RufoxShapes.segmented(5, 6),
+                        shape = RufoxShapes.segmented(4, 5),
                         icon = Icons.Rounded.Code,
                         showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
@@ -1703,110 +1717,557 @@ fun DnsSettingsScreen(
     }
 }
 
+private data class ContainerEditDraft(
+    val id: String?,
+    val name: String,
+    val colorKey: String,
+    val iconKey: String,
+    val autoDomainsText: String
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ContainersScreen(
     containers: List<RufoxContainer>,
-    tabCountByContainer: Map<String, Int>,
+    tabDetailsByContainer: Map<String, ContainerTabDetails>,
     listState: LazyListState = rememberLazyListState(),
     hapticsEnabled: Boolean,
-    onAddContainer: (name: String) -> Unit,
+    onOpenNewTabInContainer: (container: RufoxContainer, rawInput: String) -> Unit,
+    onSaveContainer: (id: String?, name: String, colorArgb: Long, iconKey: String, autoDomains: List<String>) -> Unit,
+    onCloseContainerTabs: (containerId: String) -> Unit,
+    onClearContainerData: (containerId: String) -> Unit,
     onDeleteContainer: (containerId: String) -> Unit,
-    onSelectContainerMode: (RufoxContainer) -> Unit,
+    onRestoreDefaults: () -> Unit,
     onBack: () -> Unit
 ) {
-    var showCreate by remember { mutableStateOf(false) }
+    val ext = LocalRufoxColors.current
+    var expandedId by remember { mutableStateOf<String?>(null) }
+    var newTabTarget by remember { mutableStateOf<RufoxContainer?>(null) }
+    var clearTarget by remember { mutableStateOf<RufoxContainer?>(null) }
+    var deleteTarget by remember { mutableStateOf<RufoxContainer?>(null) }
+    var editDraft by remember { mutableStateOf<ContainerEditDraft?>(null) }
+    var showAllSitesFor by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    val builtInPresentCount = remember(containers) {
+        containers.count { RufoxContainerSpec.isBuiltIn(it.id) }
+    }
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
-        RufoxTopTitle(title = "Контейнеры")
+        RufoxTopTitle(
+            title = "Контейнеры",
+            subtitle = "Изолированные cookie, сессии и хранилище для каждого профиля"
+        )
 
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            item {
-                RufoxSegmentedGroup {
-                    containers.forEachIndexed { idx, container ->
-                        val tabCount = tabCountByContainer[container.id] ?: 0
-                        val color = Color(container.colorArgb)
-                        RufoxSegmentedRow(
-                            title = container.name,
-                            subtitle = if (container.autoDomains.isEmpty()) "Ручной выбор" else container.autoDomains.joinToString(", "),
-                            shape = RufoxShapes.segmented(idx, containers.size),
-                            icon = RufoxIcons.Container,
-                            iconTint = color,
-                            iconBackground = color.copy(alpha = 0.16f),
-                            hapticsEnabled = hapticsEnabled,
-                            onClick = { onSelectContainerMode(container) },
-                            trailing = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+            itemsIndexed(containers, key = { _, c -> c.id }) { idx, container ->
+                val details = tabDetailsByContainer[container.id] ?: ContainerTabDetails()
+                val isExpanded = expandedId == container.id
+                val color = Color(container.colorArgb)
+                val icon = RufoxIcons.containerIcon(container.iconKey)
+                val topRadius by animateDpAsState(
+                    targetValue = if (idx == 0 || isExpanded) 22.dp else 6.dp,
+                    animationSpec = RufoxMotion.spatialSpec(),
+                    label = "containerTopRadius"
+                )
+                val bottomRadius by animateDpAsState(
+                    targetValue = if (idx == containers.lastIndex || isExpanded) 22.dp else 6.dp,
+                    animationSpec = RufoxMotion.spatialSpec(),
+                    label = "containerBottomRadius"
+                )
+                val cardColor by animateColorAsState(
+                    targetValue = if (isExpanded) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer,
+                    animationSpec = RufoxMotion.effectsSpec(160),
+                    label = "containerCardColor"
+                )
+                val chevronAngle by animateFloatAsState(
+                    targetValue = if (isExpanded) 180f else 0f,
+                    animationSpec = RufoxMotion.spatialSpec(),
+                    label = "containerChevron"
+                )
+                val extraPad by animateDpAsState(
+                    targetValue = if (isExpanded) 6.dp else 0.dp,
+                    animationSpec = RufoxMotion.effectsSpec(150),
+                    label = "containerPad"
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(
+                        topStart = topRadius,
+                        topEnd = topRadius,
+                        bottomStart = bottomRadius,
+                        bottomEnd = bottomRadius
+                    ),
+                    color = cardColor,
+                    modifier = Modifier
+                        .animateItem()
+                        .fillMaxWidth()
+                        .padding(vertical = extraPad.coerceAtLeast(0.dp))
+                ) {
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    expandedId = if (isExpanded) null else container.id
+                                }
+                                .padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(color.copy(alpha = 0.18f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = color,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = container.name,
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val subtitle = buildString {
+                                    append(if (details.tabCount > 0) "Вкладок: ${details.tabCount}" else "Нет открытых вкладок")
+                                    if (container.autoDomains.isNotEmpty()) {
+                                        append(" · ")
+                                        append(container.autoDomains.joinToString(", "))
+                                    }
+                                }
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .rotate(chevronAngle)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(color.copy(alpha = 0.18f))
+                                    .clickable { newTabTarget = container },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "Открыть вкладку в контейнере",
+                                    tint = color,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = isExpanded,
+                            enter = RufoxMotion.expandSectionEnter(),
+                            exit = RufoxMotion.expandSectionExit()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RufoxShapes.Tile)
+                                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text(
-                                        text = "$tabCount",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = color
+                                        text = if (RufoxContainerSpec.isBuiltIn(container.id)) "Встроенный профиль · ${container.id}" else "Пользовательский профиль · ${container.id}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    if (containers.size > 1) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(28.dp)
-                                                .clip(CircleShape)
-                                                .clickable { onDeleteContainer(container.id) },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Close,
-                                                contentDescription = "Удалить контейнер",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(16.dp)
+                                    if (details.sites.isEmpty()) {
+                                        Text(
+                                            text = "Открытых сайтов в этом контейнере нет",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    } else {
+                                        val expandedSites = container.id in showAllSitesFor
+                                        val shownSites = if (expandedSites) details.sites else details.sites.take(6)
+                                        shownSites.forEach { site ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = site.host,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Text(
+                                                    text = "${site.tabCount}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = color
+                                                )
+                                            }
+                                        }
+                                        if (details.sites.size > 6) {
+                                            Text(
+                                                text = if (expandedSites) "Свернуть список" else "Показать все (${details.sites.size})",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.clickable {
+                                                    showAllSitesFor = if (expandedSites) {
+                                                        showAllSitesFor - container.id
+                                                    } else {
+                                                        showAllSitesFor + container.id
+                                                    }
+                                                }
                                             )
                                         }
                                     }
                                 }
+
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    RufoxPillButton(
+                                        text = "Изменить",
+                                        primary = false,
+                                        hapticsEnabled = hapticsEnabled
+                                    ) {
+                                        editDraft = ContainerEditDraft(
+                                            id = container.id,
+                                            name = container.name,
+                                            colorKey = RufoxContainerSpec.colorKeyForArgb(container.colorArgb),
+                                            iconKey = RufoxContainerSpec.normalizeIconKey(container.iconKey),
+                                            autoDomainsText = container.autoDomains.joinToString(", ")
+                                        )
+                                    }
+                                    if (details.tabCount > 0) {
+                                        RufoxPillButton(
+                                            text = "Закрыть вкладки",
+                                            primary = false,
+                                            hapticsEnabled = hapticsEnabled
+                                        ) {
+                                            onCloseContainerTabs(container.id)
+                                        }
+                                    }
+                                    RufoxPillButton(
+                                        text = "Очистить данные",
+                                        primary = false,
+                                        hapticsEnabled = hapticsEnabled
+                                    ) {
+                                        clearTarget = container
+                                    }
+                                    if (containers.size > 1) {
+                                        RufoxPillButton(
+                                            text = "Удалить",
+                                            primary = false,
+                                            danger = true,
+                                            hapticsEnabled = hapticsEnabled
+                                        ) {
+                                            deleteTarget = container
+                                        }
+                                    }
+                                }
                             }
-                        )
+                        }
                     }
+                }
+            }
+
+            if (builtInPresentCount < 4) {
+                item(key = "restore_defaults") {
+                    Spacer(Modifier.height(10.dp))
+                    RufoxSegmentedRow(
+                        title = "Восстановить стандартные контейнеры",
+                        subtitle = "Вернуть Личное, Работа, Банки и Покупки",
+                        shape = RufoxShapes.Card,
+                        icon = RufoxIcons.Container,
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        hapticsEnabled = hapticsEnabled,
+                        onClick = onRestoreDefaults
+                    )
                 }
             }
         }
 
         RufoxBottomDock(onBack = onBack, hapticsEnabled = hapticsEnabled) {
             Spacer(Modifier.weight(1f))
-            RufoxCircleButton(
-                icon = Icons.Rounded.Add,
-                contentDescription = "Новый контейнер",
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                hapticsEnabled = hapticsEnabled,
-                onClick = { showCreate = true }
-            )
+            if (containers.size < RufoxContainerSpec.MAX_CONTAINERS) {
+                RufoxCircleButton(
+                    icon = Icons.Rounded.Add,
+                    contentDescription = "Новый контейнер",
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    hapticsEnabled = hapticsEnabled,
+                    onClick = {
+                        val nextColor = RufoxContainerSpec.colors[containers.size % RufoxContainerSpec.colors.size].first
+                        editDraft = ContainerEditDraft(
+                            id = null,
+                            name = "",
+                            colorKey = nextColor,
+                            iconKey = RufoxContainerSpec.iconKeys.first(),
+                            autoDomainsText = ""
+                        )
+                    }
+                )
+            }
         }
     }
 
-    if (showCreate) {
-        var name by remember { mutableStateOf("") }
+    newTabTarget?.let { target ->
+        var input by remember(target.id) { mutableStateOf("") }
         AlertDialog(
-            onDismissRequest = { showCreate = false },
+            onDismissRequest = { newTabTarget = null },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             shape = RufoxShapes.Dialog,
-            title = { Text("Новый контейнер", style = MaterialTheme.typography.titleMedium) },
+            title = { Text("Открыть в «${target.name}»", style = MaterialTheme.typography.titleMedium) },
             text = {
                 OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Название (например Финансы)") },
+                    value = input,
+                    onValueChange = { input = it },
+                    label = { Text("Адрес сайта или поисковый запрос") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = {
+                        if (input.isNotBlank()) {
+                            onOpenNewTabInContainer(target, input.trim())
+                            newTabTarget = null
+                        }
+                    }),
                     modifier = Modifier.fillMaxWidth()
                 )
             },
-            dismissButton = { RufoxPillButton(text = "Отмена", primary = false) { showCreate = false } },
+            dismissButton = { RufoxPillButton(text = "Отмена", primary = false) { newTabTarget = null } },
             confirmButton = {
-                RufoxPillButton(text = "Создать") {
-                    if (name.isNotBlank()) {
-                        onAddContainer(name.trim())
-                        showCreate = false
+                RufoxPillButton(text = "Открыть") {
+                    if (input.isNotBlank()) {
+                        onOpenNewTabInContainer(target, input.trim())
+                        newTabTarget = null
+                    }
+                }
+            }
+        )
+    }
+
+    clearTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { clearTarget = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RufoxShapes.Dialog,
+            title = { Text("Очистить «${target.name}»?", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Text(
+                    text = "Все cookie, кэш и локальные данные сайтов внутри этого контейнера будут удалены.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            dismissButton = { RufoxPillButton(text = "Отмена", primary = false) { clearTarget = null } },
+            confirmButton = {
+                RufoxPillButton(text = "Очистить", primary = false, danger = true) {
+                    onClearContainerData(target.id)
+                    clearTarget = null
+                }
+            }
+        )
+    }
+
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RufoxShapes.Dialog,
+            title = { Text("Удалить «${target.name}»?", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Text(
+                    text = "Все вкладки этого контейнера закроются, а его cookie и данные сайтов будут полностью удалены.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            dismissButton = { RufoxPillButton(text = "Отмена", primary = false) { deleteTarget = null } },
+            confirmButton = {
+                RufoxPillButton(text = "Удалить", primary = false, danger = true) {
+                    if (expandedId == target.id) expandedId = null
+                    onDeleteContainer(target.id)
+                    deleteTarget = null
+                }
+            }
+        )
+    }
+
+    editDraft?.let { initial ->
+        var name by remember(initial) { mutableStateOf(initial.name) }
+        var colorKey by remember(initial) { mutableStateOf(initial.colorKey) }
+        var iconKey by remember(initial) { mutableStateOf(initial.iconKey) }
+        var domainsText by remember(initial) { mutableStateOf(initial.autoDomainsText) }
+        val previewColor = Color(RufoxContainerSpec.colorArgbForKey(colorKey))
+        val previewIcon = RufoxIcons.containerIcon(iconKey)
+
+        AlertDialog(
+            onDismissRequest = { editDraft = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RufoxShapes.Dialog,
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(previewColor.copy(alpha = 0.2f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = previewIcon,
+                            contentDescription = null,
+                            tint = previewColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Text(
+                        text = if (initial.id == null) "Новый контейнер" else "Изменить контейнер",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it.take(RufoxContainerSpec.MAX_NAME_LENGTH) },
+                        label = { Text("Название") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = domainsText,
+                        onValueChange = { domainsText = it },
+                        label = { Text("Автодомены через запятую") },
+                        placeholder = { Text("sberbank.ru, gosuslugi.ru") },
+                        singleLine = false,
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "Цвет",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        RufoxContainerSpec.colors.forEach { (key, argb) ->
+                            val selected = key == colorKey
+                            val c = Color(argb)
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(if (selected) MaterialTheme.colorScheme.onSurface else Color.Transparent)
+                                    .clickable { colorKey = key }
+                                    .padding(3.dp)
+                                    .clip(CircleShape)
+                                    .background(if (selected) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent)
+                                    .padding(3.dp)
+                                    .clip(CircleShape)
+                                    .background(c)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Иконка",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        RufoxContainerSpec.iconKeys.forEach { key ->
+                            val selected = key == iconKey
+                            val corner by animateDpAsState(
+                                targetValue = if (selected) 12.dp else 20.dp,
+                                animationSpec = RufoxMotion.fastSpatialSpec(),
+                                label = "iconCorner"
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(corner))
+                                    .background(
+                                        if (selected) previewColor.copy(alpha = 0.24f)
+                                        else MaterialTheme.colorScheme.surfaceContainerLow
+                                    )
+                                    .clickable { iconKey = key },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = RufoxIcons.containerIcon(key),
+                                    contentDescription = key,
+                                    tint = if (selected) previewColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            dismissButton = { RufoxPillButton(text = "Отмена", primary = false) { editDraft = null } },
+            confirmButton = {
+                RufoxPillButton(text = "Сохранить") {
+                    val clean = RufoxContainerSpec.cleanName(name)
+                    if (clean.isNotEmpty()) {
+                        val parsedDomains = domainsText
+                            .split(',', '\n', ';', ' ')
+                            .map { MinistryCertPolicy.normalizeInput(it) }
+                            .filter { it.isNotEmpty() && it.contains('.') }
+                            .distinct()
+                        onSaveContainer(
+                            initial.id,
+                            clean,
+                            RufoxContainerSpec.colorArgbForKey(colorKey),
+                            iconKey,
+                            parsedDomains
+                        )
+                        editDraft = null
                     }
                 }
             }

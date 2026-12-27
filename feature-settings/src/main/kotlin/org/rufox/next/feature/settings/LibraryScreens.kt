@@ -1,5 +1,7 @@
 package org.rufox.next.feature.settings
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,6 +24,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -30,6 +34,8 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
@@ -37,6 +43,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -52,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -60,7 +68,10 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -70,9 +81,11 @@ import org.rufox.next.core.design.RufoxCircleButton
 import org.rufox.next.core.design.RufoxExpandableSearchBar
 import org.rufox.next.core.design.RufoxFaviconIcon
 import org.rufox.next.core.design.RufoxHaptics
+import org.rufox.next.core.design.RufoxMotion
 import org.rufox.next.core.design.RufoxPillButton
 import org.rufox.next.core.design.RufoxSectionLabel
 import org.rufox.next.core.design.RufoxSegmentedGroup
+import org.rufox.next.core.design.RufoxSwitchRow
 import org.rufox.next.core.design.RufoxSegmentedRow
 import org.rufox.next.core.design.RufoxShapes
 import org.rufox.next.core.design.RufoxStatusPill
@@ -1036,27 +1049,42 @@ fun DownloadsScreen(
     }
 }
 
+private sealed interface CookieExportRequest {
+    data class Bulk(val cookies: List<RufoxCookieItem>, val filtered: Boolean) : CookieExportRequest
+    data class Site(val baseDomain: String) : CookieExportRequest
+}
+
 @Composable
 fun CookiesScreen(
     cookieGroups: List<DomainCookieGroup>,
     fallbackDomains: List<String>,
     containers: List<RufoxContainer>,
+    cookieAutoDelete: Boolean,
+    keptSites: Set<String>,
     isLoading: Boolean,
     statusMessage: String?,
     listState: LazyListState = rememberLazyListState(),
     hapticsEnabled: Boolean,
+    onToggleAutoDelete: (Boolean) -> Unit,
+    onToggleKeepSite: (baseDomain: String, keep: Boolean) -> Unit,
     onRefresh: () -> Unit,
     onRemoveSingleCookie: (RufoxCookieItem) -> Unit,
-    onClearDomainCookies: (String, List<RufoxCookieItem>) -> Unit,
-    onClearSiteData: (String) -> Unit,
+    onClearSite: (baseDomain: String, everything: Boolean) -> Unit,
     onClearAllCookies: () -> Unit,
+    onExportCookies: (cookies: List<RufoxCookieItem>, password: String?) -> Unit,
+    onExportSiteCookies: (baseDomain: String, password: String) -> Unit,
+    onImportCookies: () -> Unit,
     onBack: () -> Unit
 ) {
     val ext = LocalRufoxColors.current
     var searchExpanded by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    var expandedDomains by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var inspectedCookie by remember { mutableStateOf<RufoxCookieItem?>(null) }
+    var deleteSiteTarget by remember { mutableStateOf<DomainCookieGroup?>(null) }
     var showClearAllDialog by remember { mutableStateOf(false) }
-    var inspectedGroup by remember { mutableStateOf<DomainCookieGroup?>(null) }
+    var showTransferMenu by remember { mutableStateOf(false) }
+    var exportRequest by remember { mutableStateOf<CookieExportRequest?>(null) }
 
     val containerNames = remember(containers) { containers.associate { it.id to it.name } }
     val mergedGroups = remember(cookieGroups, fallbackDomains) {
@@ -1069,10 +1097,21 @@ fun CookiesScreen(
         }
         byHost.values.toList()
     }
-    val filtered = remember(mergedGroups, query) {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) mergedGroups else mergedGroups.filter { grp ->
-            grp.host.lowercase().contains(q) || grp.cookies.any { it.name.lowercase().contains(q) }
+    val needle = query.trim().lowercase()
+    val filtered = remember(mergedGroups, needle) {
+        if (needle.isEmpty()) {
+            mergedGroups
+        } else {
+            mergedGroups.mapNotNull { grp ->
+                if (grp.host.lowercase().contains(needle)) {
+                    grp
+                } else {
+                    val matched = grp.cookies.filter {
+                        it.host.lowercase().contains(needle) || it.name.lowercase().contains(needle)
+                    }
+                    matched.takeIf { it.isNotEmpty() }?.let { grp.copy(cookies = it) }
+                }
+            }
         }
     }
     val totalCookies = remember(cookieGroups) { cookieGroups.sumOf { it.cookies.size } }
@@ -1080,7 +1119,7 @@ fun CookiesScreen(
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         RufoxTopTitle(
             title = "Cookie менеджер",
-            subtitle = if (isLoading) "Загрузка cookie…" else "${cookieGroups.size} доменов · $totalCookies cookie"
+            subtitle = if (isLoading) "Загрузка cookie…" else "${cookieGroups.size} сайтов · $totalCookies cookie"
         )
 
         LazyColumn(
@@ -1089,62 +1128,231 @@ fun CookiesScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            item {
-                if (!statusMessage.isNullOrBlank()) {
-                    RufoxStatusPill(text = statusMessage, tone = StatusTone.OK)
-                    Spacer(Modifier.height(6.dp))
+            item(key = "autodelete") {
+                RufoxSegmentedGroup {
+                    RufoxSwitchRow(
+                        title = "Автоочистка cookie закрытых сайтов",
+                        subtitle = "Очищать cookie, кэш и хранилище после закрытия вкладок (кроме закреплённых)",
+                        checked = cookieAutoDelete,
+                        shape = RufoxShapes.Card,
+                        hapticsEnabled = hapticsEnabled,
+                        onCheckedChange = onToggleAutoDelete
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                AnimatedVisibility(
+                    visible = !statusMessage.isNullOrBlank(),
+                    enter = RufoxMotion.expandSectionEnter(),
+                    exit = RufoxMotion.expandSectionExit()
+                ) {
+                    if (!statusMessage.isNullOrBlank()) {
+                        Column {
+                            RufoxStatusPill(text = statusMessage, tone = StatusTone.OK)
+                            Spacer(Modifier.height(8.dp))
+                        }
+                    }
                 }
             }
+
             if (filtered.isEmpty()) {
-                item {
+                item(key = "empty") {
                     RufoxSegmentedRow(title = "Cookie пока не обнаружены")
                 }
             } else {
                 itemsIndexed(filtered, key = { _, g -> g.host }) { idx, group ->
+                    val isOpen = needle.isNotEmpty() || group.host in expandedDomains
+                    val isKept = group.host in keptSites
+                    val chevronAngle by animateFloatAsState(
+                        targetValue = if (isOpen) 180f else 0f,
+                        animationSpec = RufoxMotion.spatialSpec(),
+                        label = "cookieChevron"
+                    )
                     val storeLabels = group.cookies
                         .map { storeDisplayName(it.storeId, containerNames) }
                         .distinct()
-                    val secureCount = group.cookies.count { it.secure }
-                    val httpOnlyCount = group.cookies.count { it.httpOnly }
-                    val subtitle = if (group.cookies.isEmpty()) {
-                        "Кэш / данные сайта"
-                    } else {
-                        val storesText = storeLabels.joinToString(", ")
-                        "${group.cookies.size} cookie · Secure: $secureCount · HttpOnly: $httpOnlyCount · $storesText"
+                    val subtitle = buildString {
+                        if (group.cookies.isEmpty()) {
+                            append("Кэш / данные сайта")
+                        } else {
+                            append("${group.cookies.size} cookie")
+                            if (storeLabels.isNotEmpty()) {
+                                append(" · ")
+                                append(storeLabels.joinToString(", "))
+                            }
+                        }
+                        if (isKept) append(" · Закреплён")
                     }
-                    RufoxSegmentedRow(
-                        title = group.host,
-                        subtitle = subtitle,
-                        shape = RufoxShapes.segmented(idx, filtered.size),
-                        iconBackground = Color.Transparent,
-                        leadingContent = {
+
+                    Column(
+                        modifier = Modifier
+                            .animateItem()
+                            .fillMaxWidth()
+                            .clip(RufoxShapes.segmented(idx, filtered.size))
+                            .background(MaterialTheme.colorScheme.surfaceContainer)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    expandedDomains = if (group.host in expandedDomains) {
+                                        expandedDomains - group.host
+                                    } else {
+                                        expandedDomains + group.host
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .rotate(chevronAngle)
+                            )
                             RufoxFaviconIcon(
                                 url = "https://${group.host}",
                                 fallbackText = group.host.take(2),
                                 fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                size = 34.dp,
+                                size = 32.dp,
                                 cornerRadius = 10.dp
                             )
-                        },
-                        hapticsEnabled = hapticsEnabled,
-                        onClick = { inspectedGroup = group },
-                        trailing = {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = group.host,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isKept) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             Box(
                                 modifier = Modifier
-                                    .size(30.dp)
+                                    .size(32.dp)
                                     .clip(CircleShape)
-                                    .clickable { onClearDomainCookies(group.host, group.cookies) },
+                                    .background(if (isKept) ext.primarySoft else Color.Transparent)
+                                    .clickable { onToggleKeepSite(group.host, !isKept) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PushPin,
+                                    contentDescription = if (isKept) "Снять защиту от автоочистки" else "Защитить от автоочистки",
+                                    tint = if (isKept) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable { deleteSiteTarget = group },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.DeleteOutline,
-                                    contentDescription = "Удалить cookie домена",
+                                    contentDescription = "Удалить данные сайта",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
                         }
-                    )
+
+                        AnimatedVisibility(
+                            visible = isOpen,
+                            enter = RufoxMotion.expandSectionEnter(),
+                            exit = RufoxMotion.expandSectionExit()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (group.cookies.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        RufoxPillButton(
+                                            text = "Экспорт cookie сайта",
+                                            primary = false,
+                                            hapticsEnabled = hapticsEnabled
+                                        ) {
+                                            exportRequest = CookieExportRequest.Site(group.host)
+                                        }
+                                    }
+                                    group.cookies.forEach { c ->
+                                        val storeName = storeDisplayName(c.storeId, containerNames)
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RufoxShapes.Tile)
+                                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                                .clickable { inspectedCookie = c }
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Text(
+                                                    text = c.name.ifEmpty { "—" },
+                                                    style = MaterialTheme.typography.bodySmall.copy(
+                                                        fontFamily = FontFamily.Monospace,
+                                                        fontWeight = FontWeight.Medium
+                                                    ),
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${c.host}${c.path} · $storeName · ${formatCookieExpiry(c)}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(28.dp)
+                                                    .clip(CircleShape)
+                                                    .clickable { onRemoveSingleCookie(c) },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "Удалить cookie",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Text(
+                                        text = "Активных cookie нет. Нажмите корзину, чтобы очистить кэш и хранилище сайта.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1166,6 +1374,12 @@ fun CookiesScreen(
                 )
             } else {
                 Spacer(Modifier.weight(1f))
+                RufoxCircleButton(
+                    icon = Icons.Rounded.SwapVert,
+                    contentDescription = "Импорт и экспорт cookie",
+                    hapticsEnabled = hapticsEnabled,
+                    onClick = { showTransferMenu = true }
+                )
                 RufoxCircleButton(
                     icon = Icons.Rounded.Refresh,
                     contentDescription = "Обновить",
@@ -1192,117 +1406,232 @@ fun CookiesScreen(
         }
     }
 
-    inspectedGroup?.let { current ->
-        val liveGroup = mergedGroups.firstOrNull { it.host == current.host } ?: current
+    inspectedCookie?.let { c ->
+        val storeName = storeDisplayName(c.storeId, containerNames)
+        val flags = buildList<String> {
+            if (c.secure) add("Secure")
+            if (c.httpOnly) add("HttpOnly")
+            if (c.sameSite.isNotBlank()) add("SameSite=${c.sameSite}")
+        }.joinToString(" · ")
         AlertDialog(
-            onDismissRequest = { inspectedGroup = null },
+            onDismissRequest = { inspectedCookie = null },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             shape = RufoxShapes.Dialog,
             title = {
                 Text(
-                    text = "${liveGroup.host} (${liveGroup.cookies.size})",
+                    text = c.name.ifEmpty { "—" },
                     style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             },
             text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (liveGroup.cookies.isEmpty()) {
-                        Text(
-                            text = "Нет активных cookie. Можно очистить кэш и локальное хранилище сайта.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        liveGroup.cookies.forEach { c ->
-                            val storeName = storeDisplayName(c.storeId, containerNames)
-                            val flags = buildList<String> {
-                                if (c.secure) add("Secure")
-                                if (c.httpOnly) add("HttpOnly")
-                                if (c.sameSite.isNotBlank() && c.sameSite != "unspecified") add("SameSite=${c.sameSite}")
-                                if (c.session) add("Сессионная")
-                                else if (c.expirationDate > 0.0) add("до ${formatUnixSeconds(c.expirationDate.toLong())}")
-                            }.joinToString(" · ")
-                            val previewVal = if (c.value.length > 36) "${c.value.take(36)}…" else c.value
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RufoxShapes.Tile)
-                                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                    .padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = c.name,
-                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .size(26.dp)
-                                            .clip(CircleShape)
-                                            .clickable { onRemoveSingleCookie(c) },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "Удалить cookie",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = "$storeName · ${c.domain}${c.path}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                if (flags.isNotEmpty()) {
-                                    Text(
-                                        text = flags,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                if (previewVal.isNotEmpty()) {
-                                    Text(
-                                        text = previewVal,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
+                SelectionContainer {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CookieDetailField(label = "Значение", value = c.value.ifEmpty { "—" }, monospace = true)
+                        CookieDetailField(label = "Домен", value = c.domain)
+                        CookieDetailField(label = "Путь", value = c.path)
+                        CookieDetailField(label = "Хранилище", value = storeName)
+                        CookieDetailField(label = "Срок действия", value = formatCookieExpiry(c))
+                        if (c.partitionTopLevelSite.isNotEmpty()) {
+                            CookieDetailField(label = "Изоляция (Partition)", value = c.partitionTopLevelSite)
                         }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        RufoxPillButton(text = "Удалить cookie", primary = false, danger = true) {
-                            onClearDomainCookies(liveGroup.host, liveGroup.cookies)
-                            inspectedGroup = null
+                        if (c.firstPartyDomain.isNotEmpty()) {
+                            CookieDetailField(label = "First-Party домен", value = c.firstPartyDomain)
                         }
-                        RufoxPillButton(text = "Все данные сайта", primary = false) {
-                            onClearSiteData(liveGroup.host)
-                            inspectedGroup = null
+                        if (flags.isNotEmpty()) {
+                            CookieDetailField(label = "Флаги", value = flags)
                         }
                     }
                 }
             },
-            confirmButton = { RufoxPillButton(text = "Закрыть", primary = false) { inspectedGroup = null } }
+            dismissButton = { RufoxPillButton(text = "Закрыть", primary = false) { inspectedCookie = null } },
+            confirmButton = {
+                RufoxPillButton(text = "Удалить", primary = false, danger = true) {
+                    onRemoveSingleCookie(c)
+                    inspectedCookie = null
+                }
+            }
+        )
+    }
+
+    deleteSiteTarget?.let { target ->
+        var everything by remember(target.host) { mutableStateOf(true) }
+        AlertDialog(
+            onDismissRequest = { deleteSiteTarget = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RufoxShapes.Dialog,
+            title = { Text("Удалить данные ${target.host}?", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Все cookie сайта будут удалены.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { everything = !everything },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(checked = everything, onCheckedChange = { everything = it })
+                        Text(
+                            text = "Удалить также кэш, DOM-хранилище и сессии",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            },
+            dismissButton = { RufoxPillButton(text = "Отмена", primary = false) { deleteSiteTarget = null } },
+            confirmButton = {
+                RufoxPillButton(text = "Удалить", primary = false, danger = true) {
+                    onClearSite(target.host, everything)
+                    deleteSiteTarget = null
+                }
+            }
+        )
+    }
+
+    if (showTransferMenu) {
+        val visibleCookies = filtered.flatMap { it.cookies }
+        AlertDialog(
+            onDismissRequest = { showTransferMenu = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RufoxShapes.Dialog,
+            title = { Text("Перенос cookie", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                RufoxSegmentedGroup {
+                    RufoxSegmentedRow(
+                        title = if (needle.isNotEmpty()) "Экспортировать найденные (${visibleCookies.size})" else "Экспортировать все (${visibleCookies.size})",
+                        subtitle = "AES-256-GCM или JSON",
+                        shape = RufoxShapes.segmented(0, 2),
+                        icon = Icons.Rounded.Upload,
+                        hapticsEnabled = hapticsEnabled,
+                        onClick = {
+                            showTransferMenu = false
+                            if (visibleCookies.isNotEmpty()) {
+                                exportRequest = CookieExportRequest.Bulk(visibleCookies, needle.isNotEmpty())
+                            }
+                        }
+                    )
+                    RufoxSegmentedRow(
+                        title = "Импортировать из файла",
+                        subtitle = "Rufox JSON, обычный JSON или Netscape cookies.txt",
+                        shape = RufoxShapes.segmented(1, 2),
+                        icon = Icons.Rounded.Download,
+                        hapticsEnabled = hapticsEnabled,
+                        onClick = {
+                            showTransferMenu = false
+                            onImportCookies()
+                        }
+                    )
+                }
+            },
+            confirmButton = { RufoxPillButton(text = "Закрыть", primary = false) { showTransferMenu = false } }
+        )
+    }
+
+    exportRequest?.let { req ->
+        var password by remember(req) { mutableStateOf("") }
+        var repeat by remember(req) { mutableStateOf("") }
+        var noPassword by remember(req) { mutableStateOf(false) }
+        val allowNoPassword = req is CookieExportRequest.Bulk
+        val withoutPassword = allowNoPassword && noPassword
+        val tooShort = password.length < 8
+        val mismatch = password != repeat
+        val canSave = withoutPassword || (!tooShort && !mismatch)
+
+        AlertDialog(
+            onDismissRequest = { exportRequest = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RufoxShapes.Dialog,
+            title = { Text("Экспорт cookie", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = when (req) {
+                            is CookieExportRequest.Bulk -> if (req.filtered) {
+                                "Будет сохранено найденных cookie: ${req.cookies.size}"
+                            } else {
+                                "Будет сохранено cookie: ${req.cookies.size}"
+                            }
+                            is CookieExportRequest.Site -> "Будут экспортированы cookie сайта ${req.baseDomain} (без сторонних разделённых cookie)."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Файл cookie содержит активные сессии входа. Рекомендуется защитить его паролем (от 8 символов).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (!withoutPassword) {
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = { Text("Пароль (минимум 8 символов)") },
+                            singleLine = true,
+                            isError = password.isNotEmpty() && tooShort,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = repeat,
+                            onValueChange = { repeat = it },
+                            label = { Text("Повторите пароль") },
+                            singleLine = true,
+                            isError = repeat.isNotEmpty() && mismatch,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (allowNoPassword) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { noPassword = !noPassword },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(checked = noPassword, onCheckedChange = { noPassword = it })
+                            Text(
+                                text = "Сохранить без пароля (открытый JSON)",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        if (withoutPassword) {
+                            Text(
+                                text = "Внимание: любой, кто получит файл, сможет войти в ваши аккаунты.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+            },
+            dismissButton = { RufoxPillButton(text = "Отмена", primary = false) { exportRequest = null } },
+            confirmButton = {
+                RufoxPillButton(text = "Сохранить") {
+                    if (canSave) {
+                        when (req) {
+                            is CookieExportRequest.Bulk -> onExportCookies(req.cookies, if (withoutPassword) null else password)
+                            is CookieExportRequest.Site -> onExportSiteCookies(req.baseDomain, password)
+                        }
+                        exportRequest = null
+                    }
+                }
+            }
         )
     }
 
@@ -1328,6 +1657,32 @@ fun CookiesScreen(
             }
         )
     }
+}
+
+@Composable
+private fun CookieDetailField(label: String, value: String, monospace: Boolean = false) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = if (monospace) {
+                MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+            } else {
+                MaterialTheme.typography.bodySmall
+            },
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+private fun formatCookieExpiry(c: RufoxCookieItem): String {
+    if (c.session || c.expirationDate <= 0.0) return "Сессионная"
+    val formatted = formatUnixSeconds(c.expirationDate.toLong())
+    return if (formatted.isNotEmpty()) "до $formatted" else "Сессионная"
 }
 
 private fun storeDisplayName(storeId: String, containerNames: Map<String, String>): String {

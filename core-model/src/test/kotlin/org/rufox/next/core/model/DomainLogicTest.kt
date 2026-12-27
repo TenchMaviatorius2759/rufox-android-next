@@ -64,9 +64,14 @@ class DomainLogicTest {
         assertTrue(RufoxUrlResolver.isSafeNavigableUrl("https://sberbank.ru"))
         assertTrue(RufoxUrlResolver.isSafeNavigableUrl("about:config"))
         assertEquals(
-            "rufox-container-bank",
+            "rufox-banking",
             RufoxUrlResolver.findAutoContainerId("https://online.sberbank.ru", RufoxDefaults.containers)
         )
+        assertEquals("example.co.uk", RufoxUrlResolver.baseDomain("sub.www.example.co.uk"))
+        assertEquals("sberbank.ru", RufoxUrlResolver.baseDomain("online.sberbank.ru"))
+        assertTrue(RufoxContainerSpec.isValidContextId("rufox-banking"))
+        assertTrue(RufoxContainerSpec.isValidContainerStoreId("geckoview-context-rufox-banking"))
+        assertFalse(RufoxContainerSpec.isValidContextId("invalid-id"))
         assertEquals(DnsMode.OFF, BrowserSettings().dns.mode)
         assertEquals(TrackingProtectionLevel.STANDARD, BrowserSettings().trackingLevel)
         assertTrue(RufoxUrlResolver.isSafeExtensionPageUrl("moz-extension://1234/options.html"))

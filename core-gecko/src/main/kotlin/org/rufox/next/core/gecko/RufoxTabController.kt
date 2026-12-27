@@ -155,31 +155,60 @@ class RufoxTabController(
         return tab
     }
 
-    fun createUnopenedExtensionPopupTab(title: String): GeckoSession {
-        val tabId = UUID.randomUUID().toString()
-        val tab = RufoxTab(
-            id = tabId,
-            url = "about:blank",
-            title = title,
-            isPrivate = false,
-            contextId = null,
-            groupId = null,
-            isDesktopMode = false,
-            isSecure = true,
-            createdAt = System.currentTimeMillis()
-        )
-        val session = createAndAttachSession(tab)
-        sessions[tabId] = session
-        _state.update { cur ->
-            cur.copy(
-                tabs = cur.tabs + tab,
-                activeTabId = tabId
-            )
+    fun getAllOpenSessions(): List<Pair<String, GeckoSession>> {
+        return sessions.entries.map { it.key to it.value }
+    }
+
+    fun ensureActiveWebTabMarked() {
+        val activeId = _state.value.activeTabId ?: return
+        val session = sessions[activeId] ?: return
+        if (session.isOpen) {
+            runtime.webExtensionController.setTabActive(session, true)
         }
+    }
+
+    fun createOpenedPopupSession(
+        isPrivate: Boolean,
+        onCloseRequest: () -> Unit
+    ): GeckoSession {
+        val settings = GeckoSessionSettings.Builder()
+            .usePrivateMode(isPrivate)
+            .useTrackingProtection(false)
+            .build()
+        val session = GeckoSession(settings)
+        attachPromptDelegate(session)
+        session.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onCloseRequest(session: GeckoSession) {
+                onCloseRequest()
+            }
+
+            override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+                dispatchExternalResponse(response)
+            }
+        }
+        session.navigationDelegate = object : GeckoSession.NavigationDelegate {
+            override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession> {
+                onCloseRequest()
+                val child = registerUnopenedChildTab(
+                    uri = uri,
+                    isPrivate = isPrivate,
+                    contextId = null,
+                    groupId = null,
+                    desktopMode = settingsProvider().sitePermissions.alwaysDesktopSite
+                )
+                return GeckoResult.fromValue(child)
+            }
+        }
+        session.open(runtime)
+        session.setActive(true)
         return session
     }
 
-    fun createUnopenedExtensionTab(url: String, select: Boolean): GeckoSession {
+    fun createUnopenedExtensionTab(
+        url: String,
+        select: Boolean,
+        isPrivate: Boolean = false
+    ): GeckoSession {
         val safe = RufoxUrlResolver.isSafeNavigableUrl(url) || RufoxUrlResolver.isSafeExtensionPageUrl(url)
         val safeUrl = if (safe) url else "about:blank"
         val tabId = UUID.randomUUID().toString()
@@ -187,7 +216,7 @@ class RufoxTabController(
             id = tabId,
             url = safeUrl,
             title = RufoxUrlResolver.extractHost(safeUrl).ifEmpty { "Новая вкладка" },
-            isPrivate = false,
+            isPrivate = isPrivate,
             contextId = null,
             groupId = null,
             isDesktopMode = false,
@@ -384,7 +413,11 @@ class RufoxTabController(
     fun closeTabsInContainer(contextId: String) {
         val cur = _state.value
         val toRemove = cur.tabs.filter { !it.isPrivate && it.contextId == contextId }.map { it.id }.toSet()
-        toRemove.forEach { id -> sessions.remove(id)?.close() }
+        toRemove.forEach { id ->
+            sessions.remove(id)?.close()
+            committedUrls.remove(id)
+            RufoxWebExtensionManager.detachSession(id)
+        }
         val remaining = cur.tabs.filterNot { it.id in toRemove }
         val nextActive = if (cur.activeTabId in toRemove) remaining.lastOrNull()?.id else cur.activeTabId
         _state.value = cur.copy(
@@ -406,6 +439,7 @@ class RufoxTabController(
         }
         sessions.remove(tabId)?.close()
         committedUrls.remove(tabId)
+        RufoxWebExtensionManager.detachSession(tabId)
         val remaining = cur.tabs.filterNot { it.id == tabId }
         val prunedGroups = TabPartitionLogic.pruneEmptyGroups(remaining, cur.groups)
         val nextActiveId = if (cur.activeTabId == tabId) {
@@ -491,7 +525,11 @@ class RufoxTabController(
     fun deleteGroupAndTabs(groupId: String) {
         val cur = _state.value
         val toRemove = cur.tabs.filter { it.groupId == groupId }.map { it.id }.toSet()
-        toRemove.forEach { id -> sessions.remove(id)?.close() }
+        toRemove.forEach { id ->
+            sessions.remove(id)?.close()
+            committedUrls.remove(id)
+            RufoxWebExtensionManager.detachSession(id)
+        }
         val remaining = cur.tabs.filterNot { it.id in toRemove }
         val nextActive = if (cur.activeTabId in toRemove) remaining.lastOrNull()?.id else cur.activeTabId
         _state.value = cur.copy(
@@ -515,6 +553,7 @@ class RufoxTabController(
         privateIds.forEach { id ->
             sessions.remove(id)?.close()
             committedUrls.remove(id)
+            RufoxWebExtensionManager.detachSession(id)
         }
         val remaining = cur.tabs.filterNot { it.id in privateIds }
         val nextActive = if (cur.activeTabId in privateIds) remaining.lastOrNull()?.id else cur.activeTabId
@@ -550,6 +589,9 @@ class RufoxTabController(
 
     fun releaseAll() {
         persistCurrent()
+        sessions.keys.toList().forEach { id ->
+            RufoxWebExtensionManager.detachSession(id)
+        }
         sessions.values.forEach { it.close() }
         sessions.clear()
     }
@@ -588,7 +630,8 @@ class RufoxTabController(
         groupId: String?,
         desktopMode: Boolean
     ): GeckoSession {
-        val safeUrl = if (RufoxUrlResolver.isSafeNavigableUrl(uri)) uri else "about:blank"
+        val safe = RufoxUrlResolver.isSafeNavigableUrl(uri) || RufoxUrlResolver.isSafeExtensionPageUrl(uri)
+        val safeUrl = if (safe) uri else "about:blank"
         val tabId = UUID.randomUUID().toString()
         val tab = RufoxTab(
             id = tabId,
@@ -598,7 +641,7 @@ class RufoxTabController(
             contextId = if (isPrivate) null else contextId,
             groupId = groupId,
             isDesktopMode = desktopMode,
-            isSecure = safeUrl.startsWith("https://"),
+            isSecure = safeUrl.startsWith("https://") || safeUrl.startsWith("moz-extension://"),
             createdAt = System.currentTimeMillis()
         )
         val session = createAndAttachSession(tab)
@@ -614,6 +657,7 @@ class RufoxTabController(
     }
 
     private fun isTrackingEnabledForUrl(url: String): Boolean {
+        if (url.startsWith("moz-extension://") || url.startsWith("about:")) return false
         val settings = settingsProvider()
         if (settings.trackingLevel == TrackingProtectionLevel.OFF) return false
         val host = RufoxUrlResolver.extractHost(url)
@@ -742,91 +786,36 @@ class RufoxTabController(
             lower.startsWith("data:")
     }
 
-    private fun createAndAttachSession(tab: RufoxTab): GeckoSession {
-        val settingsBuilder = GeckoSessionSettings.Builder()
-            .usePrivateMode(tab.isPrivate)
-            .useTrackingProtection(isTrackingEnabledForUrl(tab.url))
-            .userAgentMode(
-                if (tab.isDesktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
-                else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
-            )
-            .viewportMode(
-                if (tab.isDesktopMode) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
-                else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
-            )
-        if (!tab.isPrivate && !tab.contextId.isNullOrBlank()) {
-            settingsBuilder.contextId(tab.contextId)
+    private fun dispatchExternalResponse(response: WebResponse) {
+        val uri = response.uri
+        if (!isAllowedDownloadUri(uri)) {
+            runCatching { response.body?.close() }
+            return
         }
-        val session = GeckoSession(settingsBuilder.build())
-        val tabId = tab.id
+        val mime = response.headers.entries
+            .firstOrNull { it.key.equals("content-type", ignoreCase = true) }
+            ?.value
+            ?.substringBefore(';')
+            ?.trim()
+            ?.lowercase(Locale.ROOT)
+            ?: "application/octet-stream"
+        val contentLength = response.headers.entries
+            .firstOrNull { it.key.equals("content-length", ignoreCase = true) }
+            ?.value
+            ?.toLongOrNull()
+            ?: -1L
+        onExternalDownload(
+            PendingDownloadRequest(
+                url = uri,
+                fileName = extractDownloadFileName(response, mime),
+                mimeType = mime,
+                totalBytes = contentLength,
+                body = response.body
+            )
+        )
+    }
 
-        session.mediaSessionDelegate = object : MediaSession.Delegate {
-            override fun onActivated(session: GeckoSession, mediaSession: MediaSession) {
-                activeMediaSession = mediaSession
-                val currentTab = _state.value.tabs.firstOrNull { it.id == tabId }
-                val tabTitle = currentTab?.title ?: "Медиа"
-                val host = currentTab?.let { RufoxUrlResolver.extractHost(it.url) }.orEmpty()
-                currentMediaState = MediaPlaybackState(
-                    tabId = tabId,
-                    title = tabTitle,
-                    artist = host,
-                    isPlaying = true,
-                    isActive = true
-                )
-                onMediaPlaybackChanged(currentMediaState)
-            }
-
-            override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) {
-                if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
-                    activeMediaSession = null
-                    currentMediaState = MediaPlaybackState()
-                    onMediaPlaybackChanged(currentMediaState)
-                }
-            }
-
-            override fun onMetadata(
-                session: GeckoSession,
-                mediaSession: MediaSession,
-                meta: MediaSession.Metadata
-            ) {
-                if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
-                    val currentTab = _state.value.tabs.firstOrNull { it.id == tabId }
-                    val metaTitle = meta.title?.takeIf { it.isNotBlank() } ?: currentTab?.title ?: currentMediaState.title
-                    val metaArtist = meta.artist?.takeIf { it.isNotBlank() }
-                        ?: currentTab?.let { RufoxUrlResolver.extractHost(it.url) }
-                        ?: currentMediaState.artist
-                    currentMediaState = currentMediaState.copy(
-                        tabId = tabId,
-                        title = metaTitle,
-                        artist = metaArtist,
-                        isActive = true
-                    )
-                    onMediaPlaybackChanged(currentMediaState)
-                }
-            }
-
-            override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
-                activeMediaSession = mediaSession
-                currentMediaState = currentMediaState.copy(tabId = tabId, isPlaying = true, isActive = true)
-                onMediaPlaybackChanged(currentMediaState)
-            }
-
-            override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
-                if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
-                    currentMediaState = currentMediaState.copy(isPlaying = false, isActive = true)
-                    onMediaPlaybackChanged(currentMediaState)
-                }
-            }
-
-            override fun onStop(session: GeckoSession, mediaSession: MediaSession) {
-                if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
-                    activeMediaSession = null
-                    currentMediaState = MediaPlaybackState()
-                    onMediaPlaybackChanged(currentMediaState)
-                }
-            }
-        }
-
+    private fun attachPromptDelegate(session: GeckoSession) {
         session.promptDelegate = object : GeckoSession.PromptDelegate {
             override fun onAlertPrompt(
                 session: GeckoSession,
@@ -963,6 +952,95 @@ class RufoxTabController(
                 return result
             }
         }
+    }
+
+    private fun createAndAttachSession(tab: RufoxTab): GeckoSession {
+        val settingsBuilder = GeckoSessionSettings.Builder()
+            .usePrivateMode(tab.isPrivate)
+            .useTrackingProtection(isTrackingEnabledForUrl(tab.url))
+            .userAgentMode(
+                if (tab.isDesktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+            )
+            .viewportMode(
+                if (tab.isDesktopMode) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+                else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+            )
+        if (!tab.isPrivate && !tab.contextId.isNullOrBlank()) {
+            settingsBuilder.contextId(tab.contextId)
+        }
+        val session = GeckoSession(settingsBuilder.build())
+        val tabId = tab.id
+        RufoxWebExtensionManager.attachSessionDelegates(session, tabId)
+
+        session.mediaSessionDelegate = object : MediaSession.Delegate {
+            override fun onActivated(session: GeckoSession, mediaSession: MediaSession) {
+                activeMediaSession = mediaSession
+                val currentTab = _state.value.tabs.firstOrNull { it.id == tabId }
+                val tabTitle = currentTab?.title ?: "Медиа"
+                val host = currentTab?.let { RufoxUrlResolver.extractHost(it.url) }.orEmpty()
+                currentMediaState = MediaPlaybackState(
+                    tabId = tabId,
+                    title = tabTitle,
+                    artist = host,
+                    isPlaying = true,
+                    isActive = true
+                )
+                onMediaPlaybackChanged(currentMediaState)
+            }
+
+            override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) {
+                if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
+                    activeMediaSession = null
+                    currentMediaState = MediaPlaybackState()
+                    onMediaPlaybackChanged(currentMediaState)
+                }
+            }
+
+            override fun onMetadata(
+                session: GeckoSession,
+                mediaSession: MediaSession,
+                meta: MediaSession.Metadata
+            ) {
+                if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
+                    val currentTab = _state.value.tabs.firstOrNull { it.id == tabId }
+                    val metaTitle = meta.title?.takeIf { it.isNotBlank() } ?: currentTab?.title ?: currentMediaState.title
+                    val metaArtist = meta.artist?.takeIf { it.isNotBlank() }
+                        ?: currentTab?.let { RufoxUrlResolver.extractHost(it.url) }
+                        ?: currentMediaState.artist
+                    currentMediaState = currentMediaState.copy(
+                        tabId = tabId,
+                        title = metaTitle,
+                        artist = metaArtist,
+                        isActive = true
+                    )
+                    onMediaPlaybackChanged(currentMediaState)
+                }
+            }
+
+            override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
+                activeMediaSession = mediaSession
+                currentMediaState = currentMediaState.copy(tabId = tabId, isPlaying = true, isActive = true)
+                onMediaPlaybackChanged(currentMediaState)
+            }
+
+            override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
+                if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
+                    currentMediaState = currentMediaState.copy(isPlaying = false, isActive = true)
+                    onMediaPlaybackChanged(currentMediaState)
+                }
+            }
+
+            override fun onStop(session: GeckoSession, mediaSession: MediaSession) {
+                if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
+                    activeMediaSession = null
+                    currentMediaState = MediaPlaybackState()
+                    onMediaPlaybackChanged(currentMediaState)
+                }
+            }
+        }
+
+        attachPromptDelegate(session)
 
         session.permissionDelegate = object : GeckoSession.PermissionDelegate {
             override fun onContentPermissionRequest(
@@ -976,7 +1054,7 @@ class RufoxTabController(
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 if (tabId == _state.value.activeTabId) {
-                    runtime.webExtensionController.setTabActive(session, true)
+                    updateSessionActivity(tabId)
                 }
                 updateTab(tabId) { it.copy(url = url, isLoading = true, progress = 10) }
             }
@@ -1009,33 +1087,12 @@ class RufoxTabController(
                 }
             }
 
+            override fun onCloseRequest(session: GeckoSession) {
+                closeTab(tabId)
+            }
+
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
-                val uri = response.uri
-                if (!isAllowedDownloadUri(uri)) {
-                    runCatching { response.body?.close() }
-                    return
-                }
-                val mime = response.headers.entries
-                    .firstOrNull { it.key.equals("content-type", ignoreCase = true) }
-                    ?.value
-                    ?.substringBefore(';')
-                    ?.trim()
-                    ?.lowercase(Locale.ROOT)
-                    ?: "application/octet-stream"
-                val contentLength = response.headers.entries
-                    .firstOrNull { it.key.equals("content-length", ignoreCase = true) }
-                    ?.value
-                    ?.toLongOrNull()
-                    ?: -1L
-                onExternalDownload(
-                    PendingDownloadRequest(
-                        url = uri,
-                        fileName = extractDownloadFileName(response, mime),
-                        mimeType = mime,
-                        totalBytes = contentLength,
-                        body = response.body
-                    )
-                )
+                dispatchExternalResponse(response)
             }
 
             override fun onContextMenu(
@@ -1070,6 +1127,9 @@ class RufoxTabController(
             ) {
                 if (!url.isNullOrBlank()) {
                     committedUrls[tabId] = url
+                    if (tabId == _state.value.activeTabId) {
+                        updateSessionActivity(tabId)
+                    }
                     updateTab(tabId) { current ->
                         val fallbackTitle = RufoxUrlResolver.extractHost(url).ifEmpty { current.title }
                         current.copy(

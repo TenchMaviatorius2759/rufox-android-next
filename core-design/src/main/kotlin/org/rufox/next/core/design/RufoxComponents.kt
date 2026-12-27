@@ -1,5 +1,12 @@
 package org.rufox.next.core.design
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -364,70 +371,89 @@ fun RufoxExpandableSearchBar(
     onQueryChange: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    if (!expanded) {
-        RufoxCircleButton(
-            icon = Icons.Rounded.Search,
-            contentDescription = "Поиск",
-            hapticsEnabled = hapticsEnabled,
-            onClick = { onExpandedChange(true) }
-        )
-    } else {
-        val focusRequester = remember { FocusRequester() }
-        LaunchedEffect(Unit) {
-            focusRequester.requestFocus()
-        }
-        Row(
-            modifier = modifier,
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+    AnimatedContent(
+        targetState = expanded,
+        transitionSpec = {
+            if (targetState) {
+                (fadeIn(RufoxMotion.effectsSpec(160)) + expandHorizontally(
+                    animationSpec = RufoxMotion.spatialSpec(),
+                    expandFrom = Alignment.End
+                )) togetherWith fadeOut(RufoxMotion.effectsSpec(100))
+            } else {
+                fadeIn(RufoxMotion.effectsSpec(140)) togetherWith (fadeOut(RufoxMotion.effectsSpec(110)) + shrinkHorizontally(
+                    animationSpec = RufoxMotion.fastSpatialSpec(),
+                    shrinkTowards = Alignment.End
+                ))
+            }.using(SizeTransform(clip = false))
+        },
+        modifier = modifier,
+        label = "rufoxExpandableSearch"
+    ) { isOpen ->
+        if (!isOpen) {
+            RufoxCircleButton(
+                icon = Icons.Rounded.Search,
+                contentDescription = "Поиск",
+                hapticsEnabled = hapticsEnabled,
+                onClick = { onExpandedChange(true) }
+            )
+        } else {
+            val focusRequester = remember { FocusRequester() }
+            LaunchedEffect(Unit) {
+                focusRequester.requestFocus()
+            }
             Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainer)
-                    .padding(horizontal = 16.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(19.dp)
-                )
-                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    if (query.isEmpty()) {
-                        Text(
-                            text = placeholder,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (query.isEmpty()) {
+                            Text(
+                                text = placeholder,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = query,
+                            onValueChange = onQueryChange,
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(focusRequester)
                         )
                     }
-                    BasicTextField(
-                        value = query,
-                        onValueChange = onQueryChange,
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focusRequester)
-                    )
                 }
+                RufoxCircleButton(
+                    icon = Icons.Rounded.Close,
+                    contentDescription = "Закрыть поиск",
+                    hapticsEnabled = hapticsEnabled,
+                    onClick = {
+                        onQueryChange("")
+                        onExpandedChange(false)
+                    }
+                )
             }
-            RufoxCircleButton(
-                icon = Icons.Rounded.Close,
-                contentDescription = "Закрыть поиск",
-                hapticsEnabled = hapticsEnabled,
-                onClick = {
-                    onQueryChange("")
-                    onExpandedChange(false)
-                }
-            )
         }
     }
 }

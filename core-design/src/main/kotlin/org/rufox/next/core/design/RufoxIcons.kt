@@ -10,7 +10,15 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountBalance
+import androidx.compose.material.icons.rounded.CardGiftcard
+import androidx.compose.material.icons.rounded.Circle
 import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.Park
+import androidx.compose.material.icons.rounded.Pets
+import androidx.compose.material.icons.rounded.Restaurant
+import androidx.compose.material.icons.rounded.ShoppingCart
+import androidx.compose.material.icons.rounded.Work
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -32,6 +40,20 @@ import androidx.compose.ui.unit.sp
 
 object RufoxIcons {
     val Container: ImageVector = Icons.Rounded.Fingerprint
+
+    fun containerIcon(iconKey: String): ImageVector {
+        return when (iconKey) {
+            "briefcase" -> Icons.Rounded.Work
+            "dollar", "bank" -> Icons.Rounded.AccountBalance
+            "cart" -> Icons.Rounded.ShoppingCart
+            "gift" -> Icons.Rounded.CardGiftcard
+            "food" -> Icons.Rounded.Restaurant
+            "tree" -> Icons.Rounded.Park
+            "pet" -> Icons.Rounded.Pets
+            "circle" -> Icons.Rounded.Circle
+            else -> Icons.Rounded.Fingerprint
+        }
+    }
 
     val IncognitoMask: ImageVector by lazy {
         ImageVector.Builder(

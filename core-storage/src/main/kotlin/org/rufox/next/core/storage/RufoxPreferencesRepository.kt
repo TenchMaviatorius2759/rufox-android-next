@@ -21,6 +21,7 @@ import org.rufox.next.core.model.PersistedSessionState
 import org.rufox.next.core.model.RufoxBackupPayload
 import org.rufox.next.core.model.RufoxBookmark
 import org.rufox.next.core.model.RufoxContainer
+import org.rufox.next.core.model.RufoxContainerSpec
 import org.rufox.next.core.model.RufoxDefaults
 import org.rufox.next.core.model.RufoxDownloadItem
 import org.rufox.next.core.model.RufoxHistoryItem
@@ -238,7 +239,10 @@ class RufoxPreferencesRepository(private val context: Context) {
             if (selection.includeContainers && payload.containers.isNotEmpty()) {
                 val existingContainers = decodeOrDefault<List<RufoxContainer>>(prefs, keyContainers, RufoxDefaults.containers)
                 val existingIds = existingContainers.map { it.id }.toMutableSet()
-                val mergedContainers = existingContainers + payload.containers.filter { existingIds.add(it.id) }
+                val validIncoming = payload.containers.filter {
+                    RufoxContainerSpec.isValidContextId(it.id) && existingIds.add(it.id)
+                }
+                val mergedContainers = (existingContainers + validIncoming).take(RufoxContainerSpec.MAX_CONTAINERS)
                 prefs[keyContainers] = json.encodeToString(mergedContainers)
             }
             if (selection.includeHome) {

@@ -5,6 +5,80 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 
+object RufoxContainerSpec {
+    const val MAX_CONTAINERS: Int = 30
+    const val MAX_NAME_LENGTH: Int = 40
+    private val contextIdRegex = Regex("^rufox-[a-z0-9-]{1,40}$")
+    private val containerStoreRegex = Regex("^geckoview-context-rufox-[a-z0-9-]{1,40}$")
+
+    val colors: List<Pair<String, Long>> = listOf(
+        "blue" to 0xFF37ADFF,
+        "turquoise" to 0xFF00C79A,
+        "green" to 0xFF51CD00,
+        "yellow" to 0xFFFFCB00,
+        "orange" to 0xFFFF9F00,
+        "red" to 0xFFFF613D,
+        "pink" to 0xFFFF4BDA,
+        "purple" to 0xFFAF51F5
+    )
+
+    val iconKeys: List<String> = listOf(
+        "fingerprint",
+        "briefcase",
+        "dollar",
+        "cart",
+        "gift",
+        "food",
+        "tree",
+        "pet",
+        "circle"
+    )
+
+    val builtInIds: Set<String> = setOf(
+        "rufox-personal",
+        "rufox-work",
+        "rufox-banking",
+        "rufox-shopping",
+        "rufox-container-personal",
+        "rufox-container-work",
+        "rufox-container-bank",
+        "rufox-container-shop"
+    )
+
+    fun isValidContextId(id: String?): Boolean {
+        return !id.isNullOrBlank() && contextIdRegex.matches(id)
+    }
+
+    fun isValidContainerStoreId(storeId: String?): Boolean {
+        return !storeId.isNullOrBlank() && containerStoreRegex.matches(storeId)
+    }
+
+    fun isBuiltIn(id: String): Boolean {
+        return id in builtInIds
+    }
+
+    fun cleanName(raw: String): String {
+        return raw.filterNot { it.isISOControl() }.trim().take(MAX_NAME_LENGTH)
+    }
+
+    fun colorArgbForKey(key: String): Long {
+        return colors.firstOrNull { it.first == key }?.second ?: colors.first().second
+    }
+
+    fun colorKeyForArgb(argb: Long): String {
+        return colors.firstOrNull { it.second == argb }?.first ?: colors.first().first
+    }
+
+    fun normalizeIconKey(raw: String): String {
+        return when (raw) {
+            "user" -> "fingerprint"
+            "bank" -> "dollar"
+            in iconKeys -> raw
+            else -> "fingerprint"
+        }
+    }
+}
+
 object RufoxDefaults {
     val searchEngines: List<SearchEngineConfig> = listOf(
         SearchEngineConfig(
@@ -43,29 +117,29 @@ object RufoxDefaults {
 
     val containers: List<RufoxContainer> = listOf(
         RufoxContainer(
-            id = "rufox-container-personal",
+            id = "rufox-personal",
             name = "Личное",
-            colorArgb = 0xFF3FA9F5,
-            iconKey = "user"
+            colorArgb = 0xFF37ADFF,
+            iconKey = "fingerprint"
         ),
         RufoxContainer(
-            id = "rufox-container-work",
+            id = "rufox-work",
             name = "Работа",
-            colorArgb = 0xFFF4A938,
+            colorArgb = 0xFFFF9F00,
             iconKey = "briefcase",
             autoDomains = listOf("disk.yandex.ru", "gitlab.com")
         ),
         RufoxContainer(
-            id = "rufox-container-bank",
+            id = "rufox-banking",
             name = "Банки",
-            colorArgb = 0xFF38C96B,
-            iconKey = "bank",
+            colorArgb = 0xFF51CD00,
+            iconKey = "dollar",
             autoDomains = listOf("sberbank.ru", "gosuslugi.ru", "nalog.ru")
         ),
         RufoxContainer(
-            id = "rufox-container-shop",
+            id = "rufox-shopping",
             name = "Покупки",
-            colorArgb = 0xFFE95D9E,
+            colorArgb = 0xFFFF4BDA,
             iconKey = "cart"
         )
     )
@@ -131,6 +205,29 @@ object RufoxUrlResolver {
             "español" -> "es"
             "français" -> "fr"
             else -> "ru"
+        }
+    }
+
+    private val twoPartPublicSuffixes: Set<String> = setOf(
+        "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au",
+        "co.jp", "ne.jp", "or.jp", "com.br", "com.cn", "com.hk", "com.tw",
+        "com.tr", "com.ua", "kiev.ua", "org.ru", "net.ru", "pp.ru", "spb.ru",
+        "msk.ru", "gov.ru", "edu.ru", "com.ru", "co.in", "co.kr", "co.nz"
+    )
+    private val ipv4HostRegex = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
+
+    fun baseDomain(rawHost: String): String {
+        val host = rawHost.trim().lowercase(Locale.ROOT).removePrefix(".").trimEnd('.')
+        if (host.isEmpty() || !host.contains('.') || host.contains(':') || ipv4HostRegex.matches(host)) {
+            return host
+        }
+        val parts = host.split('.').filter { it.isNotEmpty() }
+        if (parts.size <= 2) return host
+        val lastTwo = "${parts[parts.size - 2]}.${parts[parts.size - 1]}"
+        return if (lastTwo in twoPartPublicSuffixes && parts.size >= 3) {
+            "${parts[parts.size - 3]}.$lastTwo"
+        } else {
+            lastTwo
         }
     }
 
@@ -332,6 +429,25 @@ object TabPartitionLogic {
     fun pruneEmptyGroups(tabs: List<RufoxTab>, groups: List<RufoxTabGroup>): List<RufoxTabGroup> {
         val usedIds = tabs.mapNotNull { it.groupId }.toSet()
         return groups.filter { it.id in usedIds }
+    }
+
+    fun containerDetails(tabs: List<RufoxTab>): Map<String, ContainerTabDetails> {
+        return tabs
+            .filter { !it.isPrivate && !it.contextId.isNullOrBlank() }
+            .groupBy { it.contextId.orEmpty() }
+            .mapValues { (_, list) ->
+                val sites = list
+                    .mapNotNull { tab ->
+                        val h = RufoxUrlResolver.extractHost(tab.url)
+                        h.takeIf { it.isNotBlank() && !it.startsWith("about:") }
+                    }
+                    .groupingBy { it }
+                    .eachCount()
+                    .entries
+                    .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+                    .map { ContainerSiteSummary(host = it.key, tabCount = it.value) }
+                ContainerTabDetails(tabCount = list.size, sites = sites)
+            }
     }
 }
 

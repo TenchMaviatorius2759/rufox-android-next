@@ -1,9 +1,16 @@
 package org.rufox.next.feature.browser
 
 import android.graphics.PathMeasure
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -73,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import org.mozilla.geckoview.GeckoSession
 import org.rufox.next.core.design.LocalRufoxColors
 import org.rufox.next.core.design.RufoxHaptics
+import org.rufox.next.core.design.RufoxMotion
 import org.rufox.next.core.design.RufoxTabCountIcon
 import org.rufox.next.core.gecko.RufoxGeckoSurface
 import org.rufox.next.core.model.RufoxContainer
@@ -124,46 +132,60 @@ fun BrowserScreen(
             color = MaterialTheme.colorScheme.surfaceContainerLowest,
             modifier = Modifier.fillMaxWidth()
         ) {
-            if (findBarOpen) {
-                BrowserFindBar(
-                    query = findQuery,
-                    matchText = findMatchText,
-                    hapticsEnabled = hapticsEnabled,
-                    onQueryChange = onFindQueryChange,
-                    onPrev = onFindPrev,
-                    onNext = onFindNext,
-                    onClose = onCloseFindBar
-                )
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    UrlCapsuleWithOutlineProgress(
-                        tab = activeTab,
-                        container = activeContainer,
-                        swipeEnabled = swipeEnabled,
+            AnimatedContent(
+                targetState = findBarOpen,
+                transitionSpec = {
+                    if (targetState) {
+                        (slideInVertically(RufoxMotion.effectsSpec(180)) { it / 2 } + fadeIn(RufoxMotion.effectsSpec(160))) togetherWith
+                            fadeOut(RufoxMotion.effectsSpec(100))
+                    } else {
+                        fadeIn(RufoxMotion.effectsSpec(160)) togetherWith
+                            (slideOutVertically(RufoxMotion.effectsSpec(130)) { it / 2 } + fadeOut(RufoxMotion.effectsSpec(110)))
+                    }.using(SizeTransform(clip = false))
+                },
+                label = "rufoxBrowserFindBar"
+            ) { showFind ->
+                if (showFind) {
+                    BrowserFindBar(
+                        query = findQuery,
+                        matchText = findMatchText,
                         hapticsEnabled = hapticsEnabled,
-                        onOpenSideDrawer = onOpenSideDrawer,
-                        onOpenSiteInfo = onOpenSiteInfo,
-                        onOpenAddressEdit = onOpenAddressEdit,
-                        onReloadOrStop = onReloadOrStop,
-                        onSwipeTab = onSwipeTab
+                        onQueryChange = onFindQueryChange,
+                        onPrev = onFindPrev,
+                        onNext = onFindNext,
+                        onClose = onCloseFindBar
                     )
-                    BrowserNavRow(
-                        canGoBack = activeTab?.canGoBack ?: false,
-                        canGoForward = activeTab?.canGoForward ?: false,
-                        tabCount = tabCount,
-                        hapticsEnabled = hapticsEnabled,
-                        onGoBack = onGoBack,
-                        onGoForward = onGoForward,
-                        onOpenNewTab = onOpenNewTab,
-                        onOpenTabs = onOpenTabs,
-                        onOpenMenu = onOpenMenu
-                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        UrlCapsuleWithOutlineProgress(
+                            tab = activeTab,
+                            container = activeContainer,
+                            swipeEnabled = swipeEnabled,
+                            hapticsEnabled = hapticsEnabled,
+                            onOpenSideDrawer = onOpenSideDrawer,
+                            onOpenSiteInfo = onOpenSiteInfo,
+                            onOpenAddressEdit = onOpenAddressEdit,
+                            onReloadOrStop = onReloadOrStop,
+                            onSwipeTab = onSwipeTab
+                        )
+                        BrowserNavRow(
+                            canGoBack = activeTab?.canGoBack ?: false,
+                            canGoForward = activeTab?.canGoForward ?: false,
+                            tabCount = tabCount,
+                            hapticsEnabled = hapticsEnabled,
+                            onGoBack = onGoBack,
+                            onGoForward = onGoForward,
+                            onOpenNewTab = onOpenNewTab,
+                            onOpenTabs = onOpenTabs,
+                            onOpenMenu = onOpenMenu
+                        )
+                    }
                 }
             }
         }

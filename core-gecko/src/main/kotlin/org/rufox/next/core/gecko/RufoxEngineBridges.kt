@@ -6,15 +6,18 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.StorageController
 import org.mozilla.geckoview.WebExtension
 import org.rufox.next.core.model.BrowserSettings
 import org.rufox.next.core.model.DomainCookieGroup
+import org.rufox.next.core.model.ExportedGeckoPref
 import org.rufox.next.core.model.GeckoPrefKind
 import org.rufox.next.core.model.GeckoPrefState
+import org.rufox.next.core.model.RufoxContainerSpec
 import org.rufox.next.core.model.RufoxCookieItem
 import org.rufox.next.core.model.RufoxGeckoPrefsCatalog
+import org.rufox.next.core.model.RufoxUrlResolver
 import org.rufox.next.core.model.ThemeMode
-import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -113,6 +116,13 @@ object RufoxCookieBridge {
     private const val EXT_ID = "cookies@rufox"
     private const val EXT_URI = "resource://android/assets/extensions/cookies/"
     private const val NATIVE_APP = "rufox"
+    private const val SET_CHUNK = 200
+
+    const val SITE_STORAGE_FLAGS: Long =
+        StorageController.ClearFlags.COOKIES or
+            StorageController.ClearFlags.DOM_STORAGES or
+            StorageController.ClearFlags.ALL_CACHES or
+            StorageController.ClearFlags.AUTH_SESSIONS
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val seq = AtomicInteger(1)
@@ -161,10 +171,34 @@ object RufoxCookieBridge {
         )
     }
 
-    fun listAllCookies(
+    fun listNormalCookies(
+        runtime: GeckoRuntime,
+        onResult: (List<RufoxCookieItem>) -> Unit
+    ) {
+        ensureInstalled(runtime)
+        dispatchWithRetry(attempt = 0) { port ->
+            if (port == null) {
+                onResult(emptyList())
+                return@dispatchWithRetry
+            }
+            val id = seq.getAndIncrement()
+            val req = JSONObject()
+                .put("id", id)
+                .put("cmd", "list")
+            pendingCallbacks[id] = { resp ->
+                onResult(parseCookies(resp.optJSONArray("cookies")))
+            }
+            runCatching { port.postMessage(req) }.onFailure {
+                pendingCallbacks.remove(id)
+                onResult(emptyList())
+            }
+        }
+    }
+
+    fun listAllCookiesRaw(
         runtime: GeckoRuntime,
         containerIds: List<String>,
-        onResult: (List<DomainCookieGroup>) -> Unit
+        onResult: (List<RufoxCookieItem>) -> Unit
     ) {
         ensureInstalled(runtime)
         dispatchWithRetry(attempt = 0) { port ->
@@ -174,26 +208,125 @@ object RufoxCookieBridge {
             }
             val id = seq.getAndIncrement()
             val ctxArr = JSONArray()
-            containerIds.forEach { ctxArr.put(it) }
+            containerIds.filter { RufoxContainerSpec.isValidContextId(it) }.forEach { ctxArr.put(it) }
             val req = JSONObject()
                 .put("id", id)
                 .put("cmd", "listAll")
                 .put("contextIds", ctxArr)
             pendingCallbacks[id] = { resp ->
-                val list = parseCookies(resp.optJSONArray("cookies"))
-                val grouped = list
-                    .groupBy { it.domain.removePrefix(".").lowercase(Locale.ROOT) }
-                    .entries
-                    .filter { it.key.isNotBlank() }
-                    .map { (host, cookies) -> DomainCookieGroup(host = host, cookies = cookies.sortedBy { c -> c.name }) }
-                    .sortedWith(compareByDescending<DomainCookieGroup> { it.cookies.size }.thenBy { it.host })
-                onResult(grouped)
+                onResult(parseCookies(resp.optJSONArray("cookies")))
             }
             runCatching { port.postMessage(req) }.onFailure {
                 pendingCallbacks.remove(id)
                 onResult(emptyList())
             }
         }
+    }
+
+    fun listAllCookies(
+        runtime: GeckoRuntime,
+        containerIds: List<String>,
+        onResult: (List<DomainCookieGroup>) -> Unit
+    ) {
+        listAllCookiesRaw(runtime, containerIds) { list ->
+            val grouped = list
+                .groupBy { RufoxUrlResolver.baseDomain(it.host) }
+                .entries
+                .filter { it.key.isNotBlank() }
+                .map { (base, cookies) ->
+                    DomainCookieGroup(
+                        host = base,
+                        cookies = cookies.sortedWith(compareBy<RufoxCookieItem> { it.host }.thenBy { it.name })
+                    )
+                }
+                .sortedBy { it.host }
+            onResult(grouped)
+        }
+    }
+
+    fun listUnpartitionedSite(
+        runtime: GeckoRuntime,
+        baseDomain: String,
+        onResult: (List<RufoxCookieItem>) -> Unit
+    ) {
+        ensureInstalled(runtime)
+        dispatchWithRetry(attempt = 0) { port ->
+            if (port == null) {
+                onResult(emptyList())
+                return@dispatchWithRetry
+            }
+            val id = seq.getAndIncrement()
+            val req = JSONObject()
+                .put("id", id)
+                .put("cmd", "listUnpartitionedSite")
+                .put("domain", baseDomain)
+            pendingCallbacks[id] = { resp ->
+                onResult(parseCookies(resp.optJSONArray("cookies")))
+            }
+            runCatching { port.postMessage(req) }.onFailure {
+                pendingCallbacks.remove(id)
+                onResult(emptyList())
+            }
+        }
+    }
+
+    fun setCookies(
+        runtime: GeckoRuntime,
+        cookies: List<RufoxCookieItem>,
+        onDone: (written: Int) -> Unit
+    ) {
+        if (cookies.isEmpty()) {
+            onDone(0)
+            return
+        }
+        ensureInstalled(runtime)
+        val chunks = cookies.chunked(SET_CHUNK)
+        fun sendChunk(index: Int, totalWritten: Int) {
+            if (index >= chunks.size) {
+                onDone(totalWritten)
+                return
+            }
+            dispatchWithRetry(attempt = 0) { port ->
+                if (port == null) {
+                    onDone(totalWritten)
+                    return@dispatchWithRetry
+                }
+                val id = seq.getAndIncrement()
+                val arr = JSONArray()
+                chunks[index].forEach { c ->
+                    val obj = JSONObject()
+                        .put("name", c.name)
+                        .put("value", c.value)
+                        .put("domain", c.domain)
+                        .put("hostOnly", !c.domain.startsWith("."))
+                        .put("path", c.path.ifBlank { "/" })
+                        .put("secure", c.secure)
+                        .put("httpOnly", c.httpOnly)
+                        .put("sameSite", c.sameSite.ifBlank { "unspecified" })
+                        .put("session", c.session)
+                        .put("expirationDate", c.expirationDate)
+                        .put("firstPartyDomain", c.firstPartyDomain)
+                        .put("partitionTopLevelSite", c.partitionTopLevelSite)
+                    if (RufoxContainerSpec.isValidContainerStoreId(c.storeId)) {
+                        obj.put("storeId", c.storeId)
+                    }
+                    arr.put(obj)
+                }
+                val req = JSONObject()
+                    .put("id", id)
+                    .put("cmd", "set")
+                    .put("cookies", arr)
+                pendingCallbacks[id] = { resp ->
+                    val added = resp.optInt("written", 0)
+                    sendChunk(index + 1, totalWritten + added)
+                }
+                runCatching { port.postMessage(req) }.onFailure {
+                    pendingCallbacks.remove(id)
+                    onDone(totalWritten)
+                }
+            }
+        }
+        sendChunk(0, 0)
     }
 
     fun removeCookies(
@@ -235,13 +368,26 @@ object RufoxCookieBridge {
         }
     }
 
+    fun clearBaseDomain(
+        runtime: GeckoRuntime,
+        baseDomain: String,
+        everything: Boolean,
+        onDone: () -> Unit
+    ) {
+        val flags = if (everything) SITE_STORAGE_FLAGS else StorageController.ClearFlags.COOKIES
+        runtime.storageController.clearDataFromBaseDomain(baseDomain, flags).accept(
+            { onDone() },
+            { onDone() }
+        )
+    }
+
     private fun dispatchWithRetry(attempt: Int, action: (WebExtension.Port?) -> Unit) {
         val current = activePort
         if (current != null) {
             action(current)
             return
         }
-        if (attempt >= 4) {
+        if (attempt >= 8) {
             action(null)
             return
         }
@@ -319,6 +465,44 @@ object RufoxGeckoPrefsBridge {
         }.onFailure {
             onResult(RufoxGeckoPrefsCatalog.specs.map { GeckoPrefState(spec = it) }, true)
         }
+    }
+
+    fun exportModifiedPrefs(onResult: (List<ExportedGeckoPref>) -> Unit) {
+        val specKeys = RufoxGeckoPrefsCatalog.specs.map { it.key }
+        runCatching {
+            GeckoPreferenceController.getGeckoPrefs(specKeys).accept(
+                { loaded ->
+                    val modified = loaded.orEmpty().mapNotNull { pref ->
+                        val userVal = pref.userValue ?: return@mapNotNull null
+                        when (userVal) {
+                            is Boolean -> ExportedGeckoPref(key = pref.pref, boolValue = userVal)
+                            is Number -> ExportedGeckoPref(key = pref.pref, intValue = userVal.toInt())
+                            is String -> ExportedGeckoPref(key = pref.pref, stringValue = userVal)
+                            else -> null
+                        }
+                    }
+                    onResult(modified)
+                },
+                { onResult(emptyList()) }
+            )
+        }.onFailure { onResult(emptyList()) }
+    }
+
+    fun applyImportedPrefs(prefs: List<ExportedGeckoPref>, onDone: () -> Unit) {
+        val allowed = RufoxGeckoPrefsCatalog.specs.map { it.key }.toSet()
+        prefs.filter { it.key in allowed }.forEach { pref ->
+            runCatching {
+                val b = pref.boolValue
+                val iv = pref.intValue
+                val s = pref.stringValue
+                when {
+                    b != null -> GeckoPreferenceController.setGeckoPref(pref.key, b, GeckoPreferenceController.PREF_BRANCH_USER)
+                    iv != null -> GeckoPreferenceController.setGeckoPref(pref.key, iv, GeckoPreferenceController.PREF_BRANCH_USER)
+                    s != null -> GeckoPreferenceController.setGeckoPref(pref.key, s, GeckoPreferenceController.PREF_BRANCH_USER)
+                }
+            }
+        }
+        onDone()
     }
 
     fun setBoolPref(key: String, value: Boolean, onDone: () -> Unit) {
