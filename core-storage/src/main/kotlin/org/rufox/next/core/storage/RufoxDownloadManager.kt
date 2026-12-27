@@ -149,6 +149,72 @@ class RufoxDownloadManager(
         }
     }
 
+    fun deleteDownloads(items: List<RufoxDownloadItem>, deleteFiles: Boolean) {
+        if (items.isEmpty()) return
+        val ids = items.map { it.id }.toSet()
+        items.forEach { item ->
+            pausedIds.remove(item.id)
+            activeJobs.remove(item.id)?.cancel()
+            liveItems.remove(item.id)
+        }
+        scope.launch(Dispatchers.IO) {
+            items.forEach { item ->
+                val shouldRemoveFile = deleteFiles ||
+                    item.status == DownloadStatus.IN_PROGRESS ||
+                    item.status == DownloadStatus.PAUSED
+                if (shouldRemoveFile) {
+                    deleteUriSilently(item.contentUri)
+                }
+                onDownloadNotification(item.copy(status = DownloadStatus.CANCELLED))
+            }
+            repository.removeDownloads(ids)
+        }
+    }
+
+    suspend fun pruneMissingFiles(items: List<RufoxDownloadItem>): Int = withContext(Dispatchers.IO) {
+        val missingIds = mutableSetOf<String>()
+        items.forEach { item ->
+            if (item.status == DownloadStatus.COMPLETED) {
+                val uriStr = item.contentUri
+                if (uriStr.isNullOrBlank() || !isContentUriAccessible(uriStr, allowEmpty = item.downloadedBytes <= 0L)) {
+                    missingIds.add(item.id)
+                }
+            }
+        }
+        if (missingIds.isNotEmpty()) {
+            repository.removeDownloads(missingIds)
+        }
+        missingIds.size
+    }
+
+    fun isContentUriAccessible(uriStr: String, allowEmpty: Boolean = true): Boolean {
+        val uri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return false
+        return runCatching {
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                allowEmpty || afd.length != 0L
+            } ?: false
+        }.getOrDefault(false)
+    }
+
+    fun shareDownload(item: RufoxDownloadItem): Boolean {
+        val uriStr = item.contentUri ?: return false
+        if (!isContentUriAccessible(uriStr, allowEmpty = item.downloadedBytes <= 0L)) {
+            scope.launch(Dispatchers.IO) { repository.removeDownload(item.id) }
+            return false
+        }
+        return runCatching {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = item.mimeType.ifBlank { "*/*" }
+                putExtra(Intent.EXTRA_STREAM, Uri.parse(uriStr))
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(Intent.createChooser(intent, item.fileName).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+            true
+        }.getOrDefault(false)
+    }
+
     fun clearFinishedDownloads(items: List<RufoxDownloadItem>, deleteFiles: Boolean) {
         scope.launch(Dispatchers.IO) {
             if (deleteFiles) {
@@ -162,6 +228,10 @@ class RufoxDownloadManager(
 
     fun openDownload(item: RufoxDownloadItem): Boolean {
         val uriStr = item.contentUri ?: return false
+        if (!isContentUriAccessible(uriStr, allowEmpty = item.downloadedBytes <= 0L)) {
+            scope.launch(Dispatchers.IO) { repository.removeDownload(item.id) }
+            return false
+        }
         return runCatching {
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(Uri.parse(uriStr), item.mimeType.ifBlank { "*/*" })
@@ -297,7 +367,8 @@ class RufoxDownloadManager(
                         }
                         else -> error("HTTP $code")
                     }
-                    connection?.inputStream ?: error("Пустой поток ответа")
+                    val activeConn = connection ?: error("Нет подключения")
+                    activeConn.inputStream ?: error("Пустой поток ответа")
                 }
 
                 var downloaded = startOffset

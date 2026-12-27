@@ -2,14 +2,10 @@ package org.rufox.next.feature.browser
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,9 +17,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -35,6 +31,8 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
@@ -60,7 +58,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.rufox.next.core.design.LocalRufoxColors
+import org.rufox.next.core.design.RufoxAnimatedDownloadIcon
 import org.rufox.next.core.design.RufoxCircleButton
+import org.rufox.next.core.design.RufoxFaviconIcon
 import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.design.RufoxIcons
 import org.rufox.next.core.design.RufoxMotion
@@ -71,6 +71,7 @@ import org.rufox.next.core.design.RufoxShapes
 import org.rufox.next.core.design.RufoxStatusPill
 import org.rufox.next.core.design.RufoxSwitchRow
 import org.rufox.next.core.design.StatusTone
+import org.rufox.next.core.design.rufoxPressScale
 import org.rufox.next.core.model.AutoplayPolicy
 import org.rufox.next.core.model.ContextMenuData
 import org.rufox.next.core.model.InstalledExtensionInfo
@@ -88,6 +89,8 @@ fun RufoxMenuBottomSheet(
     activeTab: RufoxTab?,
     isBookmarked: Boolean,
     activeExtensions: List<InstalledExtensionInfo>,
+    activeDownloadCount: Int = 0,
+    activeDownloadProgress: Float? = null,
     hapticsEnabled: Boolean,
     onDismiss: () -> Unit,
     onCopyUrl: (String) -> Unit,
@@ -249,12 +252,14 @@ fun RufoxMenuBottomSheet(
                 ) {
                     enabledExts.forEach { extInfo ->
                         val badge = extInfo.badgeText
+                        val extInteraction = remember { MutableInteractionSource() }
                         Row(
                             modifier = Modifier
                                 .height(42.dp)
+                                .rufoxPressScale(extInteraction, pressedScale = 0.96f)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.surfaceContainer)
-                                .clickable {
+                                .clickable(interactionSource = extInteraction, indication = null) {
                                     RufoxHaptics.tap(view, hapticsEnabled)
                                     onDismiss()
                                     onOpenExtensionAction(extInfo)
@@ -322,7 +327,18 @@ fun RufoxMenuBottomSheet(
                 )
                 LibraryCard(
                     icon = Icons.Rounded.Download,
-                    title = "Загрузки",
+                    title = if (activeDownloadCount > 0) "Загрузки ($activeDownloadCount)" else "Загрузки",
+                    customIcon = if (activeDownloadCount > 0) {
+                        {
+                            RufoxAnimatedDownloadIcon(
+                                progress = activeDownloadProgress,
+                                tint = MaterialTheme.colorScheme.primary,
+                                size = 22.dp
+                            )
+                        }
+                    } else {
+                        null
+                    },
                     onClick = {
                         RufoxHaptics.tap(view, hapticsEnabled)
                         onDismiss()
@@ -355,26 +371,51 @@ fun RufoxContextMenuSheet(
     hapticsEnabled: Boolean,
     onDismiss: () -> Unit,
     onOpenNewTab: (String) -> Unit,
+    onOpenBackgroundTab: (String) -> Unit = onOpenNewTab,
     onOpenPrivateTab: (String) -> Unit,
     onOpenInContainer: (String) -> Unit,
+    onDownloadUrl: (String) -> Unit = {},
+    onCopyText: (String) -> Unit = {},
     onCopyUrl: (String) -> Unit,
     onShareUrl: (String) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val view = LocalView.current
+    val ext = LocalRufoxColors.current
     val primaryUrl = data.linkUri ?: data.srcUri ?: return
-    val headerTitle = data.linkText?.takeIf { it.isNotBlank() } ?: data.title?.takeIf { it.isNotBlank() } ?: RufoxUrlResolver.extractHost(primaryUrl)
+    val linkUri = data.linkUri
+    val srcUri = data.srcUri
+    val cleanLinkText = data.linkText?.trim()?.takeIf { it.isNotBlank() }
+    val headerTitle = cleanLinkText
+        ?: data.title?.trim()?.takeIf { it.isNotBlank() }
+        ?: RufoxUrlResolver.extractHost(primaryUrl).ifBlank { primaryUrl }
+    val typeLabel = when {
+        data.isVideo -> "Видео"
+        data.isImage -> "Изображение"
+        else -> "Ссылка"
+    }
+    var urlExpanded by remember(primaryUrl) { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        shape = RufoxShapes.SheetCompact
+        shape = RufoxShapes.SheetCompact,
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(top = 10.dp, bottom = 6.dp)
+                    .size(width = 40.dp, height = 4.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f))
+            )
+        }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Column(
@@ -383,50 +424,141 @@ fun RufoxContextMenuSheet(
                     .clip(RufoxShapes.Card)
                     .background(MaterialTheme.colorScheme.surfaceContainer)
                     .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = headerTitle,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = primaryUrl,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { urlExpanded = !urlExpanded },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (data.isImage || data.isVideo) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(ext.primarySoft),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (data.isVideo) Icons.Rounded.PlayArrow else Icons.Rounded.Image,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    } else {
+                        RufoxFaviconIcon(
+                            url = primaryUrl,
+                            fallbackText = headerTitle.take(2),
+                            fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            size = 40.dp,
+                            cornerRadius = 12.dp
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = headerTitle,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            RufoxStatusPill(text = typeLabel, tone = StatusTone.PRIMARY)
+                        }
+                        Text(
+                            text = primaryUrl,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (urlExpanded) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = if (urlExpanded) 6 else 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SiteInlineIconChip(
+                        icon = Icons.Rounded.ContentCopy,
+                        contentDescription = "Копировать адрес",
+                        active = false,
+                        onClick = {
+                            RufoxHaptics.confirm(view, hapticsEnabled)
+                            onCopyUrl(primaryUrl)
+                            onDismiss()
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    SiteInlineIconChip(
+                        icon = Icons.Rounded.Share,
+                        contentDescription = "Поделиться",
+                        active = false,
+                        onClick = {
+                            RufoxHaptics.tap(view, hapticsEnabled)
+                            onShareUrl(primaryUrl)
+                            onDismiss()
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    val downloadTarget = srcUri ?: linkUri
+                    if (downloadTarget != null) {
+                        SiteInlineIconChip(
+                            icon = Icons.Rounded.Download,
+                            contentDescription = "Скачать",
+                            active = false,
+                            onClick = {
+                                RufoxHaptics.confirm(view, hapticsEnabled)
+                                onDownloadUrl(downloadTarget)
+                                onDismiss()
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
             }
 
-            val linkUri = data.linkUri
-            val srcUri = data.srcUri
             val rows = buildList<Triple<String, ImageVector, () -> Unit>> {
                 if (linkUri != null) {
                     add(Triple("Открыть в новой вкладке", Icons.AutoMirrored.Rounded.OpenInNew) { onOpenNewTab(linkUri) })
+                    add(Triple("Открыть в фоновой вкладке", Icons.Rounded.Layers) { onOpenBackgroundTab(linkUri) })
                     add(Triple("Открыть в Инкогнито", RufoxIcons.IncognitoMask) { onOpenPrivateTab(linkUri) })
                     add(Triple("Открыть в контейнере", RufoxIcons.Container) { onOpenInContainer(linkUri) })
                 }
-                if (srcUri != null && data.isImage) {
-                    add(Triple("Открыть изображение", Icons.Rounded.Image) { onOpenNewTab(srcUri) })
+                if (srcUri != null && (data.isImage || data.isVideo)) {
+                    val mediaOpenLabel = if (data.isVideo) "Открыть видео в новой вкладке" else "Открыть изображение"
+                    add(Triple(mediaOpenLabel, if (data.isVideo) Icons.Rounded.PlayArrow else Icons.Rounded.Image) { onOpenNewTab(srcUri) })
                 }
-                add(Triple("Копировать адрес", Icons.Rounded.ContentCopy) { onCopyUrl(primaryUrl) })
-                add(Triple("Поделиться", Icons.Rounded.Share) { onShareUrl(primaryUrl) })
+                if (cleanLinkText != null && cleanLinkText != primaryUrl) {
+                    add(Triple("Копировать текст ссылки", Icons.Rounded.ContentCopy) { onCopyText(cleanLinkText) })
+                }
             }
 
-            RufoxSegmentedGroup {
-                rows.forEachIndexed { idx, (label, icon, action) ->
-                    RufoxSegmentedRow(
-                        title = label,
-                        icon = icon,
-                        shape = RufoxShapes.segmented(idx, rows.size),
-                        hapticsEnabled = hapticsEnabled,
-                        onClick = {
-                            onDismiss()
-                            action()
-                        }
-                    )
+            if (rows.isNotEmpty()) {
+                RufoxSegmentedGroup {
+                    rows.forEachIndexed { idx, (label, icon, action) ->
+                        RufoxSegmentedRow(
+                            title = label,
+                            icon = icon,
+                            shape = RufoxShapes.segmented(idx, rows.size),
+                            hapticsEnabled = hapticsEnabled,
+                            onClick = {
+                                onDismiss()
+                                action()
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -507,12 +639,8 @@ fun RufoxSiteInfoSheet(
         AnimatedContent(
             targetState = page,
             transitionSpec = {
-                val forward = targetState > initialState
-                val enter = slideInHorizontally(RufoxMotion.effectsSpec(180)) { if (forward) it / 8 else -it / 8 } +
-                    fadeIn(RufoxMotion.effectsSpec(150))
-                val exit = slideOutHorizontally(RufoxMotion.effectsSpec(140)) { if (forward) -it / 10 else it / 10 } +
-                    fadeOut(RufoxMotion.effectsSpec(110))
-                (enter togetherWith exit).using(SizeTransform(clip = false))
+                RufoxMotion.sharedAxisX(forward = targetState > initialState, durationMillis = 240)
+                    .using(SizeTransform(clip = false))
             },
             label = "rufoxShieldPageTransition"
         ) { activePage ->
@@ -524,271 +652,271 @@ fun RufoxSiteInfoSheet(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 when (activePage) {
-                0 -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RufoxShapes.Card)
-                            .background(MaterialTheme.colorScheme.surfaceContainer)
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Shield,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
+                    0 -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RufoxShapes.Card)
+                                .background(MaterialTheme.colorScheme.surfaceContainer)
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Shield,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(host, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    text = if (tab.isSecure) "Защищённое HTTPS-соединение" else "Незащищённое соединение",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            RufoxStatusPill(
+                                text = if (tab.isSecure) "HTTPS" else "HTTP",
+                                tone = if (tab.isSecure) StatusTone.OK else StatusTone.WARN
+                            )
+                        }
+
+                        RufoxSegmentedGroup {
+                            RufoxSwitchRow(
+                                title = "Защита от отслеживания на сайте",
+                                subtitle = if (trackingEnabledOnSite) trackingLabel else "Отключена для $host",
+                                checked = trackingEnabledOnSite,
+                                shape = RufoxShapes.segmented(0, 3),
+                                hapticsEnabled = hapticsEnabled,
+                                onCheckedChange = { enabled ->
+                                    onToggleTrackingForSite(enabled)
+                                    onDismiss()
+                                }
+                            )
+                            RufoxSegmentedRow(
+                                title = "Разрешения для сайта",
+                                subtitle = if (overrideCount > 0) "Изменено правил: $overrideCount" else "По умолчанию для $host",
+                                shape = RufoxShapes.segmented(1, 3),
+                                showChevron = true,
+                                hapticsEnabled = hapticsEnabled,
+                                onClick = {
+                                    if (validHost) {
+                                        page = 1
+                                    } else {
+                                        onDismiss()
+                                        onOpenGlobalPermissions()
+                                    }
+                                }
+                            )
+                            RufoxSegmentedRow(
+                                title = "Сертификаты Минцифры",
+                                subtitle = when {
+                                    coveringMinistry.isNotEmpty() -> "Активно (${coveringMinistry.first()})"
+                                    isCustomMinistryHost -> "Активно (добавлен домен)"
+                                    else -> MinistryCertPolicy.summary(ministryConfig)
+                                },
+                                shape = RufoxShapes.segmented(2, 3),
+                                showChevron = true,
+                                hapticsEnabled = hapticsEnabled,
+                                onClick = {
+                                    if (validHost) {
+                                        page = 2
+                                    } else {
+                                        onDismiss()
+                                        onOpenGlobalMinistry()
+                                    }
+                                }
+                            )
+                        }
+                    }
+
+                    1 -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            RufoxCircleButton(
+                                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Назад",
+                                hapticsEnabled = hapticsEnabled,
+                                onClick = { page = 0 }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Разрешения сайта",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "$host · нажмите для смены",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        val autoplayOverride = hostPerms.autoplay
+                        val autoplayText = if (autoplayOverride == null) {
+                            "По умолчанию (${sitePermissions.autoplay.label})"
+                        } else {
+                            autoplayOverride.label
+                        }
+                        val siteRows = listOf(
+                            SitePermRow("Автовоспроизведение", autoplayText, autoplayOverride != null) {
+                                applyHostChange(hostPerms.copy(autoplay = nextAutoplay(autoplayOverride)))
+                            },
+                            SitePermRow("Камера", policyStatusText(hostPerms.camera, sitePermissions.camera), hostPerms.camera != null) {
+                                applyHostChange(hostPerms.copy(camera = nextPolicy(hostPerms.camera)))
+                            },
+                            SitePermRow("Местоположение", policyStatusText(hostPerms.location, sitePermissions.location), hostPerms.location != null) {
+                                applyHostChange(hostPerms.copy(location = nextPolicy(hostPerms.location)))
+                            },
+                            SitePermRow("Микрофон", policyStatusText(hostPerms.microphone, sitePermissions.microphone), hostPerms.microphone != null) {
+                                applyHostChange(hostPerms.copy(microphone = nextPolicy(hostPerms.microphone)))
+                            },
+                            SitePermRow("Уведомления", policyStatusText(hostPerms.notifications, sitePermissions.notifications), hostPerms.notifications != null) {
+                                applyHostChange(hostPerms.copy(notifications = nextPolicy(hostPerms.notifications)))
+                            },
+                            SitePermRow("Постоянное хранилище", policyStatusText(hostPerms.persistentStorage, sitePermissions.persistentStorage), hostPerms.persistentStorage != null) {
+                                applyHostChange(hostPerms.copy(persistentStorage = nextPolicy(hostPerms.persistentStorage)))
+                            },
+                            SitePermRow("Межсайтовые куки", policyStatusText(hostPerms.crossSiteCookies, sitePermissions.crossSiteCookies), hostPerms.crossSiteCookies != null) {
+                                applyHostChange(hostPerms.copy(crossSiteCookies = nextPolicy(hostPerms.crossSiteCookies)))
+                            },
+                            SitePermRow("Защищённое содержимое (DRM)", policyStatusText(hostPerms.drmContent, sitePermissions.drmContent), hostPerms.drmContent != null) {
+                                applyHostChange(hostPerms.copy(drmContent = nextPolicy(hostPerms.drmContent)))
+                            },
+                            SitePermRow("Приложения и службы", policyStatusText(hostPerms.deviceAppsAndServices, sitePermissions.deviceAppsAndServices), hostPerms.deviceAppsAndServices != null) {
+                                applyHostChange(hostPerms.copy(deviceAppsAndServices = nextPolicy(hostPerms.deviceAppsAndServices)))
+                            },
+                            SitePermRow("Устройства локальной сети", policyStatusText(hostPerms.localNetworkDevices, sitePermissions.localNetworkDevices), hostPerms.localNetworkDevices != null) {
+                                applyHostChange(hostPerms.copy(localNetworkDevices = nextPolicy(hostPerms.localNetworkDevices)))
+                            }
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(host, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 360.dp)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            RufoxSegmentedGroup {
+                                siteRows.forEachIndexed { idx, row ->
+                                    RufoxSegmentedRow(
+                                        title = row.label,
+                                        subtitle = row.valueText,
+                                        shape = RufoxShapes.segmented(idx, siteRows.size),
+                                        hapticsEnabled = hapticsEnabled,
+                                        onClick = row.onClick,
+                                        trailing = if (row.isOverridden) {
+                                            {
+                                                RufoxStatusPill(text = "Своё", tone = StatusTone.PRIMARY)
+                                            }
+                                        } else {
+                                            null
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (overrideCount > 0) {
+                                RufoxPillButton(
+                                    text = "Сбросить для сайта",
+                                    primary = false,
+                                    danger = true,
+                                    hapticsEnabled = hapticsEnabled,
+                                    onClick = { onUpdateHostPermissions(host, null) }
+                                )
+                            }
+                            RufoxPillButton(
+                                text = "Общие настройки",
+                                primary = false,
+                                hapticsEnabled = hapticsEnabled,
+                                onClick = {
+                                    onDismiss()
+                                    onOpenGlobalPermissions()
+                                }
+                            )
+                        }
+                    }
+
+                    2 -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            RufoxCircleButton(
+                                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Назад",
+                                hapticsEnabled = hapticsEnabled,
+                                onClick = { page = 0 }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Сертификаты Минцифры",
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Text(
+                                    text = host,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RufoxShapes.Card)
+                                .background(MaterialTheme.colorScheme.surfaceContainer)
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            RufoxStatusPill(
+                                text = if (ministryActiveForHost) "Доверие активно для $host" else "Не применяется для $host",
+                                tone = if (ministryActiveForHost) StatusTone.OK else StatusTone.PRIMARY
+                            )
                             Text(
-                                text = if (tab.isSecure) "Защищённое HTTPS-соединение" else "Незащищённое соединение",
+                                text = when {
+                                    coveringMinistry.isNotEmpty() -> "Покрывается правилом: ${coveringMinistry.joinToString(", ")}."
+                                    isCustomMinistryHost -> "Домен добавлен в персональный список доверия Минцифры."
+                                    else -> "Домен вне включённых зон (.ru/.рф/.su). Можно добавить его точечно ниже."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        RufoxStatusPill(
-                            text = if (tab.isSecure) "HTTPS" else "HTTP",
-                            tone = if (tab.isSecure) StatusTone.OK else StatusTone.WARN
-                        )
-                    }
 
-                    RufoxSegmentedGroup {
-                        RufoxSwitchRow(
-                            title = "Защита от отслеживания на сайте",
-                            subtitle = if (trackingEnabledOnSite) trackingLabel else "Отключена для $host",
-                            checked = trackingEnabledOnSite,
-                            shape = RufoxShapes.segmented(0, 3),
-                            hapticsEnabled = hapticsEnabled,
-                            onCheckedChange = { enabled ->
-                                onToggleTrackingForSite(enabled)
-                                onDismiss()
-                            }
-                        )
-                        RufoxSegmentedRow(
-                            title = "Разрешения для сайта",
-                            subtitle = if (overrideCount > 0) "Изменено правил: $overrideCount" else "По умолчанию для $host",
-                            shape = RufoxShapes.segmented(1, 3),
-                            showChevron = true,
-                            hapticsEnabled = hapticsEnabled,
-                            onClick = {
-                                if (validHost) {
-                                    page = 1
-                                } else {
-                                    onDismiss()
-                                    onOpenGlobalPermissions()
-                                }
-                            }
-                        )
-                        RufoxSegmentedRow(
-                            title = "Сертификаты Минцифры",
-                            subtitle = when {
-                                coveringMinistry.isNotEmpty() -> "Активно (${coveringMinistry.first()})"
-                                isCustomMinistryHost -> "Активно (добавлен домен)"
-                                else -> MinistryCertPolicy.summary(ministryConfig)
-                            },
-                            shape = RufoxShapes.segmented(2, 3),
-                            showChevron = true,
-                            hapticsEnabled = hapticsEnabled,
-                            onClick = {
-                                if (validHost) {
-                                    page = 2
-                                } else {
-                                    onDismiss()
-                                    onOpenGlobalMinistry()
-                                }
-                            }
-                        )
-                    }
-                }
-
-                1 -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        RufoxCircleButton(
-                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Назад",
-                            hapticsEnabled = hapticsEnabled,
-                            onClick = { page = 0 }
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Разрешения сайта",
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "$host · нажмите для смены",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    val autoplayOverride = hostPerms.autoplay
-                    val autoplayText = if (autoplayOverride == null) {
-                        "По умолчанию (${sitePermissions.autoplay.label})"
-                    } else {
-                        autoplayOverride.label
-                    }
-                    val siteRows = listOf(
-                        SitePermRow("Автовоспроизведение", autoplayText, autoplayOverride != null) {
-                            applyHostChange(hostPerms.copy(autoplay = nextAutoplay(autoplayOverride)))
-                        },
-                        SitePermRow("Камера", policyStatusText(hostPerms.camera, sitePermissions.camera), hostPerms.camera != null) {
-                            applyHostChange(hostPerms.copy(camera = nextPolicy(hostPerms.camera)))
-                        },
-                        SitePermRow("Местоположение", policyStatusText(hostPerms.location, sitePermissions.location), hostPerms.location != null) {
-                            applyHostChange(hostPerms.copy(location = nextPolicy(hostPerms.location)))
-                        },
-                        SitePermRow("Микрофон", policyStatusText(hostPerms.microphone, sitePermissions.microphone), hostPerms.microphone != null) {
-                            applyHostChange(hostPerms.copy(microphone = nextPolicy(hostPerms.microphone)))
-                        },
-                        SitePermRow("Уведомления", policyStatusText(hostPerms.notifications, sitePermissions.notifications), hostPerms.notifications != null) {
-                            applyHostChange(hostPerms.copy(notifications = nextPolicy(hostPerms.notifications)))
-                        },
-                        SitePermRow("Постоянное хранилище", policyStatusText(hostPerms.persistentStorage, sitePermissions.persistentStorage), hostPerms.persistentStorage != null) {
-                            applyHostChange(hostPerms.copy(persistentStorage = nextPolicy(hostPerms.persistentStorage)))
-                        },
-                        SitePermRow("Межсайтовые куки", policyStatusText(hostPerms.crossSiteCookies, sitePermissions.crossSiteCookies), hostPerms.crossSiteCookies != null) {
-                            applyHostChange(hostPerms.copy(crossSiteCookies = nextPolicy(hostPerms.crossSiteCookies)))
-                        },
-                        SitePermRow("Защищённое содержимое (DRM)", policyStatusText(hostPerms.drmContent, sitePermissions.drmContent), hostPerms.drmContent != null) {
-                            applyHostChange(hostPerms.copy(drmContent = nextPolicy(hostPerms.drmContent)))
-                        },
-                        SitePermRow("Приложения и службы", policyStatusText(hostPerms.deviceAppsAndServices, sitePermissions.deviceAppsAndServices), hostPerms.deviceAppsAndServices != null) {
-                            applyHostChange(hostPerms.copy(deviceAppsAndServices = nextPolicy(hostPerms.deviceAppsAndServices)))
-                        },
-                        SitePermRow("Устройства локальной сети", policyStatusText(hostPerms.localNetworkDevices, sitePermissions.localNetworkDevices), hostPerms.localNetworkDevices != null) {
-                            applyHostChange(hostPerms.copy(localNetworkDevices = nextPolicy(hostPerms.localNetworkDevices)))
-                        }
-                    )
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 360.dp)
-                            .verticalScroll(rememberScrollState())
-                    ) {
-                        RufoxSegmentedGroup {
-                            siteRows.forEachIndexed { idx, row ->
-                                RufoxSegmentedRow(
-                                    title = row.label,
-                                    subtitle = row.valueText,
-                                    shape = RufoxShapes.segmented(idx, siteRows.size),
-                                    hapticsEnabled = hapticsEnabled,
-                                    onClick = row.onClick,
-                                    trailing = if (row.isOverridden) {
-                                        {
-                                            RufoxStatusPill(text = "Своё", tone = StatusTone.PRIMARY)
-                                        }
-                                    } else {
-                                        null
-                                    }
-                                )
-                            }
-                        }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (overrideCount > 0) {
-                            RufoxPillButton(
-                                text = "Сбросить для сайта",
-                                primary = false,
-                                danger = true,
+                        if (coveringMinistry.isEmpty()) {
+                            RufoxSwitchRow(
+                                title = "Доверять Минцифре для $host",
+                                checked = isCustomMinistryHost,
+                                shape = RufoxShapes.Card,
                                 hapticsEnabled = hapticsEnabled,
-                                onClick = { onUpdateHostPermissions(host, null) }
+                                onCheckedChange = { enable -> onToggleMinistryHost(host, enable) }
                             )
                         }
+
                         RufoxPillButton(
-                            text = "Общие настройки",
+                            text = "Все настройки Минцифры",
                             primary = false,
                             hapticsEnabled = hapticsEnabled,
                             onClick = {
                                 onDismiss()
-                                onOpenGlobalPermissions()
+                                onOpenGlobalMinistry()
                             }
                         )
                     }
                 }
-
-                2 -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        RufoxCircleButton(
-                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Назад",
-                            hapticsEnabled = hapticsEnabled,
-                            onClick = { page = 0 }
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Сертификаты Минцифры",
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            Text(
-                                text = host,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RufoxShapes.Card)
-                            .background(MaterialTheme.colorScheme.surfaceContainer)
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        RufoxStatusPill(
-                            text = if (ministryActiveForHost) "Доверие активно для $host" else "Не применяется для $host",
-                            tone = if (ministryActiveForHost) StatusTone.OK else StatusTone.PRIMARY
-                        )
-                        Text(
-                            text = when {
-                                coveringMinistry.isNotEmpty() -> "Покрывается правилом: ${coveringMinistry.joinToString(", ")}."
-                                isCustomMinistryHost -> "Домен добавлен в персональный список доверия Минцифры."
-                                else -> "Домен вне включённых зон (.ru/.рф/.su). Можно добавить его точечно ниже."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    if (coveringMinistry.isEmpty()) {
-                        RufoxSwitchRow(
-                            title = "Доверять Минцифре для $host",
-                            checked = isCustomMinistryHost,
-                            shape = RufoxShapes.Card,
-                            hapticsEnabled = hapticsEnabled,
-                            onCheckedChange = { enable -> onToggleMinistryHost(host, enable) }
-                        )
-                    }
-
-                    RufoxPillButton(
-                        text = "Все настройки Минцифры",
-                        primary = false,
-                        hapticsEnabled = hapticsEnabled,
-                        onClick = {
-                            onDismiss()
-                            onOpenGlobalMinistry()
-                        }
-                    )
-                }
-            }
             }
         }
     }
@@ -803,12 +931,14 @@ private fun SiteInlineIconChip(
     modifier: Modifier = Modifier
 ) {
     val ext = LocalRufoxColors.current
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .height(44.dp)
+            .rufoxPressScale(interactionSource, pressedScale = 0.95f)
             .clip(RoundedCornerShape(14.dp))
             .background(if (active) ext.primarySoft else MaterialTheme.colorScheme.surfaceContainerLow)
-            .clickable(onClick = onClick),
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -829,12 +959,14 @@ private fun MenuToolIconTile(
     modifier: Modifier = Modifier
 ) {
     val ext = LocalRufoxColors.current
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .height(54.dp)
+            .rufoxPressScale(interactionSource, pressedScale = 0.95f)
             .clip(RufoxShapes.Tile)
             .background(if (active) ext.primarySoft else MaterialTheme.colorScheme.surfaceContainer)
-            .clickable(onClick = onClick),
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -850,25 +982,32 @@ private fun MenuToolIconTile(
 private fun LibraryCard(
     icon: ImageVector,
     title: String,
+    customIcon: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     Column(
         modifier = modifier
             .height(64.dp)
+            .rufoxPressScale(interactionSource, pressedScale = 0.95f)
             .clip(RufoxShapes.Tile)
             .background(MaterialTheme.colorScheme.surfaceContainer)
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(20.dp)
-        )
+        if (customIcon != null) {
+            customIcon()
+        } else {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(20.dp)
+            )
+        }
         Text(
             text = title,
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),

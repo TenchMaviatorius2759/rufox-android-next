@@ -103,6 +103,7 @@ import org.rufox.next.core.gecko.RufoxWebExtensionManager
 import org.rufox.next.core.model.BackupExportSelection
 import org.rufox.next.core.model.ContextMenuData
 import org.rufox.next.core.model.DomainCookieGroup
+import org.rufox.next.core.model.DownloadStatus
 import org.rufox.next.core.model.ExportedGeckoPref
 import org.rufox.next.core.model.ExtensionMetaRecord
 import org.rufox.next.core.model.GeckoPrefState
@@ -246,6 +247,8 @@ fun RufoxAppRoot(
     var importPreviewStats by remember { mutableStateOf<ImportPreviewStats?>(null) }
     var backupStatus by remember { mutableStateOf<String?>(null) }
     var bookmarksStatus by remember { mutableStateOf<String?>(null) }
+    var downloadsStatus by remember { mutableStateOf<String?>(null) }
+    var historyStatus by remember { mutableStateOf<String?>(null) }
 
     var cookieGroups by remember { mutableStateOf<List<DomainCookieGroup>>(emptyList()) }
     var cookiesLoading by remember { mutableStateOf(false) }
@@ -264,6 +267,20 @@ fun RufoxAppRoot(
 
     val activeTab = engineState.activeTab
     val activeEngine = stored.settings.search.activeEngine()
+    val activeDownloads = remember(stored.downloads) {
+        stored.downloads.filter { it.status == DownloadStatus.IN_PROGRESS }
+    }
+    val activeDownloadCount = activeDownloads.size
+    val activeDownloadProgress = remember(activeDownloads) {
+        val known = activeDownloads.filter { it.totalBytes > 0L }
+        if (known.isEmpty()) {
+            null
+        } else {
+            val done = known.sumOf { it.downloadedBytes }
+            val total = known.sumOf { it.totalBytes }.coerceAtLeast(1L)
+            (done.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+        }
+    }
     val effectivePrivate = when (currentRoute) {
         AppRoute.Browser -> activeTab?.isPrivate ?: homeIsPrivate
         AppRoute.Tabs -> activeTabsPage == TabsPage.INCOGNITO
@@ -356,6 +373,23 @@ fun RufoxAppRoot(
         navigate(AppRoute.Browser)
     }
 
+    fun openUrlsBatch(urls: List<String>, isPrivate: Boolean) {
+        urls.forEachIndexed { idx, raw ->
+            val resolved = RufoxUrlResolver.resolveInput(raw, activeEngine)
+            val ctxId = if (isPrivate) null else RufoxUrlResolver.findAutoContainerId(resolved, stored.containers)
+            tabController.openNewTab(
+                url = resolved,
+                isPrivate = isPrivate,
+                contextId = ctxId,
+                desktopMode = stored.settings.sitePermissions.alwaysDesktopSite,
+                select = idx == urls.lastIndex
+            )
+        }
+        if (urls.isNotEmpty()) {
+            navigate(AppRoute.Browser)
+        }
+    }
+
     LaunchedEffect(stored.isLoaded, engineState.activeTabId, launchAction, pendingExternalUrl) {
         if (!restoredRouteApplied && stored.isLoaded) {
             if (launchAction != null || pendingExternalUrl != null) {
@@ -379,6 +413,12 @@ fun RufoxAppRoot(
 
     LaunchedEffect(effectivePrivate, stored.settings.blockIncognitoScreenshots) {
         onUpdateSecureScreen(effectivePrivate && stored.settings.blockIncognitoScreenshots)
+    }
+
+    LaunchedEffect(stored.isLoaded) {
+        if (stored.isLoaded && stored.downloads.isNotEmpty()) {
+            downloadManager.pruneMissingFiles(stored.downloads)
+        }
     }
 
     LaunchedEffect(stored.isLoaded, stored.extensionMeta, extensionsRevision, engineState.activeTabId) {
@@ -413,6 +453,9 @@ fun RufoxAppRoot(
             AppRoute.Settings(SettingsDestination.COOKIES),
             AppRoute.Settings(SettingsDestination.BACKUP) -> refreshCookies()
             AppRoute.Settings(SettingsDestination.ABOUT_CONFIG) -> refreshGeckoPrefs()
+            AppRoute.Settings(SettingsDestination.DOWNLOADS_LIST) -> {
+                scope.launch { downloadManager.pruneMissingFiles(stored.downloads) }
+            }
             else -> Unit
         }
     }
@@ -855,6 +898,8 @@ fun RufoxAppRoot(
                     collapseToolbarOnScroll = stored.settings.collapseToolbarOnScroll,
                     activeScrollY = activeScrollY,
                     surfaceColorArgb = surfaceColorArgb,
+                    activeDownloadCount = activeDownloadCount,
+                    activeDownloadProgress = activeDownloadProgress,
                     hapticsEnabled = stored.settings.hapticsEnabled,
                     isFullscreen = engineState.isInFullscreen,
                     isInPipMode = isInPipMode,
@@ -904,6 +949,7 @@ fun RufoxAppRoot(
                         navigate(AppRoute.Tabs)
                     },
                     onOpenMenu = { menuOpen = true },
+                    onOpenDownloads = { navigate(AppRoute.Settings(SettingsDestination.DOWNLOADS_LIST)) },
                     onOpenSideDrawer = { sideDrawerOpen = true },
                     onOpenAddressEdit = {
                         addressEditorInitialText = activeTab.url
@@ -1381,17 +1427,36 @@ fun RufoxAppRoot(
                                         downloads = stored.downloads,
                                         downloadFolderPath = stored.settings.downloads.downloadFolderPath,
                                         deletePolicy = stored.settings.downloads.deletePolicy,
+                                        statusMessage = downloadsStatus,
                                         listState = listState,
                                         hapticsEnabled = stored.settings.hapticsEnabled,
-                                        onOpenDownload = { item -> downloadManager.openDownload(item) },
+                                        onOpenDownload = { item ->
+                                            if (!downloadManager.openDownload(item)) {
+                                                downloadsStatus = "Файл удалён с устройства и убран из списка"
+                                            }
+                                        },
+                                        onShareDownload = { item ->
+                                            if (!downloadManager.shareDownload(item)) {
+                                                downloadsStatus = "Файл удалён с устройства и убран из списка"
+                                            }
+                                        },
+                                        onCopyUrl = { url ->
+                                            copyToClipboard(url)
+                                            downloadsStatus = "Ссылка скопирована"
+                                        },
                                         onPauseDownload = { id -> downloadManager.pauseDownload(id) },
                                         onResumeDownload = { item -> downloadManager.resumeDownload(item) },
                                         onRetryDownload = { item -> downloadManager.retryDownload(item) },
                                         onCancelDownload = { item -> downloadManager.cancelDownloadItem(item) },
-                                        onDeleteDownload = { item, deleteFile -> downloadManager.deleteDownload(item, deleteFile) },
+                                        onDeleteDownloads = { items, deleteFiles ->
+                                            downloadManager.deleteDownloads(items, deleteFiles)
+                                        },
                                         onClearFinished = { deleteFiles -> downloadManager.clearFinishedDownloads(stored.downloads, deleteFiles) },
                                         onOpenDownloadSettings = { navigate(AppRoute.Settings(SettingsDestination.DOWNLOADS)) },
-                                        onBack = { navigateBack() }
+                                        onBack = {
+                                            downloadsStatus = null
+                                            navigateBack()
+                                        }
                                     )
                                     SettingsDestination.DOWNLOADS -> DownloadsSettingsScreen(
                                         settings = stored.settings,
@@ -1584,22 +1649,7 @@ fun RufoxAppRoot(
                                         listState = listState,
                                         hapticsEnabled = stored.settings.hapticsEnabled,
                                         onOpenUrl = { url -> openUrlInContext(url, homeIsPrivate, homeContainerId) },
-                                        onOpenUrls = { urls, isPriv ->
-                                            urls.forEachIndexed { idx, raw ->
-                                                val resolved = RufoxUrlResolver.resolveInput(raw, activeEngine)
-                                                val ctxId = if (isPriv) null else RufoxUrlResolver.findAutoContainerId(resolved, stored.containers)
-                                                tabController.openNewTab(
-                                                    url = resolved,
-                                                    isPrivate = isPriv,
-                                                    contextId = ctxId,
-                                                    desktopMode = stored.settings.sitePermissions.alwaysDesktopSite,
-                                                    select = idx == urls.lastIndex
-                                                )
-                                            }
-                                            if (urls.isNotEmpty()) {
-                                                navigate(AppRoute.Browser)
-                                            }
-                                        },
+                                        onOpenUrls = { urls, isPriv -> openUrlsBatch(urls, isPriv) },
                                         onCopyUrl = { url ->
                                             copyToClipboard(url)
                                             bookmarksStatus = "Ссылка скопирована"
@@ -1669,14 +1719,31 @@ fun RufoxAppRoot(
                                     )
                                     SettingsDestination.HISTORY -> HistoryScreen(
                                         history = stored.history,
+                                        statusMessage = historyStatus,
                                         listState = listState,
                                         hapticsEnabled = stored.settings.hapticsEnabled,
                                         onOpenUrl = { url -> openUrlInContext(url, homeIsPrivate, homeContainerId) },
+                                        onOpenUrls = { urls, isPriv -> openUrlsBatch(urls, isPriv) },
+                                        onCopyUrl = { url ->
+                                            copyToClipboard(url)
+                                            historyStatus = "Ссылка скопирована"
+                                        },
+                                        onShareUrl = { url -> shareText(url) },
+                                        onBookmarkItem = { title, url ->
+                                            scope.launch { repository.addBookmarkEntry(title, url, null) }
+                                            historyStatus = "Добавлено в закладки"
+                                        },
+                                        onDeleteItems = { keys ->
+                                            scope.launch { repository.removeHistoryEntries(keys) }
+                                        },
                                         onClearHistoryRange = { range ->
                                             val cutoff = range.cutoffMillis(System.currentTimeMillis())
                                             scope.launch { repository.clearHistorySince(cutoff) }
                                         },
-                                        onBack = { navigateBack() }
+                                        onBack = {
+                                            historyStatus = null
+                                            navigateBack()
+                                        }
                                     )
                                 }
                             }
@@ -1776,6 +1843,8 @@ fun RufoxAppRoot(
                 activeTab = activeTab,
                 isBookmarked = isBookmarked,
                 activeExtensions = installedExtensions,
+                activeDownloadCount = activeDownloadCount,
+                activeDownloadProgress = activeDownloadProgress,
                 hapticsEnabled = stored.settings.hapticsEnabled,
                 onDismiss = { menuOpen = false },
                 onCopyUrl = { copyToClipboard(it) },
@@ -1934,8 +2003,32 @@ fun RufoxAppRoot(
                 hapticsEnabled = stored.settings.hapticsEnabled,
                 onDismiss = onClearContextMenu,
                 onOpenNewTab = { url -> openUrlInContext(url, isPrivate = false, contextId = null) },
+                onOpenBackgroundTab = { url ->
+                    val resolved = RufoxUrlResolver.resolveInput(url, activeEngine)
+                    val isPriv = activeTab?.isPrivate ?: homeIsPrivate
+                    val ctxId = if (isPriv) null else activeTab?.contextId ?: RufoxUrlResolver.findAutoContainerId(resolved, stored.containers)
+                    tabController.openNewTab(
+                        url = resolved,
+                        isPrivate = isPriv,
+                        contextId = ctxId,
+                        desktopMode = stored.settings.sitePermissions.alwaysDesktopSite,
+                        select = false
+                    )
+                },
                 onOpenPrivateTab = { url -> openUrlInContext(url, isPrivate = true, contextId = null) },
                 onOpenInContainer = { url -> containerPickerUrl = url },
+                onDownloadUrl = { url ->
+                    val rawName = Uri.parse(url).lastPathSegment?.substringBefore('?')?.takeIf { it.isNotBlank() }
+                        ?: "download_${System.currentTimeMillis()}"
+                    downloadManager.enqueueStreamDownload(
+                        url = url,
+                        fileName = rawName,
+                        mimeType = "application/octet-stream",
+                        totalBytes = -1L,
+                        body = null
+                    )
+                },
+                onCopyText = { copyToClipboard(it) },
                 onCopyUrl = { copyToClipboard(it) },
                 onShareUrl = { shareText(it) }
             )

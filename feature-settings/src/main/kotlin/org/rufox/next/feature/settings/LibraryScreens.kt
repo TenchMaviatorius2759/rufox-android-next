@@ -1,15 +1,21 @@
 package org.rufox.next.feature.settings
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,10 +33,14 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
@@ -38,16 +48,20 @@ import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,6 +71,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -64,10 +79,13 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.rufox.next.core.design.LocalRufoxColors
+import org.rufox.next.core.design.RufoxAnimatedDownloadIcon
 import org.rufox.next.core.design.RufoxBottomDock
 import org.rufox.next.core.design.RufoxCircleButton
 import org.rufox.next.core.design.RufoxExpandableSearchBar
 import org.rufox.next.core.design.RufoxFaviconIcon
+import org.rufox.next.core.design.RufoxHaptics
+import org.rufox.next.core.design.RufoxIcons
 import org.rufox.next.core.design.RufoxMotion
 import org.rufox.next.core.design.RufoxPillButton
 import org.rufox.next.core.design.RufoxSegmentedGroup
@@ -77,6 +95,8 @@ import org.rufox.next.core.design.RufoxShapes
 import org.rufox.next.core.design.RufoxStatusPill
 import org.rufox.next.core.design.RufoxTopTitle
 import org.rufox.next.core.design.StatusTone
+import org.rufox.next.core.design.rufoxPressScale
+import org.rufox.next.core.design.rufoxTopScrollFade
 import org.rufox.next.core.model.DomainCookieGroup
 import org.rufox.next.core.model.DownloadDeletePolicy
 import org.rufox.next.core.model.DownloadStatus
@@ -90,19 +110,31 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private fun historyEntryKey(item: RufoxHistoryItem): String = "${item.url}::${item.visitedAt}"
+
 @Composable
 fun HistoryScreen(
     history: List<RufoxHistoryItem>,
+    statusMessage: String? = null,
     listState: LazyListState = rememberLazyListState(),
     hapticsEnabled: Boolean,
     onOpenUrl: (String) -> Unit,
+    onOpenUrls: (urls: List<String>, isPrivate: Boolean) -> Unit = { urls, _ -> urls.lastOrNull()?.let(onOpenUrl) },
+    onCopyUrl: (String) -> Unit = {},
+    onShareUrl: (String) -> Unit = {},
+    onBookmarkItem: (title: String, url: String) -> Unit = { _, _ -> },
+    onDeleteItems: (Set<Pair<String, Long>>) -> Unit = {},
     onClearHistoryRange: (HistoryClearRange) -> Unit,
     onBack: () -> Unit
 ) {
+    val view = LocalView.current
+    val ext = LocalRufoxColors.current
     var searchExpanded by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var showClearDialog by remember { mutableStateOf(false) }
     var selectedRange by remember { mutableStateOf(HistoryClearRange.ALL_TIME) }
+    var selectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingDeleteBatch by remember { mutableStateOf<List<RufoxHistoryItem>?>(null) }
 
     val filtered = remember(history, query) {
         val q = query.trim().lowercase()
@@ -110,81 +142,386 @@ fun HistoryScreen(
             it.title.lowercase().contains(q) || it.url.lowercase().contains(q)
         }
     }
+    val visibleKeySet = remember(filtered) { filtered.map(::historyEntryKey).toSet() }
+    val validSelected = remember(selectedKeys, visibleKeySet) {
+        selectedKeys.filter { it in visibleKeySet }.toSet()
+    }
+    if (validSelected.size != selectedKeys.size) {
+        selectedKeys = validSelected
+    }
+    val inSelectionMode = selectedKeys.isNotEmpty()
 
-    Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
-        RufoxTopTitle(title = "История")
+    val isScrolled by remember(listState) {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8 }
+    }
+    val topFadeAlpha by animateFloatAsState(
+        targetValue = if (isScrolled) 1f else 0f,
+        animationSpec = RufoxMotion.effectsSpec(160),
+        label = "historyTopFade"
+    )
+
+    fun toggleSelect(key: String) {
+        selectedKeys = if (key in selectedKeys) selectedKeys - key else selectedKeys + key
+    }
+
+    fun handleBackAction() {
+        when {
+            inSelectionMode -> selectedKeys = emptySet()
+            searchExpanded -> {
+                query = ""
+                searchExpanded = false
+            }
+            else -> onBack()
+        }
+    }
+
+    BackHandler(enabled = inSelectionMode || searchExpanded) {
+        handleBackAction()
+    }
+
+    val surfaceColor = MaterialTheme.colorScheme.surface
+
+    Column(modifier = Modifier.fillMaxSize().background(surfaceColor)) {
+        RufoxTopTitle(
+            title = if (inSelectionMode) "Выбрано: ${selectedKeys.size}" else "История",
+            subtitle = if (inSelectionMode) "Нажмите на записи для выбора" else null
+        )
+
+        if (!statusMessage.isNullOrBlank()) {
+            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                RufoxStatusPill(text = statusMessage, tone = StatusTone.OK)
+            }
+        }
 
         LazyColumn(
             state = listState,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .rufoxTopScrollFade(surfaceColor, topFadeAlpha),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             if (filtered.isEmpty()) {
-                item {
-                    RufoxSegmentedRow(title = "История пуста")
+                item(key = "history_empty") {
+                    RufoxSegmentedRow(
+                        title = if (query.isNotBlank()) "Ничего не найдено" else "История пуста"
+                    )
                 }
             } else {
-                itemsIndexed(filtered, key = { idx, item -> "${item.url}_${item.visitedAt}_$idx" }) { idx, item ->
-                    RufoxSegmentedRow(
-                        title = item.title,
-                        subtitle = RufoxUrlResolver.extractHost(item.url).ifEmpty { item.url },
-                        shape = RufoxShapes.segmented(idx, filtered.size),
-                        iconBackground = Color.Transparent,
-                        leadingContent = {
-                            RufoxFaviconIcon(
-                                url = item.url,
-                                fallbackText = item.title.take(2),
-                                fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                size = 34.dp,
-                                cornerRadius = 10.dp
-                            )
-                        },
-                        hapticsEnabled = hapticsEnabled,
-                        onClick = { onOpenUrl(item.url) }
+                itemsIndexed(filtered, key = { idx, item -> "${historyEntryKey(item)}_$idx" }) { idx, item ->
+                    val entryKey = historyEntryKey(item)
+                    val isSelected = entryKey in selectedKeys
+                    val shape = RufoxShapes.segmented(idx, filtered.size)
+                    val colors = MaterialTheme.colorScheme
+                    val interactionSource = remember { MutableInteractionSource() }
+                    var menuExpanded by remember { mutableStateOf(false) }
+
+                    val bg by animateColorAsState(
+                        targetValue = if (isSelected) colors.secondaryContainer else colors.surfaceContainer,
+                        animationSpec = RufoxMotion.effectsSpec(140),
+                        label = "historyRowBg"
                     )
+                    val titleColor = if (isSelected) colors.onSecondaryContainer else colors.onSurface
+                    val subColor = if (isSelected) colors.onSecondaryContainer.copy(alpha = 0.78f) else colors.onSurfaceVariant
+
+                    Row(
+                        modifier = Modifier
+                            .animateItem()
+                            .fillMaxWidth()
+                            .rufoxPressScale(interactionSource, pressedScale = 0.988f)
+                            .clip(shape)
+                            .background(bg)
+                            .combinedClickable(
+                                interactionSource = interactionSource,
+                                indication = null,
+                                onClick = {
+                                    RufoxHaptics.tap(view, hapticsEnabled)
+                                    if (inSelectionMode) {
+                                        toggleSelect(entryKey)
+                                    } else {
+                                        onOpenUrl(item.url)
+                                    }
+                                },
+                                onLongClick = {
+                                    RufoxHaptics.longPress(view, hapticsEnabled)
+                                    toggleSelect(entryKey)
+                                }
+                            )
+                            .defaultMinSize(minHeight = 58.dp)
+                            .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(if (isSelected) colors.primary else Color.Transparent),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = colors.onPrimary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            } else {
+                                RufoxFaviconIcon(
+                                    url = item.url,
+                                    fallbackText = item.title.take(2),
+                                    fallbackColor = colors.surfaceContainerHigh,
+                                    size = 36.dp,
+                                    cornerRadius = 11.dp
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = item.title,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = titleColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = RufoxUrlResolver.extractHost(item.url).ifEmpty { item.url },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = subColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (!inSelectionMode) {
+                            Box {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            RufoxHaptics.tap(view, hapticsEnabled)
+                                            menuExpanded = true
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreVert,
+                                        contentDescription = "Действия",
+                                        tint = colors.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = menuExpanded,
+                                    onDismissRequest = { menuExpanded = false },
+                                    containerColor = colors.surfaceContainerHigh,
+                                    shape = RoundedCornerShape(18.dp)
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Выбрать") },
+                                        leadingIcon = { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            toggleSelect(entryKey)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Открыть в новой вкладке") },
+                                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onOpenUrls(listOf(item.url), false)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Открыть в Инкогнито") },
+                                        leadingIcon = { Icon(RufoxIcons.IncognitoMask, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onOpenUrls(listOf(item.url), true)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("В закладки") },
+                                        leadingIcon = { Icon(Icons.Rounded.BookmarkBorder, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onBookmarkItem(item.title, item.url)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Копировать ссылку") },
+                                        leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onCopyUrl(item.url)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Поделиться") },
+                                        leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onShareUrl(item.url)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Удалить", color = ext.danger) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                contentDescription = null,
+                                                tint = ext.danger,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            pendingDeleteBatch = listOf(item)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
 
         RufoxBottomDock(
-            onBack = onBack,
-            hideBackButton = searchExpanded,
+            onBack = { handleBackAction() },
+            hideBackButton = searchExpanded || inSelectionMode,
             hapticsEnabled = hapticsEnabled
         ) {
-            if (searchExpanded) {
-                RufoxExpandableSearchBar(
-                    expanded = true,
-                    query = query,
-                    placeholder = "Поиск в истории",
-                    hapticsEnabled = hapticsEnabled,
-                    onExpandedChange = { searchExpanded = it },
-                    onQueryChange = { query = it },
-                    modifier = Modifier.weight(1f)
-                )
-            } else {
-                Spacer(Modifier.weight(1f))
-                RufoxExpandableSearchBar(
-                    expanded = false,
-                    query = query,
-                    placeholder = "Поиск в истории",
-                    hapticsEnabled = hapticsEnabled,
-                    onExpandedChange = { searchExpanded = it },
-                    onQueryChange = { query = it }
-                )
-            }
-            if (history.isNotEmpty()) {
-                val ext = LocalRufoxColors.current
-                RufoxCircleButton(
-                    icon = Icons.Rounded.DeleteOutline,
-                    contentDescription = "Очистить историю",
-                    containerColor = ext.dangerSoft,
-                    contentColor = ext.danger,
-                    hapticsEnabled = hapticsEnabled,
-                    onClick = { showClearDialog = true }
-                )
+            AnimatedContent(
+                targetState = inSelectionMode,
+                transitionSpec = { RufoxMotion.fadeThrough(200) },
+                modifier = Modifier.weight(1f),
+                label = "historyDockMode"
+            ) { selectionActive ->
+                if (selectionActive) {
+                    val selectedItems = filtered.filter { historyEntryKey(it) in selectedKeys }
+                    val allSelected = filtered.isNotEmpty() && selectedKeys.size >= filtered.size
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RufoxCircleButton(
+                            icon = Icons.Rounded.Close,
+                            contentDescription = "Снять выделение",
+                            hapticsEnabled = hapticsEnabled,
+                            onClick = { selectedKeys = emptySet() }
+                        )
+                        RufoxCircleButton(
+                            icon = Icons.Rounded.Check,
+                            contentDescription = if (allSelected) "Снять все" else "Выбрать все",
+                            containerColor = if (allSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
+                            contentColor = if (allSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                            hapticsEnabled = hapticsEnabled,
+                            onClick = {
+                                selectedKeys = if (allSelected) emptySet() else filtered.map(::historyEntryKey).toSet()
+                            }
+                        )
+                        Spacer(Modifier.weight(1f))
+                        RufoxCircleButton(
+                            icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = "Открыть выбранные",
+                            hapticsEnabled = hapticsEnabled,
+                            onClick = {
+                                val urls = selectedItems.map { it.url }.distinct()
+                                selectedKeys = emptySet()
+                                if (urls.isNotEmpty()) onOpenUrls(urls, false)
+                            }
+                        )
+                        RufoxCircleButton(
+                            icon = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Удалить выбранные",
+                            containerColor = ext.dangerSoft,
+                            contentColor = ext.danger,
+                            hapticsEnabled = hapticsEnabled,
+                            onClick = { pendingDeleteBatch = selectedItems }
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (searchExpanded) {
+                            RufoxExpandableSearchBar(
+                                expanded = true,
+                                query = query,
+                                placeholder = "Поиск в истории",
+                                hapticsEnabled = hapticsEnabled,
+                                onExpandedChange = { searchExpanded = it },
+                                onQueryChange = { query = it },
+                                modifier = Modifier.weight(1f)
+                            )
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                            RufoxExpandableSearchBar(
+                                expanded = false,
+                                query = query,
+                                placeholder = "Поиск в истории",
+                                hapticsEnabled = hapticsEnabled,
+                                onExpandedChange = { searchExpanded = it },
+                                onQueryChange = { query = it }
+                            )
+                        }
+                        if (history.isNotEmpty()) {
+                            RufoxCircleButton(
+                                icon = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Очистить историю",
+                                containerColor = ext.dangerSoft,
+                                contentColor = ext.danger,
+                                hapticsEnabled = hapticsEnabled,
+                                onClick = { showClearDialog = true }
+                            )
+                        }
+                    }
+                }
             }
         }
+    }
+
+    pendingDeleteBatch?.let { batch ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteBatch = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RufoxShapes.Dialog,
+            title = {
+                Text(
+                    text = if (batch.size == 1) "Удалить запись?" else "Удалить записи (${batch.size})?",
+                    style = MaterialTheme.typography.titleMedium
+                )
+            },
+            text = {
+                Text(
+                    text = if (batch.size == 1) {
+                        "Запись «${batch.first().title}» будет удалена из истории."
+                    } else {
+                        "Выбранные записи (${batch.size}) будут удалены из истории посещений."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            dismissButton = { RufoxPillButton(text = "Отмена", primary = false) { pendingDeleteBatch = null } },
+            confirmButton = {
+                RufoxPillButton(text = "Удалить", primary = false, danger = true) {
+                    onDeleteItems(batch.map { it.url to it.visitedAt }.toSet())
+                    selectedKeys = emptySet()
+                    pendingDeleteBatch = null
+                }
+            }
+        )
     }
 
     if (showClearDialog) {
@@ -231,23 +568,28 @@ fun DownloadsScreen(
     downloads: List<RufoxDownloadItem>,
     downloadFolderPath: String,
     deletePolicy: DownloadDeletePolicy,
+    statusMessage: String? = null,
     listState: LazyListState = rememberLazyListState(),
     hapticsEnabled: Boolean,
     onOpenDownload: (RufoxDownloadItem) -> Unit,
+    onShareDownload: (RufoxDownloadItem) -> Unit = {},
+    onCopyUrl: (String) -> Unit = {},
     onPauseDownload: (String) -> Unit,
     onResumeDownload: (RufoxDownloadItem) -> Unit,
     onRetryDownload: (RufoxDownloadItem) -> Unit,
     onCancelDownload: (RufoxDownloadItem) -> Unit,
-    onDeleteDownload: (RufoxDownloadItem, deleteFile: Boolean) -> Unit,
+    onDeleteDownloads: (List<RufoxDownloadItem>, deleteFiles: Boolean) -> Unit,
     onClearFinished: (deleteFiles: Boolean) -> Unit,
     onOpenDownloadSettings: () -> Unit,
     onBack: () -> Unit
 ) {
+    val view = LocalView.current
     val ext = LocalRufoxColors.current
     var searchExpanded by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var showClearDialog by remember { mutableStateOf(false) }
-    var pendingDeleteItem by remember { mutableStateOf<RufoxDownloadItem?>(null) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingDeleteBatch by remember { mutableStateOf<List<RufoxDownloadItem>?>(null) }
 
     val filtered = remember(downloads, query) {
         val q = query.trim().lowercase()
@@ -255,30 +597,94 @@ fun DownloadsScreen(
             it.fileName.lowercase().contains(q) || it.url.lowercase().contains(q)
         }
     }
+    val visibleIdSet = remember(filtered) { filtered.map { it.id }.toSet() }
+    val validSelected = remember(selectedIds, visibleIdSet) {
+        selectedIds.filter { it in visibleIdSet }.toSet()
+    }
+    if (validSelected.size != selectedIds.size) {
+        selectedIds = validSelected
+    }
+    val inSelectionMode = selectedIds.isNotEmpty()
 
-    Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+    val isScrolled by remember(listState) {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8 }
+    }
+    val topFadeAlpha by animateFloatAsState(
+        targetValue = if (isScrolled) 1f else 0f,
+        animationSpec = RufoxMotion.effectsSpec(160),
+        label = "downloadsTopFade"
+    )
+
+    fun toggleSelect(id: String) {
+        selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
+    }
+
+    fun handleBackAction() {
+        when {
+            inSelectionMode -> selectedIds = emptySet()
+            searchExpanded -> {
+                query = ""
+                searchExpanded = false
+            }
+            else -> onBack()
+        }
+    }
+
+    BackHandler(enabled = inSelectionMode || searchExpanded) {
+        handleBackAction()
+    }
+
+    val surfaceColor = MaterialTheme.colorScheme.surface
+
+    Column(modifier = Modifier.fillMaxSize().background(surfaceColor)) {
         RufoxTopTitle(
-            title = "Загрузки",
-            subtitle = downloadFolderPath
+            title = if (inSelectionMode) "Выбрано: ${selectedIds.size}" else "Загрузки",
+            subtitle = if (inSelectionMode) "Нажмите на загрузки для выбора" else downloadFolderPath
         )
+
+        if (!statusMessage.isNullOrBlank()) {
+            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                RufoxStatusPill(text = statusMessage, tone = StatusTone.OK)
+            }
+        }
 
         LazyColumn(
             state = listState,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .rufoxTopScrollFade(surfaceColor, topFadeAlpha),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             if (filtered.isEmpty()) {
-                item {
+                item(key = "downloads_empty") {
                     RufoxSegmentedRow(
-                        title = "Загрузок пока нет",
-                        subtitle = "Папка сохранения: $downloadFolderPath"
+                        title = if (query.isNotBlank()) "Ничего не найдено" else "Загрузок пока нет",
+                        subtitle = if (query.isNotBlank()) "Попробуйте другой запрос" else "Папка сохранения: $downloadFolderPath"
                     )
                 }
             } else {
                 itemsIndexed(filtered, key = { _, d -> d.id }) { idx, item ->
+                    val isSelected = item.id in selectedIds
                     val shape = RufoxShapes.segmented(idx, filtered.size)
+                    val colors = MaterialTheme.colorScheme
+                    val interactionSource = remember { MutableInteractionSource() }
+                    var menuExpanded by remember { mutableStateOf(false) }
+
+                    val bg by animateColorAsState(
+                        targetValue = if (isSelected) colors.secondaryContainer else colors.surfaceContainer,
+                        animationSpec = RufoxMotion.effectsSpec(140),
+                        label = "dlRowBg"
+                    )
+                    val titleColor = if (isSelected) colors.onSecondaryContainer else colors.onSurface
+                    val subColor = if (isSelected) colors.onSecondaryContainer.copy(alpha = 0.78f) else colors.onSurfaceVariant
+
                     val host = RufoxUrlResolver.extractHost(item.url)
+                    val progressFraction = if (item.totalBytes > 0L) {
+                        (item.downloadedBytes.toFloat() / item.totalBytes.toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        null
+                    }
                     val sizeLabel = when {
                         item.status == DownloadStatus.IN_PROGRESS && item.totalBytes > 0L ->
                             "${formatBytes(item.downloadedBytes)} / ${formatBytes(item.totalBytes)}"
@@ -294,15 +700,35 @@ fun DownloadsScreen(
                             "Ошибка загрузки · $host"
                         else -> "Отменено · $host"
                     }
+
                     Column(
                         modifier = Modifier
+                            .animateItem()
                             .fillMaxWidth()
+                            .rufoxPressScale(interactionSource, pressedScale = 0.988f)
                             .clip(shape)
-                            .background(MaterialTheme.colorScheme.surfaceContainer)
-                            .clickable(enabled = item.status == DownloadStatus.COMPLETED) {
-                                onOpenDownload(item)
-                            }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                            .background(bg)
+                            .combinedClickable(
+                                interactionSource = interactionSource,
+                                indication = null,
+                                onClick = {
+                                    RufoxHaptics.tap(view, hapticsEnabled)
+                                    if (inSelectionMode) {
+                                        toggleSelect(item.id)
+                                    } else if (item.status == DownloadStatus.COMPLETED) {
+                                        onOpenDownload(item)
+                                    } else if (item.status == DownloadStatus.PAUSED) {
+                                        onResumeDownload(item)
+                                    } else if (item.status == DownloadStatus.FAILED || item.status == DownloadStatus.CANCELLED) {
+                                        onRetryDownload(item)
+                                    }
+                                },
+                                onLongClick = {
+                                    RufoxHaptics.longPress(view, hapticsEnabled)
+                                    toggleSelect(item.id)
+                                }
+                            )
+                            .padding(start = 14.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(
@@ -315,189 +741,232 @@ fun DownloadsScreen(
                                     .size(36.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(
-                                        when (item.status) {
-                                            DownloadStatus.COMPLETED -> ext.okSoft
-                                            DownloadStatus.FAILED -> ext.dangerSoft
-                                            DownloadStatus.PAUSED -> ext.warnSoft
+                                        when {
+                                            isSelected -> colors.primary
+                                            item.status == DownloadStatus.COMPLETED -> ext.okSoft
+                                            item.status == DownloadStatus.FAILED -> ext.dangerSoft
+                                            item.status == DownloadStatus.PAUSED -> ext.warnSoft
                                             else -> ext.primarySoft
                                         }
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = if (item.status == DownloadStatus.PAUSED) Icons.Rounded.Pause else Icons.Rounded.Download,
-                                    contentDescription = null,
-                                    tint = when (item.status) {
-                                        DownloadStatus.COMPLETED -> ext.ok
-                                        DownloadStatus.FAILED -> ext.danger
-                                        DownloadStatus.PAUSED -> ext.warn
-                                        else -> MaterialTheme.colorScheme.primary
-                                    },
-                                    modifier = Modifier.size(19.dp)
-                                )
+                                when {
+                                    isSelected -> Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = colors.onPrimary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                    item.status == DownloadStatus.IN_PROGRESS -> RufoxAnimatedDownloadIcon(
+                                        progress = progressFraction,
+                                        tint = colors.primary,
+                                        size = 21.dp
+                                    )
+                                    else -> Icon(
+                                        imageVector = if (item.status == DownloadStatus.PAUSED) Icons.Rounded.Pause else Icons.Rounded.Download,
+                                        contentDescription = null,
+                                        tint = when (item.status) {
+                                            DownloadStatus.COMPLETED -> ext.ok
+                                            DownloadStatus.FAILED -> ext.danger
+                                            DownloadStatus.PAUSED -> ext.warn
+                                            else -> colors.primary
+                                        },
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
                             }
+
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
                                     text = item.fileName,
                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    color = titleColor,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = sizeLabel,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = subColor,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                when (item.status) {
-                                    DownloadStatus.IN_PROGRESS -> {
-                                        if (item.supportsResume) {
+
+                            if (!inSelectionMode) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    when (item.status) {
+                                        DownloadStatus.IN_PROGRESS -> {
+                                            if (item.supportsResume) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(34.dp)
+                                                        .clip(CircleShape)
+                                                        .clickable {
+                                                            RufoxHaptics.tap(view, hapticsEnabled)
+                                                            onPauseDownload(item.id)
+                                                        },
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Pause,
+                                                        contentDescription = "Пауза",
+                                                        tint = colors.primary,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
                                             Box(
                                                 modifier = Modifier
-                                                    .size(32.dp)
+                                                    .size(34.dp)
                                                     .clip(CircleShape)
-                                                    .clickable { onPauseDownload(item.id) },
+                                                    .clickable {
+                                                        RufoxHaptics.tap(view, hapticsEnabled)
+                                                        onCancelDownload(item)
+                                                    },
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Icon(
-                                                    imageVector = Icons.Rounded.Pause,
-                                                    contentDescription = "Пауза",
-                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "Отменить",
+                                                    tint = colors.onSurfaceVariant,
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                             }
                                         }
-                                        Box(
-                                            modifier = Modifier
-                                                .size(32.dp)
-                                                .clip(CircleShape)
-                                                .clickable { onCancelDownload(item) },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Close,
-                                                contentDescription = "Отменить",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(18.dp)
-                                            )
+                                        DownloadStatus.PAUSED -> {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(34.dp)
+                                                    .clip(CircleShape)
+                                                    .clickable {
+                                                        RufoxHaptics.tap(view, hapticsEnabled)
+                                                        onResumeDownload(item)
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.PlayArrow,
+                                                    contentDescription = "Продолжить",
+                                                    tint = colors.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
                                         }
+                                        else -> Unit
                                     }
-                                    DownloadStatus.PAUSED -> {
+
+                                    Box {
                                         Box(
                                             modifier = Modifier
-                                                .size(32.dp)
+                                                .size(34.dp)
                                                 .clip(CircleShape)
-                                                .clickable { onResumeDownload(item) },
+                                                .clickable {
+                                                    RufoxHaptics.tap(view, hapticsEnabled)
+                                                    menuExpanded = true
+                                                },
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.PlayArrow,
-                                                contentDescription = "Продолжить",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(18.dp)
+                                                imageVector = Icons.Rounded.MoreVert,
+                                                contentDescription = "Действия",
+                                                tint = colors.onSurfaceVariant,
+                                                modifier = Modifier.size(19.dp)
                                             )
                                         }
-                                        Box(
-                                            modifier = Modifier
-                                                .size(32.dp)
-                                                .clip(CircleShape)
-                                                .clickable { pendingDeleteItem = item },
-                                            contentAlignment = Alignment.Center
+                                        DropdownMenu(
+                                            expanded = menuExpanded,
+                                            onDismissRequest = { menuExpanded = false },
+                                            containerColor = colors.surfaceContainerHigh,
+                                            shape = RoundedCornerShape(18.dp)
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.DeleteOutline,
-                                                contentDescription = "Удалить",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(18.dp)
+                                            DropdownMenuItem(
+                                                text = { Text("Выбрать") },
+                                                leadingIcon = { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    toggleSelect(item.id)
+                                                }
                                             )
-                                        }
-                                    }
-                                    DownloadStatus.COMPLETED -> {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(32.dp)
-                                                .clip(CircleShape)
-                                                .clickable { onOpenDownload(item) },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                                contentDescription = "Открыть файл",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(18.dp)
+                                            if (item.status == DownloadStatus.COMPLETED) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Открыть файл") },
+                                                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                                    onClick = {
+                                                        menuExpanded = false
+                                                        onOpenDownload(item)
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Поделиться файлом") },
+                                                    leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                                    onClick = {
+                                                        menuExpanded = false
+                                                        onShareDownload(item)
+                                                    }
+                                                )
+                                            }
+                                            if (item.status == DownloadStatus.FAILED || item.status == DownloadStatus.CANCELLED) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Повторить загрузку") },
+                                                    leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                                    onClick = {
+                                                        menuExpanded = false
+                                                        onRetryDownload(item)
+                                                    }
+                                                )
+                                            }
+                                            DropdownMenuItem(
+                                                text = { Text("Копировать ссылку") },
+                                                leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    onCopyUrl(item.url)
+                                                }
                                             )
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .size(32.dp)
-                                                .clip(CircleShape)
-                                                .clickable { pendingDeleteItem = item },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.DeleteOutline,
-                                                contentDescription = "Удалить",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                    }
-                                    DownloadStatus.FAILED, DownloadStatus.CANCELLED -> {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(32.dp)
-                                                .clip(CircleShape)
-                                                .clickable { onRetryDownload(item) },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Refresh,
-                                                contentDescription = "Повторить",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .size(32.dp)
-                                                .clip(CircleShape)
-                                                .clickable { pendingDeleteItem = item },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.DeleteOutline,
-                                                contentDescription = "Удалить",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(18.dp)
+                                            DropdownMenuItem(
+                                                text = { Text("Удалить", color = ext.danger) },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.DeleteOutline,
+                                                        contentDescription = null,
+                                                        tint = ext.danger,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                },
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    pendingDeleteBatch = listOf(item)
+                                                }
                                             )
                                         }
                                     }
                                 }
                             }
                         }
+
                         if (item.status == DownloadStatus.IN_PROGRESS || item.status == DownloadStatus.PAUSED) {
                             val barColor = if (item.status == DownloadStatus.PAUSED) {
                                 ext.warn
                             } else {
-                                MaterialTheme.colorScheme.primary
+                                colors.primary
                             }
-                            if (item.totalBytes > 0L) {
-                                val progress = (item.downloadedBytes.toFloat() / item.totalBytes.toFloat()).coerceIn(0f, 1f)
+                            if (progressFraction != null) {
                                 LinearProgressIndicator(
-                                    progress = { progress },
+                                    progress = { progressFraction },
                                     modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
                                     color = barColor,
-                                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                                    trackColor = colors.surfaceContainerHighest
                                 )
                             } else if (item.status == DownloadStatus.IN_PROGRESS) {
                                 LinearProgressIndicator(
                                     modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
                                     color = barColor,
-                                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                                    trackColor = colors.surfaceContainerHighest
                                 )
                             }
                         }
@@ -507,76 +976,128 @@ fun DownloadsScreen(
         }
 
         RufoxBottomDock(
-            onBack = onBack,
-            hideBackButton = searchExpanded,
+            onBack = { handleBackAction() },
+            hideBackButton = searchExpanded || inSelectionMode,
             hapticsEnabled = hapticsEnabled
         ) {
-            if (searchExpanded) {
-                RufoxExpandableSearchBar(
-                    expanded = true,
-                    query = query,
-                    placeholder = "Поиск загрузок",
-                    hapticsEnabled = hapticsEnabled,
-                    onExpandedChange = { searchExpanded = it },
-                    onQueryChange = { query = it },
-                    modifier = Modifier.weight(1f)
-                )
-            } else {
-                Spacer(Modifier.weight(1f))
-                RufoxExpandableSearchBar(
-                    expanded = false,
-                    query = query,
-                    placeholder = "Поиск загрузок",
-                    hapticsEnabled = hapticsEnabled,
-                    onExpandedChange = { searchExpanded = it },
-                    onQueryChange = { query = it }
-                )
-                RufoxCircleButton(
-                    icon = Icons.Rounded.Settings,
-                    contentDescription = "Параметры загрузки",
-                    hapticsEnabled = hapticsEnabled,
-                    onClick = onOpenDownloadSettings
-                )
-            }
-            if (downloads.any { it.status != DownloadStatus.IN_PROGRESS && it.status != DownloadStatus.PAUSED }) {
-                RufoxCircleButton(
-                    icon = Icons.Rounded.DeleteOutline,
-                    contentDescription = "Очистить список загрузок",
-                    containerColor = ext.dangerSoft,
-                    contentColor = ext.danger,
-                    hapticsEnabled = hapticsEnabled,
-                    onClick = { showClearDialog = true }
-                )
+            AnimatedContent(
+                targetState = inSelectionMode,
+                transitionSpec = { RufoxMotion.fadeThrough(200) },
+                modifier = Modifier.weight(1f),
+                label = "downloadsDockMode"
+            ) { selectionActive ->
+                if (selectionActive) {
+                    val selectedItems = filtered.filter { it.id in selectedIds }
+                    val allSelected = filtered.isNotEmpty() && selectedIds.size >= filtered.size
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RufoxCircleButton(
+                            icon = Icons.Rounded.Close,
+                            contentDescription = "Снять выделение",
+                            hapticsEnabled = hapticsEnabled,
+                            onClick = { selectedIds = emptySet() }
+                        )
+                        RufoxCircleButton(
+                            icon = Icons.Rounded.Check,
+                            contentDescription = if (allSelected) "Снять все" else "Выбрать все",
+                            containerColor = if (allSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
+                            contentColor = if (allSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                            hapticsEnabled = hapticsEnabled,
+                            onClick = {
+                                selectedIds = if (allSelected) emptySet() else filtered.map { it.id }.toSet()
+                            }
+                        )
+                        Spacer(Modifier.weight(1f))
+                        RufoxCircleButton(
+                            icon = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Удалить выбранные",
+                            containerColor = ext.dangerSoft,
+                            contentColor = ext.danger,
+                            hapticsEnabled = hapticsEnabled,
+                            onClick = { pendingDeleteBatch = selectedItems }
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (searchExpanded) {
+                            RufoxExpandableSearchBar(
+                                expanded = true,
+                                query = query,
+                                placeholder = "Поиск загрузок",
+                                hapticsEnabled = hapticsEnabled,
+                                onExpandedChange = { searchExpanded = it },
+                                onQueryChange = { query = it },
+                                modifier = Modifier.weight(1f)
+                            )
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                            RufoxExpandableSearchBar(
+                                expanded = false,
+                                query = query,
+                                placeholder = "Поиск загрузок",
+                                hapticsEnabled = hapticsEnabled,
+                                onExpandedChange = { searchExpanded = it },
+                                onQueryChange = { query = it }
+                            )
+                            RufoxCircleButton(
+                                icon = Icons.Rounded.Settings,
+                                contentDescription = "Параметры загрузки",
+                                hapticsEnabled = hapticsEnabled,
+                                onClick = onOpenDownloadSettings
+                            )
+                        }
+                        if (downloads.any { it.status != DownloadStatus.IN_PROGRESS && it.status != DownloadStatus.PAUSED }) {
+                            RufoxCircleButton(
+                                icon = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Очистить список загрузок",
+                                containerColor = ext.dangerSoft,
+                                contentColor = ext.danger,
+                                hapticsEnabled = hapticsEnabled,
+                                onClick = { showClearDialog = true }
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 
-    pendingDeleteItem?.let { item ->
-        val isCompletedWithFile = item.status == DownloadStatus.COMPLETED && !item.contentUri.isNullOrBlank()
-        var alsoDeleteFile by remember(item.id, deletePolicy) {
+    pendingDeleteBatch?.let { batch ->
+        val hasCompletedFiles = batch.any { it.status == DownloadStatus.COMPLETED && !it.contentUri.isNullOrBlank() }
+        var alsoDeleteFile by remember(batch, deletePolicy) {
             mutableStateOf(deletePolicy == DownloadDeletePolicy.HISTORY_AND_FILE)
         }
+        val titleText = if (batch.size == 1) "Удалить загрузку?" else "Удалить загрузки (${batch.size})?"
         AlertDialog(
-            onDismissRequest = { pendingDeleteItem = null },
+            onDismissRequest = { pendingDeleteBatch = null },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             shape = RufoxShapes.Dialog,
-            title = { Text("Удалить загрузку?", style = MaterialTheme.typography.titleMedium) },
+            title = { Text(titleText, style = MaterialTheme.typography.titleMedium) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     val info = when {
-                        !isCompletedWithFile -> "Запись «${item.fileName}» будет удалена."
+                        !hasCompletedFiles && batch.size == 1 -> "Запись «${batch.first().fileName}» будет удалена."
+                        !hasCompletedFiles -> "Выбранные записи (${batch.size}) будут удалены."
                         deletePolicy == DownloadDeletePolicy.HISTORY_ONLY ->
-                            "Убрать «${item.fileName}» из истории загрузок? Файл останется на устройстве."
+                            "Убрать из истории загрузок? Файлы останутся на устройстве."
                         deletePolicy == DownloadDeletePolicy.HISTORY_AND_FILE ->
-                            "Удалить «${item.fileName}» из истории загрузок и из памяти устройства?"
-                        else -> "Выберите, нужно ли удалить файл «${item.fileName}» с устройства."
+                            "Удалить из истории загрузок и из памяти устройства?"
+                        batch.size == 1 -> "Выберите, нужно ли удалить файл «${batch.first().fileName}» с устройства."
+                        else -> "Выберите, нужно ли удалить выбранные файлы (${batch.size}) с устройства."
                     }
                     Text(
                         text = info,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (isCompletedWithFile && deletePolicy == DownloadDeletePolicy.ASK) {
+                    if (hasCompletedFiles && deletePolicy == DownloadDeletePolicy.ASK) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -591,7 +1112,11 @@ fun DownloadsScreen(
                                 onCheckedChange = { alsoDeleteFile = it }
                             )
                             Text(
-                                text = "Также удалить файл из памяти устройства",
+                                text = if (batch.size == 1) {
+                                    "Также удалить файл из памяти устройства"
+                                } else {
+                                    "Также удалить файлы из памяти устройства"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -599,17 +1124,18 @@ fun DownloadsScreen(
                     }
                 }
             },
-            dismissButton = { RufoxPillButton(text = "Отмена", primary = false) { pendingDeleteItem = null } },
+            dismissButton = { RufoxPillButton(text = "Отмена", primary = false) { pendingDeleteBatch = null } },
             confirmButton = {
                 RufoxPillButton(text = "Удалить", primary = false, danger = true) {
-                    val removeDiskFile = when {
-                        !isCompletedWithFile -> true
+                    val removeDiskFiles = when {
+                        !hasCompletedFiles -> true
                         deletePolicy == DownloadDeletePolicy.HISTORY_ONLY -> false
                         deletePolicy == DownloadDeletePolicy.HISTORY_AND_FILE -> true
                         else -> alsoDeleteFile
                     }
-                    onDeleteDownload(item, removeDiskFile)
-                    pendingDeleteItem = null
+                    onDeleteDownloads(batch, removeDiskFiles)
+                    selectedIds = emptySet()
+                    pendingDeleteBatch = null
                 }
             }
         )

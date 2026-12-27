@@ -28,6 +28,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import org.mozilla.geckoview.GeckoSession
+import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.gecko.PendingDownloadRequest
 import org.rufox.next.core.gecko.RufoxCookieBridge
 import org.rufox.next.core.gecko.RufoxDarkModeBridge
@@ -119,6 +120,7 @@ class MainActivity : ComponentActivity() {
                 }
             },
             onContextMenu = { data ->
+                RufoxHaptics.longPress(window.decorView, currentSettings.hapticsEnabled)
                 pendingContextMenu = data
             },
             onExternalDownload = { req ->
@@ -392,6 +394,15 @@ class MainActivity : ComponentActivity() {
             if (!isInPictureInPictureMode && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
                 tabController.pauseActiveMedia()
                 tabController.exitFullScreen()
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::downloadManager.isInitialized && currentDownloads.isNotEmpty()) {
+            lifecycleScope.launch {
+                downloadManager.pruneMissingFiles(currentDownloads)
             }
         }
     }

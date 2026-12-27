@@ -1,5 +1,12 @@
 package org.rufox.next.core.design
 
+import android.content.Context
+import android.media.AudioAttributes
+import android.os.Build
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.compose.animation.ContentTransform
@@ -31,10 +38,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 
 object RufoxMotion {
     private const val PROGRESS_THRESHOLD = 0.35f
@@ -78,6 +94,11 @@ object RufoxMotion {
     fun <T> fastSpatialSpec() = spring<T>(
         dampingRatio = Spring.DampingRatioNoBouncy,
         stiffness = Spring.StiffnessMedium
+    )
+
+    fun <T> expressiveSpatialSpec() = spring<T>(
+        dampingRatio = 0.82f,
+        stiffness = 760f
     )
 
     fun sharedAxisX(
@@ -209,10 +230,7 @@ object RufoxMotion {
             tween(durationMillis = 180, easing = emphasizedDecelerate)
         ) + scaleIn(
             initialScale = 0.88f,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMedium
-            )
+            animationSpec = expressiveSpatialSpec()
         )
     }
 
@@ -247,19 +265,96 @@ object RufoxMotion {
 }
 
 object RufoxHaptics {
+    @Volatile
+    private var primitivesChecked: Boolean = false
+
+    @Volatile
+    private var primitivesAvailable: Boolean = false
+
     fun tap(view: View, enabled: Boolean) {
         if (!enabled) return
-        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        if (!emitPrimitive(view.context, isClick = false, scale = 0.38f, fallbackMs = 5L)) {
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
     }
 
     fun confirm(view: View, enabled: Boolean) {
         if (!enabled) return
-        view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+        if (!emitPrimitive(view.context, isClick = true, scale = 0.58f, fallbackMs = 10L)) {
+            view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+        }
     }
 
     fun longPress(view: View, enabled: Boolean) {
         if (!enabled) return
-        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        if (!emitPrimitive(view.context, isClick = true, scale = 0.80f, fallbackMs = 18L)) {
+            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        }
+    }
+
+    private fun resolveVibrator(context: Context): Vibrator? {
+        val app = context.applicationContext
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            app.getSystemService(VibratorManager::class.java)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            app.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+    }
+
+    private fun supportsPrimitives(vibrator: Vibrator): Boolean {
+        if (primitivesChecked) return primitivesAvailable
+        var ok = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ok = runCatching {
+                vibrator.hasVibrator() && vibrator.areAllPrimitivesSupported(
+                    VibrationEffect.Composition.PRIMITIVE_TICK,
+                    VibrationEffect.Composition.PRIMITIVE_CLICK
+                )
+            }.getOrDefault(false)
+        }
+        primitivesAvailable = ok
+        primitivesChecked = true
+        return ok
+    }
+
+    private fun emitPrimitive(
+        context: Context,
+        isClick: Boolean,
+        scale: Float,
+        fallbackMs: Long
+    ): Boolean {
+        return runCatching {
+            val vibrator = resolveVibrator(context) ?: return false
+            if (!vibrator.hasVibrator()) return false
+            val effect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && supportsPrimitives(vibrator)) {
+                val prim = if (isClick) {
+                    VibrationEffect.Composition.PRIMITIVE_CLICK
+                } else {
+                    VibrationEffect.Composition.PRIMITIVE_TICK
+                }
+                VibrationEffect.startComposition().addPrimitive(prim, scale.coerceIn(0.05f, 1f)).compose()
+            } else {
+                val amp = if (vibrator.hasAmplitudeControl()) {
+                    (scale * 255f).roundToInt().coerceIn(1, 255)
+                } else {
+                    VibrationEffect.DEFAULT_AMPLITUDE
+                }
+                VibrationEffect.createOneShot(fallbackMs, amp)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                vibrator.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(
+                    effect,
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                        .build()
+                )
+            }
+            true
+        }.getOrDefault(false)
     }
 }
 
@@ -278,4 +373,45 @@ fun Modifier.rufoxPressScale(
         scaleX = scale
         scaleY = scale
     }
+}
+
+fun Modifier.rufoxFadeAbove(
+    color: Color,
+    height: Dp = 24.dp,
+    alpha: Float = 0.85f
+): Modifier = drawBehind {
+    if (alpha <= 0.01f) return@drawBehind
+    val bandHeight = height.toPx()
+    drawRect(
+        brush = Brush.verticalGradient(
+            colors = listOf(Color.Transparent, color.copy(alpha = alpha)),
+            startY = -bandHeight,
+            endY = 0f
+        ),
+        topLeft = Offset(0f, -bandHeight),
+        size = Size(size.width, bandHeight)
+    )
+}
+
+fun Modifier.rufoxTopScrollFade(
+    color: Color,
+    alpha: Float,
+    height: Dp = 18.dp
+): Modifier = drawWithContent {
+    drawContent()
+    if (alpha <= 0.01f) return@drawWithContent
+    val bandHeight = height.toPx()
+    drawRect(
+        brush = Brush.verticalGradient(
+            colors = listOf(
+                color.copy(alpha = alpha * 0.92f),
+                color.copy(alpha = alpha * 0.45f),
+                Color.Transparent
+            ),
+            startY = 0f,
+            endY = bandHeight
+        ),
+        topLeft = Offset.Zero,
+        size = Size(size.width, bandHeight)
+    )
 }

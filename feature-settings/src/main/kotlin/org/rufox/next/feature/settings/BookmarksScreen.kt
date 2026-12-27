@@ -53,6 +53,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,6 +88,7 @@ import org.rufox.next.core.design.RufoxShapes
 import org.rufox.next.core.design.RufoxStatusPill
 import org.rufox.next.core.design.RufoxTopTitle
 import org.rufox.next.core.design.StatusTone
+import org.rufox.next.core.design.rufoxTopScrollFade
 import org.rufox.next.core.model.BookmarkFolder
 import org.rufox.next.core.model.BookmarkSortOrder
 import org.rufox.next.core.model.RufoxBookmark
@@ -377,10 +379,21 @@ fun BookmarksScreen(
                 )
 
                 val dropTarget = dragState.dropTarget
+                val isScrolled by remember(folderListState) {
+                    derivedStateOf { folderListState.firstVisibleItemIndex > 0 || folderListState.firstVisibleItemScrollOffset > 8 }
+                }
+                val topFadeAlpha by animateFloatAsState(
+                    targetValue = if (isScrolled) 1f else 0f,
+                    animationSpec = RufoxMotion.effectsSpec(160),
+                    label = "bmTopFade"
+                )
+                val surfaceColor = MaterialTheme.colorScheme.surface
 
                 LazyColumn(
                     state = folderListState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .rufoxTopScrollFade(surfaceColor, topFadeAlpha),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {

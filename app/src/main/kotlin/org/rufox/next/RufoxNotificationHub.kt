@@ -326,7 +326,7 @@ object RufoxNotificationHub {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
                 val builder = NotificationCompat.Builder(context, CHANNEL_DOWNLOADS_PROGRESS)
-                    .setSmallIcon(R.drawable.ic_notif_download)
+                    .setSmallIcon(android.R.drawable.stat_sys_download)
                     .setContentTitle(item.fileName)
                     .setContentText(text)
                     .setProgress(100, progressPct, indeterminate)

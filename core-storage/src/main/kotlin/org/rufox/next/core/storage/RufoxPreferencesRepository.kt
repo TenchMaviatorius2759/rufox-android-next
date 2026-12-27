@@ -388,6 +388,15 @@ class RufoxPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun removeHistoryEntries(keys: Set<Pair<String, Long>>) {
+        if (keys.isEmpty()) return
+        context.rufoxDataStore.edit { prefs ->
+            val current = decodeOrDefault<List<RufoxHistoryItem>>(prefs, keyHistory, emptyList())
+            val remaining = current.filterNot { (it.url to it.visitedAt) in keys }
+            prefs[keyHistory] = json.encodeToString(remaining)
+        }
+    }
+
     suspend fun upsertDownload(item: RufoxDownloadItem) {
         context.rufoxDataStore.edit { prefs ->
             val current = decodeOrDefault<List<RufoxDownloadItem>>(prefs, keyDownloads, emptyList())
@@ -401,6 +410,14 @@ class RufoxPreferencesRepository(private val context: Context) {
         context.rufoxDataStore.edit { prefs ->
             val current = decodeOrDefault<List<RufoxDownloadItem>>(prefs, keyDownloads, emptyList())
             prefs[keyDownloads] = json.encodeToString(current.filterNot { it.id == id })
+        }
+    }
+
+    suspend fun removeDownloads(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        context.rufoxDataStore.edit { prefs ->
+            val current = decodeOrDefault<List<RufoxDownloadItem>>(prefs, keyDownloads, emptyList())
+            prefs[keyDownloads] = json.encodeToString(current.filterNot { it.id in ids })
         }
     }
 

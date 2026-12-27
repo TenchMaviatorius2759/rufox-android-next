@@ -2,7 +2,9 @@ package org.rufox.next.feature.browser
 
 import android.graphics.PathMeasure
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -14,6 +16,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,10 +61,12 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -81,11 +86,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import org.mozilla.geckoview.GeckoSession
 import org.rufox.next.core.design.LocalRufoxColors
+import org.rufox.next.core.design.RufoxAnimatedDownloadIcon
 import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.design.RufoxMotion
 import org.rufox.next.core.design.RufoxTabCountIcon
+import org.rufox.next.core.design.rufoxFadeAbove
+import org.rufox.next.core.design.rufoxPressScale
 import org.rufox.next.core.gecko.RufoxGeckoSurface
 import org.rufox.next.core.model.RufoxContainer
 import org.rufox.next.core.model.RufoxTab
@@ -102,6 +111,8 @@ fun BrowserScreen(
     collapseToolbarOnScroll: Boolean = true,
     activeScrollY: Int = 0,
     surfaceColorArgb: Int = 0xFF15141A.toInt(),
+    activeDownloadCount: Int = 0,
+    activeDownloadProgress: Float? = null,
     hapticsEnabled: Boolean,
     isFullscreen: Boolean = false,
     isInPipMode: Boolean = false,
@@ -118,6 +129,7 @@ fun BrowserScreen(
     onOpenNewTab: () -> Unit,
     onOpenTabs: () -> Unit,
     onOpenMenu: () -> Unit,
+    onOpenDownloads: () -> Unit = {},
     onOpenSideDrawer: () -> Unit,
     onOpenAddressEdit: () -> Unit,
     onOpenSiteInfo: () -> Unit,
@@ -127,58 +139,131 @@ fun BrowserScreen(
         containers.firstOrNull { it.id == activeTab?.contextId }
     }
 
+    val scope = rememberCoroutineScope()
     val hideChrome = isFullscreen || isInPipMode
+    val dynamicOverlayMode = !hideChrome && collapseToolbarOnScroll
     var toolbarHeightPx by remember { mutableIntStateOf(0) }
-    var targetHiddenPx by remember { mutableFloatStateOf(0f) }
+    val hiddenAnim = remember { Animatable(0f) }
     var isDraggingToolbar by remember { mutableStateOf(false) }
     var prevScrollY by remember { mutableIntStateOf(0) }
 
-    val canCollapse = !hideChrome && collapseToolbarOnScroll && !findBarOpen && toolbarHeightPx > 0
+    val canCollapse = dynamicOverlayMode && !findBarOpen && toolbarHeightPx > 0
 
     LaunchedEffect(activeTab?.id, activeTab?.url, findBarOpen, collapseToolbarOnScroll, hideChrome) {
         isDraggingToolbar = false
-        targetHiddenPx = 0f
         prevScrollY = activeScrollY
+        if (hiddenAnim.value != 0f) {
+            hiddenAnim.animateTo(0f, RufoxMotion.fastSpatialSpec())
+        }
     }
 
     LaunchedEffect(activeScrollY, canCollapse, isDraggingToolbar, toolbarHeightPx) {
         if (!canCollapse) {
-            targetHiddenPx = 0f
             prevScrollY = activeScrollY
+            if (hiddenAnim.value != 0f) {
+                hiddenAnim.snapTo(0f)
+            }
             return@LaunchedEffect
         }
         val maxH = toolbarHeightPx.toFloat()
         if (!isDraggingToolbar) {
             val delta = activeScrollY - prevScrollY
             if (activeScrollY <= 8) {
-                targetHiddenPx = 0f
+                if (hiddenAnim.targetValue != 0f) {
+                    hiddenAnim.animateTo(0f, RufoxMotion.fastSpatialSpec())
+                }
             } else if (delta > 48 && activeScrollY > toolbarHeightPx) {
-                targetHiddenPx = maxH
+                if (hiddenAnim.targetValue != maxH) {
+                    hiddenAnim.animateTo(maxH, RufoxMotion.fastSpatialSpec())
+                }
             } else if (delta < -64) {
-                targetHiddenPx = 0f
+                if (hiddenAnim.targetValue != 0f) {
+                    hiddenAnim.animateTo(0f, RufoxMotion.fastSpatialSpec())
+                }
             }
         }
         prevScrollY = activeScrollY
     }
 
-    val settledHiddenPx by animateFloatAsState(
-        targetValue = if (canCollapse) targetHiddenPx.coerceIn(0f, toolbarHeightPx.toFloat().coerceAtLeast(0f)) else 0f,
-        animationSpec = RufoxMotion.fastSpatialSpec(),
-        label = "browserToolbarCollapse"
-    )
-    val effectiveHiddenPx = if (!canCollapse) {
-        0f
-    } else if (isDraggingToolbar) {
-        targetHiddenPx.coerceIn(0f, toolbarHeightPx.toFloat().coerceAtLeast(0f))
+    val effectiveHiddenPx = if (canCollapse) {
+        hiddenAnim.value.coerceIn(0f, toolbarHeightPx.toFloat().coerceAtLeast(0f))
     } else {
-        settledHiddenPx
+        0f
     }
 
-    val geckoDynamicMaxHeight = if (hideChrome) 0 else toolbarHeightPx
-    val geckoVerticalClipping = if (hideChrome) {
-        0
+    val visibleFraction = if (canCollapse && toolbarHeightPx > 0) {
+        (1f - effectiveHiddenPx / toolbarHeightPx.toFloat()).coerceIn(0f, 1f)
     } else {
+        1f
+    }
+    val geckoDynamicMaxHeight = if (dynamicOverlayMode && toolbarHeightPx > 0) toolbarHeightPx else 0
+    val geckoVerticalClipping = if (dynamicOverlayMode && toolbarHeightPx > 0) {
         -effectiveHiddenPx.roundToInt().coerceIn(0, toolbarHeightPx)
+    } else {
+        0
+    }
+    val toolbarSurfaceColor = MaterialTheme.colorScheme.surfaceContainerLowest
+
+    val renderToolbarContent: @Composable () -> Unit = {
+        AnimatedContent(
+            targetState = findBarOpen,
+            transitionSpec = {
+                if (targetState) {
+                    (slideInVertically(RufoxMotion.emphasizedSpec(220)) { it / 2 } + fadeIn(RufoxMotion.effectsSpec(160))) togetherWith
+                        fadeOut(RufoxMotion.effectsSpec(100))
+                } else {
+                    fadeIn(RufoxMotion.effectsSpec(160)) togetherWith
+                        (slideOutVertically(RufoxMotion.effectsSpec(140)) { it / 2 } + fadeOut(RufoxMotion.effectsSpec(110)))
+                }.using(SizeTransform(clip = false))
+            },
+            label = "rufoxBrowserFindBar"
+        ) { showFind ->
+            if (showFind) {
+                BrowserFindBar(
+                    query = findQuery,
+                    matchText = findMatchText,
+                    hapticsEnabled = hapticsEnabled,
+                    onQueryChange = onFindQueryChange,
+                    onPrev = onFindPrev,
+                    onNext = onFindNext,
+                    onClose = onCloseFindBar
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    UrlCapsuleWithOutlineProgress(
+                        tab = activeTab,
+                        container = activeContainer,
+                        swipeEnabled = swipeEnabled,
+                        activeDownloadCount = activeDownloadCount,
+                        activeDownloadProgress = activeDownloadProgress,
+                        hapticsEnabled = hapticsEnabled,
+                        onOpenSideDrawer = onOpenSideDrawer,
+                        onOpenSiteInfo = onOpenSiteInfo,
+                        onOpenAddressEdit = onOpenAddressEdit,
+                        onOpenDownloads = onOpenDownloads,
+                        onReloadOrStop = onReloadOrStop,
+                        onSwipeTab = onSwipeTab
+                    )
+                    BrowserNavRow(
+                        canGoBack = activeTab?.canGoBack ?: false,
+                        canGoForward = activeTab?.canGoForward ?: false,
+                        tabCount = tabCount,
+                        hapticsEnabled = hapticsEnabled,
+                        onGoBack = onGoBack,
+                        onGoForward = onGoForward,
+                        onOpenNewTab = onOpenNewTab,
+                        onOpenTabs = onOpenTabs,
+                        onOpenMenu = onOpenMenu
+                    )
+                }
+            }
+        }
     }
 
     Column(
@@ -190,7 +275,12 @@ fun BrowserScreen(
             Spacer(modifier = Modifier.statusBarsPadding())
         }
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clipToBounds()
+        ) {
             RufoxGeckoSurface(
                 session = activeSession,
                 surfaceColorArgb = if (hideChrome) 0xFF000000.toInt() else surfaceColorArgb,
@@ -201,98 +291,63 @@ fun BrowserScreen(
                     if (canCollapse) {
                         val maxH = toolbarHeightPx.toFloat()
                         isDraggingToolbar = true
-                        targetHiddenPx = (targetHiddenPx + deltaPx).coerceIn(0f, maxH)
+                        val next = (hiddenAnim.value + deltaPx).coerceIn(0f, maxH)
+                        scope.launch { hiddenAnim.snapTo(next) }
                     }
                 },
                 onVerticalDragEnd = {
                     if (canCollapse) {
                         isDraggingToolbar = false
                         val maxH = toolbarHeightPx.toFloat()
-                        targetHiddenPx = if (targetHiddenPx > maxH * 0.35f && activeScrollY > 16) {
+                        val snapTarget = if (hiddenAnim.value > maxH * 0.35f && activeScrollY > 16) {
                             maxH
                         } else {
                             0f
                         }
+                        scope.launch {
+                            hiddenAnim.animateTo(snapTarget, RufoxMotion.fastSpatialSpec())
+                        }
                     } else {
                         isDraggingToolbar = false
-                        targetHiddenPx = 0f
+                        scope.launch {
+                            hiddenAnim.animateTo(0f, RufoxMotion.fastSpatialSpec())
+                        }
                     }
                 },
                 modifier = Modifier.fillMaxSize()
             )
 
-            if (!hideChrome) {
+            if (dynamicOverlayMode) {
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    color = toolbarSurfaceColor,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .onSizeChanged { size ->
-                            if (size.height > 0 && !findBarOpen) {
+                            if (size.height > 0) {
                                 toolbarHeightPx = size.height
                             }
                         }
                         .graphicsLayer {
                             translationY = effectiveHiddenPx
                         }
+                        .rufoxFadeAbove(
+                            color = toolbarSurfaceColor,
+                            height = 20.dp,
+                            alpha = 0.72f * visibleFraction
+                        )
                 ) {
-                    AnimatedContent(
-                        targetState = findBarOpen,
-                        transitionSpec = {
-                            if (targetState) {
-                                (slideInVertically(RufoxMotion.effectsSpec(180)) { it / 2 } + fadeIn(RufoxMotion.effectsSpec(160))) togetherWith
-                                    fadeOut(RufoxMotion.effectsSpec(100))
-                            } else {
-                                fadeIn(RufoxMotion.effectsSpec(160)) togetherWith
-                                    (slideOutVertically(RufoxMotion.effectsSpec(130)) { it / 2 } + fadeOut(RufoxMotion.effectsSpec(110)))
-                            }.using(SizeTransform(clip = false))
-                        },
-                        label = "rufoxBrowserFindBar"
-                    ) { showFind ->
-                        if (showFind) {
-                            BrowserFindBar(
-                                query = findQuery,
-                                matchText = findMatchText,
-                                hapticsEnabled = hapticsEnabled,
-                                onQueryChange = onFindQueryChange,
-                                onPrev = onFindPrev,
-                                onNext = onFindNext,
-                                onClose = onCloseFindBar
-                            )
-                        } else {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .navigationBarsPadding()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                UrlCapsuleWithOutlineProgress(
-                                    tab = activeTab,
-                                    container = activeContainer,
-                                    swipeEnabled = swipeEnabled,
-                                    hapticsEnabled = hapticsEnabled,
-                                    onOpenSideDrawer = onOpenSideDrawer,
-                                    onOpenSiteInfo = onOpenSiteInfo,
-                                    onOpenAddressEdit = onOpenAddressEdit,
-                                    onReloadOrStop = onReloadOrStop,
-                                    onSwipeTab = onSwipeTab
-                                )
-                                BrowserNavRow(
-                                    canGoBack = activeTab?.canGoBack ?: false,
-                                    canGoForward = activeTab?.canGoForward ?: false,
-                                    tabCount = tabCount,
-                                    hapticsEnabled = hapticsEnabled,
-                                    onGoBack = onGoBack,
-                                    onGoForward = onGoForward,
-                                    onOpenNewTab = onOpenNewTab,
-                                    onOpenTabs = onOpenTabs,
-                                    onOpenMenu = onOpenMenu
-                                )
-                            }
-                        }
-                    }
+                    renderToolbarContent()
                 }
+            }
+        }
+
+        if (!hideChrome && !dynamicOverlayMode) {
+            Surface(
+                color = toolbarSurfaceColor,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                renderToolbarContent()
             }
         }
     }
@@ -406,10 +461,13 @@ private fun UrlCapsuleWithOutlineProgress(
     tab: RufoxTab?,
     container: RufoxContainer?,
     swipeEnabled: Boolean,
+    activeDownloadCount: Int,
+    activeDownloadProgress: Float?,
     hapticsEnabled: Boolean,
     onOpenSideDrawer: () -> Unit,
     onOpenSiteInfo: () -> Unit,
     onOpenAddressEdit: () -> Unit,
+    onOpenDownloads: () -> Unit,
     onReloadOrStop: () -> Unit,
     onSwipeTab: (Int) -> Unit
 ) {
@@ -521,15 +579,17 @@ private fun UrlCapsuleWithOutlineProgress(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            val drawerInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .size(34.dp)
+                    .rufoxPressScale(drawerInteraction, pressedScale = 0.94f)
                     .clip(CircleShape)
                     .background(
                         containerColor?.copy(alpha = 0.22f)
                             ?: MaterialTheme.colorScheme.surfaceContainerHigh
                     )
-                    .clickable {
+                    .clickable(interactionSource = drawerInteraction, indication = null) {
                         RufoxHaptics.tap(view, hapticsEnabled)
                         onOpenSideDrawer()
                     },
@@ -595,11 +655,39 @@ private fun UrlCapsuleWithOutlineProgress(
                 }
             }
 
+            AnimatedVisibility(
+                visible = activeDownloadCount > 0,
+                enter = RufoxMotion.elevationScaleEnter(180),
+                exit = RufoxMotion.elevationScaleExit(140)
+            ) {
+                val dlInteraction = remember { MutableInteractionSource() }
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .rufoxPressScale(dlInteraction, pressedScale = 0.94f)
+                        .clip(CircleShape)
+                        .background(ext.primarySoft)
+                        .clickable(interactionSource = dlInteraction, indication = null) {
+                            RufoxHaptics.tap(view, hapticsEnabled)
+                            onOpenDownloads()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    RufoxAnimatedDownloadIcon(
+                        progress = activeDownloadProgress,
+                        tint = MaterialTheme.colorScheme.primary,
+                        size = 20.dp
+                    )
+                }
+            }
+
+            val reloadInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .size(34.dp)
+                    .rufoxPressScale(reloadInteraction, pressedScale = 0.94f)
                     .clip(CircleShape)
-                    .clickable {
+                    .clickable(interactionSource = reloadInteraction, indication = null) {
                         RufoxHaptics.tap(view, hapticsEnabled)
                         onReloadOrStop()
                     },
@@ -630,6 +718,12 @@ private fun BrowserNavRow(
 ) {
     val view = LocalView.current
     val ext = LocalRufoxColors.current
+    val backInt = remember { MutableInteractionSource() }
+    val fwdInt = remember { MutableInteractionSource() }
+    val addInt = remember { MutableInteractionSource() }
+    val tabsInt = remember { MutableInteractionSource() }
+    val menuInt = remember { MutableInteractionSource() }
+
     Row(
         modifier = Modifier.fillMaxWidth().height(42.dp),
         horizontalArrangement = Arrangement.SpaceAround,
@@ -638,8 +732,9 @@ private fun BrowserNavRow(
         Box(
             modifier = Modifier
                 .size(44.dp)
+                .rufoxPressScale(backInt, pressedScale = 0.94f)
                 .clip(RoundedCornerShape(14.dp))
-                .clickable(enabled = canGoBack) {
+                .clickable(enabled = canGoBack, interactionSource = backInt, indication = null) {
                     RufoxHaptics.tap(view, hapticsEnabled)
                     onGoBack()
                 },
@@ -656,8 +751,9 @@ private fun BrowserNavRow(
         Box(
             modifier = Modifier
                 .size(44.dp)
+                .rufoxPressScale(fwdInt, pressedScale = 0.94f)
                 .clip(RoundedCornerShape(14.dp))
-                .clickable(enabled = canGoForward) {
+                .clickable(enabled = canGoForward, interactionSource = fwdInt, indication = null) {
                     RufoxHaptics.tap(view, hapticsEnabled)
                     onGoForward()
                 },
@@ -674,9 +770,10 @@ private fun BrowserNavRow(
         Box(
             modifier = Modifier
                 .size(width = 52.dp, height = 36.dp)
+                .rufoxPressScale(addInt, pressedScale = 0.94f)
                 .clip(CircleShape)
                 .background(ext.primarySoft)
-                .clickable {
+                .clickable(interactionSource = addInt, indication = null) {
                     RufoxHaptics.tap(view, hapticsEnabled)
                     onOpenNewTab()
                 },
@@ -693,8 +790,9 @@ private fun BrowserNavRow(
         Box(
             modifier = Modifier
                 .size(44.dp)
+                .rufoxPressScale(tabsInt, pressedScale = 0.94f)
                 .clip(RoundedCornerShape(14.dp))
-                .clickable {
+                .clickable(interactionSource = tabsInt, indication = null) {
                     RufoxHaptics.tap(view, hapticsEnabled)
                     onOpenTabs()
                 },
@@ -709,8 +807,9 @@ private fun BrowserNavRow(
         Box(
             modifier = Modifier
                 .size(44.dp)
+                .rufoxPressScale(menuInt, pressedScale = 0.94f)
                 .clip(RoundedCornerShape(14.dp))
-                .clickable {
+                .clickable(interactionSource = menuInt, indication = null) {
                     RufoxHaptics.tap(view, hapticsEnabled)
                     onOpenMenu()
                 },

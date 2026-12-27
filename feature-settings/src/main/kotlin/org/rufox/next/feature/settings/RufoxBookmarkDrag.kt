@@ -3,7 +3,6 @@ package org.rufox.next.feature.settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Box
@@ -26,7 +25,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
@@ -276,14 +274,41 @@ internal fun Modifier.bookmarkRowDragGestures(
     }.pointerInput(entryKey) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
-            val longPress = awaitLongPressOrCancellation(down.id)
-            if (longPress == null) {
-                val up = currentEvent.changes.firstOrNull { it.id == down.id }
-                if (up != null && up.changedToUp() && !up.isConsumed) {
-                    up.consume()
-                    RufoxHaptics.tap(view, currentHaptics)
-                    currentOnTap()
+            if (down.isConsumed) return@awaitEachGesture
+            val downPos = down.position
+            var tapped = false
+            var aborted = false
+            var lastKnownPos = downPos
+
+            val waitOutcome = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id }
+                    if (change == null) {
+                        aborted = true
+                        return@withTimeoutOrNull false
+                    }
+                    lastKnownPos = change.position
+                    if (!change.pressed) {
+                        if (!change.isConsumed && (change.position - downPos).getDistance() <= touchSlop) {
+                            tapped = true
+                            change.consume()
+                        }
+                        return@withTimeoutOrNull false
+                    }
+                    if (change.isConsumed || (change.position - downPos).getDistance() > touchSlop) {
+                        aborted = true
+                        return@withTimeoutOrNull false
+                    }
                 }
+            }
+
+            if (tapped) {
+                RufoxHaptics.tap(view, currentHaptics)
+                currentOnTap()
+                return@awaitEachGesture
+            }
+            if (aborted || waitOutcome != null) {
                 return@awaitEachGesture
             }
 
@@ -296,24 +321,24 @@ internal fun Modifier.bookmarkRowDragGestures(
             var startedDrag = false
             var travelled = 0f
             var totalDy = 0f
+            val dragThreshold = touchSlop * 0.45f
             try {
-                val finished = drag(longPress.id) { change ->
+                val finished = drag(down.id) { change ->
                     val delta = change.positionChange()
+                    change.consume()
                     travelled += delta.getDistance()
                     totalDy += delta.y
-                    if (!startedDrag && travelled >= touchSlop) {
+                    if (!startedDrag && travelled >= dragThreshold) {
                         startedDrag = true
                         dragState.start(
                             entryKey = entryKey,
-                            pointerOffsetInItemY = longPress.position.y + totalDy,
+                            pointerOffsetInItemY = lastKnownPos.y + totalDy,
                             initialOffsetY = totalDy
                         )
-                        change.consume()
                         if (dragState.updateBy(0f, currentEntries(), currentCanDrop)) {
                             RufoxHaptics.tap(view, currentHaptics)
                         }
                     } else if (startedDrag) {
-                        change.consume()
                         if (dragState.updateBy(delta.y, currentEntries(), currentCanDrop)) {
                             RufoxHaptics.tap(view, currentHaptics)
                         }

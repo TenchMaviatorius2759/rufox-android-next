@@ -1217,6 +1217,9 @@ class RufoxTabController(
                 screenY: Int,
                 element: GeckoSession.ContentDelegate.ContextElement
             ) {
+                if (RufoxEdgeGestureGuard.shouldSuppressContextMenu(screenX)) {
+                    return
+                }
                 val safeLink = element.linkUri?.takeIf { RufoxUrlResolver.isSafeNavigableUrl(it) }
                 val safeSrc = element.srcUri?.takeIf { RufoxUrlResolver.isSafeNavigableUrl(it) }
                 if (safeLink != null || safeSrc != null) {

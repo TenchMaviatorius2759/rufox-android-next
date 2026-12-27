@@ -1,6 +1,13 @@
 package org.rufox.next.core.design
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -21,6 +28,7 @@ import androidx.compose.material.icons.rounded.ShoppingCart
 import androidx.compose.material.icons.rounded.Work
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -29,6 +37,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
@@ -89,6 +98,116 @@ object RufoxIcons {
                 close()
             }
         }.build()
+    }
+}
+
+@Composable
+fun RufoxAnimatedDownloadIcon(
+    progress: Float?,
+    tint: Color,
+    trackColor: Color = tint.copy(alpha = 0.22f),
+    size: Dp = 22.dp,
+    modifier: Modifier = Modifier
+) {
+    val infinite = rememberInfiniteTransition(label = "rufoxDownloadAnim")
+    val arrowPhase by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = RufoxMotion.emphasizedEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "rufoxDownloadArrowPhase"
+    )
+    val spinAngle by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "rufoxDownloadSpin"
+    )
+    val smoothProgress by animateFloatAsState(
+        targetValue = (progress ?: 0f).coerceIn(0f, 1f),
+        animationSpec = RufoxMotion.effectsSpec(220),
+        label = "rufoxDownloadProgress"
+    )
+
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val strokePx = (w * 0.095f).coerceAtLeast(1.8.dp.toPx())
+        val inset = strokePx / 2f
+        val arcSize = Size(w - strokePx, h - strokePx)
+
+        drawArc(
+            color = trackColor,
+            startAngle = 0f,
+            sweepAngle = 360f,
+            useCenter = false,
+            topLeft = Offset(inset, inset),
+            size = arcSize,
+            style = Stroke(width = strokePx, cap = StrokeCap.Round)
+        )
+
+        if (progress != null && progress > 0.01f) {
+            drawArc(
+                color = tint,
+                startAngle = -90f,
+                sweepAngle = (smoothProgress * 360f).coerceAtLeast(18f),
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = arcSize,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round)
+            )
+        } else {
+            drawArc(
+                color = tint,
+                startAngle = spinAngle - 90f,
+                sweepAngle = 105f,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = arcSize,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round)
+            )
+        }
+
+        val cx = w / 2f
+        val travel = h * 0.22f
+        val shiftY = (arrowPhase - 0.5f) * travel
+        val arrowAlpha = when {
+            arrowPhase < 0.2f -> (arrowPhase / 0.2f).coerceIn(0f, 1f)
+            arrowPhase > 0.8f -> ((1f - arrowPhase) / 0.2f).coerceIn(0f, 1f)
+            else -> 1f
+        }
+        val arrowColor = tint.copy(alpha = arrowAlpha)
+        val arrowStroke = (w * 0.085f).coerceAtLeast(1.6.dp.toPx())
+        val stemTop = h * 0.27f + shiftY
+        val stemBottom = h * 0.65f + shiftY
+        val wing = w * 0.16f
+
+        drawLine(
+            color = arrowColor,
+            start = Offset(cx, stemTop),
+            end = Offset(cx, stemBottom),
+            strokeWidth = arrowStroke,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = arrowColor,
+            start = Offset(cx - wing, stemBottom - wing),
+            end = Offset(cx, stemBottom),
+            strokeWidth = arrowStroke,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = arrowColor,
+            start = Offset(cx + wing, stemBottom - wing),
+            end = Offset(cx, stemBottom),
+            strokeWidth = arrowStroke,
+            cap = StrokeCap.Round
+        )
     }
 }
 
