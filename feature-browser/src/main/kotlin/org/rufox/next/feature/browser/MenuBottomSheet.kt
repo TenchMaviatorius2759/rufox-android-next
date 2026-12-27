@@ -1,7 +1,6 @@
 package org.rufox.next.feature.browser
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +20,9 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
@@ -45,9 +47,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.rufox.next.core.design.LocalRufoxColors
 import org.rufox.next.core.design.RufoxHaptics
+import org.rufox.next.core.design.RufoxSegmentedGroup
 import org.rufox.next.core.design.RufoxSegmentedRow
 import org.rufox.next.core.design.RufoxShapes
+import org.rufox.next.core.design.RufoxStatusPill
+import org.rufox.next.core.design.StatusTone
+import org.rufox.next.core.model.ContextMenuData
 import org.rufox.next.core.model.RufoxTab
+import org.rufox.next.core.model.RufoxUrlResolver
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -63,7 +70,6 @@ fun RufoxMenuBottomSheet(
     onOpenInContainer: () -> Unit,
     onOpenBookmarks: () -> Unit,
     onOpenHistory: () -> Unit,
-    onOpenMinistry: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
@@ -74,7 +80,7 @@ fun RufoxMenuBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
         shape = RufoxShapes.SheetCompact,
         dragHandle = {
             Box(
@@ -91,15 +97,14 @@ fun RufoxMenuBottomSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (activeTab != null) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RufoxShapes.Card)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RufoxShapes.Card)
+                        .background(MaterialTheme.colorScheme.surfaceContainer)
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -153,7 +158,7 @@ fun RufoxMenuBottomSheet(
                         )
                         SiteInlineChip(
                             icon = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                            label = if (isBookmarked) "В закладках" else "В закладки",
+                            label = if (isBookmarked) "Сохранено" else "В закладки",
                             active = isBookmarked,
                             onClick = {
                                 RufoxHaptics.confirm(view, hapticsEnabled)
@@ -191,17 +196,6 @@ fun RufoxMenuBottomSheet(
                     },
                     modifier = Modifier.weight(1f)
                 )
-                MenuToolTile(
-                    icon = Icons.Rounded.Shield,
-                    label = "Минцифра",
-                    active = false,
-                    onClick = {
-                        RufoxHaptics.tap(view, hapticsEnabled)
-                        onDismiss()
-                        onOpenMinistry()
-                    },
-                    modifier = Modifier.weight(1f)
-                )
             }
 
             Row(
@@ -211,7 +205,6 @@ fun RufoxMenuBottomSheet(
                 LibraryCard(
                     icon = Icons.Rounded.Bookmark,
                     title = "Закладки",
-                    subtitle = "Папки и ссылки",
                     onClick = {
                         RufoxHaptics.tap(view, hapticsEnabled)
                         onDismiss()
@@ -222,7 +215,6 @@ fun RufoxMenuBottomSheet(
                 LibraryCard(
                     icon = Icons.Rounded.History,
                     title = "История",
-                    subtitle = "Недавние сайты",
                     onClick = {
                         RufoxHaptics.tap(view, hapticsEnabled)
                         onDismiss()
@@ -234,7 +226,6 @@ fun RufoxMenuBottomSheet(
 
             RufoxSegmentedRow(
                 title = "Настройки",
-                subtitle = "Внешний вид, контейнеры, бэкап, Минцифра",
                 icon = Icons.Rounded.Settings,
                 iconTint = MaterialTheme.colorScheme.primary,
                 iconBackground = ext.primarySoft,
@@ -245,6 +236,172 @@ fun RufoxMenuBottomSheet(
                     onOpenSettings()
                 }
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RufoxContextMenuSheet(
+    data: ContextMenuData,
+    hapticsEnabled: Boolean,
+    onDismiss: () -> Unit,
+    onOpenNewTab: (String) -> Unit,
+    onOpenPrivateTab: (String) -> Unit,
+    onOpenInContainer: (String) -> Unit,
+    onCopyUrl: (String) -> Unit,
+    onShareUrl: (String) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val primaryUrl = data.linkUri ?: data.srcUri ?: return
+    val headerTitle = data.linkText?.takeIf { it.isNotBlank() } ?: data.title?.takeIf { it.isNotBlank() } ?: RufoxUrlResolver.extractHost(primaryUrl)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        shape = RufoxShapes.SheetCompact
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RufoxShapes.Card)
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = headerTitle,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = primaryUrl,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            val rows = buildList<Triple<String, ImageVector, () -> Unit>> {
+                if (data.linkUri != null) {
+                    add(Triple("Открыть в новой вкладке", Icons.Rounded.OpenInNew) { onOpenNewTab(data.linkUri) })
+                    add(Triple("Открыть в Инкогнито", Icons.Rounded.Security) { onOpenPrivateTab(data.linkUri) })
+                    add(Triple("Открыть в контейнере", Icons.Rounded.GridView) { onOpenInContainer(data.linkUri) })
+                }
+                if (data.srcUri != null && data.isImage) {
+                    add(Triple("Открыть изображение", Icons.Rounded.Image) { onOpenNewTab(data.srcUri) })
+                }
+                add(Triple("Копировать адрес", Icons.Rounded.ContentCopy) { onCopyUrl(primaryUrl) })
+                add(Triple("Поделиться", Icons.Rounded.Share) { onShareUrl(primaryUrl) })
+            }
+
+            RufoxSegmentedGroup {
+                rows.forEachIndexed { idx, (label, icon, action) ->
+                    RufoxSegmentedRow(
+                        title = label,
+                        icon = icon,
+                        shape = RufoxShapes.segmented(idx, rows.size),
+                        hapticsEnabled = hapticsEnabled,
+                        onClick = {
+                            onDismiss()
+                            action()
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RufoxSiteInfoSheet(
+    tab: RufoxTab,
+    trackingLabel: String,
+    ministrySummary: String,
+    hapticsEnabled: Boolean,
+    onDismiss: () -> Unit,
+    onOpenPermissions: () -> Unit,
+    onOpenMinistry: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val host = RufoxUrlResolver.extractHost(tab.url).ifEmpty { tab.url }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        shape = RufoxShapes.SheetCompact
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RufoxShapes.Card)
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Shield,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(host, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = if (tab.isSecure) "Защищённое HTTPS-соединение" else "Незащищённое соединение",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                RufoxStatusPill(
+                    text = if (tab.isSecure) "HTTPS" else "HTTP",
+                    tone = if (tab.isSecure) StatusTone.OK else StatusTone.WARN
+                )
+            }
+
+            RufoxSegmentedGroup {
+                RufoxSegmentedRow(
+                    title = "Защита от отслеживания",
+                    subtitle = trackingLabel,
+                    shape = RufoxShapes.segmented(0, 2),
+                    showChevron = true,
+                    hapticsEnabled = hapticsEnabled,
+                    onClick = {
+                        onDismiss()
+                        onOpenPermissions()
+                    }
+                )
+                RufoxSegmentedRow(
+                    title = "Сертификаты Минцифры",
+                    subtitle = ministrySummary,
+                    shape = RufoxShapes.segmented(1, 2),
+                    showChevron = true,
+                    hapticsEnabled = hapticsEnabled,
+                    onClick = {
+                        onDismiss()
+                        onOpenMinistry()
+                    }
+                )
+            }
         }
     }
 }
@@ -262,7 +419,7 @@ private fun SiteInlineChip(
         modifier = modifier
             .height(38.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(if (active) ext.primarySoft else MaterialTheme.colorScheme.surfaceContainer)
+            .background(if (active) ext.primarySoft else MaterialTheme.colorScheme.surfaceContainerLow)
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
@@ -295,16 +452,11 @@ private fun MenuToolTile(
     val ext = LocalRufoxColors.current
     Column(
         modifier = modifier
-            .height(68.dp)
+            .height(64.dp)
             .clip(RufoxShapes.Tile)
-            .background(if (active) ext.primarySoft else MaterialTheme.colorScheme.surfaceContainerHigh)
-            .border(
-                width = 1.dp,
-                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                shape = RufoxShapes.Tile
-            )
+            .background(if (active) ext.primarySoft else MaterialTheme.colorScheme.surfaceContainer)
             .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp),
+            .padding(horizontal = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
     ) {
@@ -328,17 +480,16 @@ private fun MenuToolTile(
 private fun LibraryCard(
     icon: ImageVector,
     title: String,
-    subtitle: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(
         modifier = modifier
+            .height(52.dp)
             .clip(RufoxShapes.Tile)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RufoxShapes.Tile)
+            .background(MaterialTheme.colorScheme.surfaceContainer)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -348,20 +499,11 @@ private fun LibraryCard(
             tint = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.size(19.dp)
         )
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1
+        )
     }
 }

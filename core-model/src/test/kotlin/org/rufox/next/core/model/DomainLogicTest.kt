@@ -48,4 +48,16 @@ class DomainLogicTest {
         assertEquals(listOf("t1", "t3", "t2"), swipeOrder.map { it.id })
         assertEquals(listOf("g1"), TabPartitionLogic.pruneEmptyGroups(tabs, groups).map { it.id })
     }
+
+    @Test
+    fun searchSettingsAndHistoryRangesWorkCorrectly() {
+        val custom = SearchEngineConfig("my", "Custom", "C", "https://search.example/?q={query}", enabled = true)
+        val search = SearchSettings(defaultEngineId = "my", engines = RufoxDefaults.searchEngines + custom)
+        assertEquals("https://search.example/?q=rufox", RufoxUrlResolver.resolveInput("rufox", search.activeEngine()))
+        val now = 10_000_000_000L
+        assertEquals(0L, HistoryClearRange.ALL_TIME.cutoffMillis(now))
+        assertEquals(now - 3_600_000L, HistoryClearRange.LAST_HOUR.cutoffMillis(now))
+        assertTrue(RufoxDefaults.homeShortcuts.isEmpty())
+        assertTrue(RufoxDefaults.homeFolders.isEmpty())
+    }
 }

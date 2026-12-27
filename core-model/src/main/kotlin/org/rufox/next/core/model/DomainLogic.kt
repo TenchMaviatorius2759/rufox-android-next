@@ -6,6 +6,41 @@ import java.nio.charset.StandardCharsets
 import java.util.Locale
 
 object RufoxDefaults {
+    val searchEngines: List<SearchEngineConfig> = listOf(
+        SearchEngineConfig(
+            id = "ddg_noai",
+            name = "DuckDuckGo (No AI)",
+            shortLabel = "D",
+            searchTemplate = "https://noai.duckduckgo.com/?q={query}",
+            enabled = true,
+            isBuiltIn = true
+        ),
+        SearchEngineConfig(
+            id = "google_noai",
+            name = "Google (No AI)",
+            shortLabel = "G",
+            searchTemplate = "https://www.google.com/search?udm=14&q={query}",
+            enabled = true,
+            isBuiltIn = true
+        ),
+        SearchEngineConfig(
+            id = "yandex",
+            name = "Яндекс",
+            shortLabel = "Я",
+            searchTemplate = "https://ya.ru/search/?text={query}",
+            enabled = true,
+            isBuiltIn = true
+        ),
+        SearchEngineConfig(
+            id = "startpage",
+            name = "Startpage",
+            shortLabel = "S",
+            searchTemplate = "https://www.startpage.com/sp/search?query={query}",
+            enabled = true,
+            isBuiltIn = true
+        )
+    )
+
     val containers: List<RufoxContainer> = listOf(
         RufoxContainer(
             id = "rufox-container-personal",
@@ -35,21 +70,9 @@ object RufoxDefaults {
         )
     )
 
-    val homeFolders: List<HomeFolder> = listOf(
-        HomeFolder(id = "folder-vibe", name = "Вайбкодинг")
-    )
+    val homeFolders: List<HomeFolder> = emptyList()
 
-    val homeShortcuts: List<HomeShortcut> = listOf(
-        HomeShortcut("sc-4pda", "4PDA", "https://4pda.to", "4", 0xFF9C4A1A),
-        HomeShortcut("sc-yadisk", "Я.Диск", "https://disk.yandex.ru", "Я", 0xFF3B74FF),
-        HomeShortcut("sc-github", "GitHub", "https://github.com", "GH", 0xFF343A46),
-        HomeShortcut("sc-sber", "СберБанк", "https://online.sberbank.ru", "СБ", 0xFF1E8E3E),
-        HomeShortcut("sc-youtube", "YouTube", "https://m.youtube.com", "YT", 0xFFD93025),
-        HomeShortcut("sc-gosuslugi", "Госуслуги", "https://www.gosuslugi.ru", "ГУ", 0xFF1A56DB),
-        HomeShortcut("sc-cursor", "Cursor", "https://www.cursor.com", "Cu", 0xFF9C27B0, "folder-vibe"),
-        HomeShortcut("sc-claude", "Claude", "https://claude.ai", "Cl", 0xFFD96B43, "folder-vibe"),
-        HomeShortcut("sc-windsurf", "Windsurf", "https://windsurf.com", "W", 0xFF1F9D55, "folder-vibe")
-    )
+    val homeShortcuts: List<HomeShortcut> = emptyList()
 
     val groupPalette: List<Long> = listOf(
         0xFFC5B8FF,
@@ -64,7 +87,7 @@ object RufoxDefaults {
 object RufoxUrlResolver {
     private val hostPattern = Regex("^[a-zA-Z0-9а-яА-ЯёЁ.-]+\\.[a-zA-Zа-яА-ЯёЁ]{2,}(:\\d+)?(/.*)?$")
 
-    fun resolveInput(raw: String, engine: SearchEngineId): String {
+    fun resolveInput(raw: String, engine: SearchEngineConfig): String {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return "about:blank"
         if (trimmed.startsWith("about:") || trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
@@ -233,7 +256,7 @@ object MinistryCertPolicy {
     }
 
     fun summary(config: MinistryCertConfig): String {
-        val zones = buildList {
+        val zones = buildList<String> {
             if (config.zoneRuEnabled) add(".ru")
             if (config.zoneRfEnabled) add(".рф")
             if (config.zoneSuEnabled) add(".su")

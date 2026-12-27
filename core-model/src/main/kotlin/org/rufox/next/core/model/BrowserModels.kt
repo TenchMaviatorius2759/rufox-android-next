@@ -10,13 +10,6 @@ enum class ThemeMode {
 }
 
 @Serializable
-enum class BarLayout {
-    DUAL_BOTTOM,
-    FLOATING_M3E,
-    EDGE_SPLIT
-}
-
-@Serializable
 enum class TabsViewMode {
     LIST,
     GRID
@@ -30,16 +23,115 @@ enum class TabsPage {
 }
 
 @Serializable
-enum class SearchEngineId(
-    val shortLabel: String,
-    val displayName: String,
-    val searchTemplate: String
-) {
-    DDG_NO_AI("DDG", "DuckDuckGo (No AI)", "https://noai.duckduckgo.com/?q={query}"),
-    GOOGLE_NO_AI("Google", "Google (No AI)", "https://www.google.com/search?udm=14&q={query}"),
-    YANDEX("Яндекс", "Яндекс", "https://ya.ru/search/?text={query}"),
-    STARTPAGE("SP", "Startpage", "https://www.startpage.com/sp/search?query={query}")
+enum class TrackingProtectionLevel {
+    STANDARD,
+    STRICT,
+    CUSTOM
 }
+
+@Serializable
+enum class DnsMode {
+    OFF,
+    AUTO,
+    CUSTOM
+}
+
+@Serializable
+enum class TranslatorProvider {
+    LOCAL_GECKO,
+    YANDEX,
+    GOOGLE
+}
+
+@Serializable
+enum class PermissionPolicy(val label: String) {
+    ASK("Спрашивать"),
+    ALLOW("Разрешить"),
+    BLOCK("Запретить")
+}
+
+@Serializable
+enum class AutoplayPolicy(val label: String) {
+    BLOCK_AUDIO("Блокировать звук"),
+    BLOCK_ALL("Блокировать всё"),
+    ALLOW("Разрешить")
+}
+
+@Serializable
+enum class HistoryClearRange(val label: String) {
+    LAST_HOUR("Последний час"),
+    TODAY("Сегодня"),
+    LAST_7_DAYS("Последние 7 дней"),
+    ALL_TIME("За всё время");
+
+    fun cutoffMillis(nowMillis: Long): Long {
+        return when (this) {
+            LAST_HOUR -> nowMillis - 3_600_000L
+            TODAY -> nowMillis - 86_400_000L
+            LAST_7_DAYS -> nowMillis - 7L * 86_400_000L
+            ALL_TIME -> 0L
+        }
+    }
+}
+
+@Serializable
+data class SearchEngineConfig(
+    val id: String,
+    val name: String,
+    val shortLabel: String,
+    val searchTemplate: String,
+    val enabled: Boolean = true,
+    val isBuiltIn: Boolean = false
+)
+
+@Serializable
+data class SearchSettings(
+    val defaultEngineId: String = "ddg_noai",
+    val engines: List<SearchEngineConfig> = RufoxDefaults.searchEngines,
+    val searchBookmarks: Boolean = true,
+    val searchHistory: Boolean = true
+) {
+    fun activeEngine(): SearchEngineConfig {
+        return engines.firstOrNull { it.id == defaultEngineId && it.enabled }
+            ?: engines.firstOrNull { it.enabled }
+            ?: RufoxDefaults.searchEngines.first()
+    }
+}
+
+@Serializable
+data class DnsConfig(
+    val mode: DnsMode = DnsMode.AUTO,
+    val customName: String = "Quad9",
+    val customUri: String = "https://dns.quad9.net/dns-query"
+)
+
+@Serializable
+data class SitePermissionsConfig(
+    val alwaysDesktopSite: Boolean = false,
+    val autoplay: AutoplayPolicy = AutoplayPolicy.BLOCK_AUDIO,
+    val camera: PermissionPolicy = PermissionPolicy.ASK,
+    val location: PermissionPolicy = PermissionPolicy.BLOCK,
+    val microphone: PermissionPolicy = PermissionPolicy.ASK,
+    val notifications: PermissionPolicy = PermissionPolicy.BLOCK,
+    val persistentStorage: PermissionPolicy = PermissionPolicy.ASK,
+    val crossSiteCookies: PermissionPolicy = PermissionPolicy.BLOCK,
+    val drmContent: PermissionPolicy = PermissionPolicy.ASK,
+    val deviceAppsAndServices: PermissionPolicy = PermissionPolicy.ASK,
+    val localNetworkDevices: PermissionPolicy = PermissionPolicy.BLOCK,
+    val exceptions: List<String> = emptyList()
+)
+
+@Serializable
+data class TranslatorConfig(
+    val provider: TranslatorProvider = TranslatorProvider.LOCAL_GECKO,
+    val targetLanguage: String = "Русский"
+)
+
+@Serializable
+data class DownloadConfig(
+    val askBeforeDownload: Boolean = true,
+    val externalManager: Boolean = false
+)
 
 @Serializable
 data class RufoxContainer(
@@ -75,6 +167,13 @@ data class RufoxTabGroup(
     val isPrivate: Boolean = false,
     val contextId: String? = null,
     val isCollapsed: Boolean = false
+)
+
+@Serializable
+data class PersistedSessionState(
+    val tabs: List<RufoxTab> = emptyList(),
+    val groups: List<RufoxTabGroup> = emptyList(),
+    val activeTabId: String? = null
 )
 
 @Serializable
@@ -121,23 +220,29 @@ data class MinistryCertConfig(
 @Serializable
 data class BrowserSettings(
     val themeMode: ThemeMode = ThemeMode.DARK,
-    val barLayout: BarLayout = BarLayout.DUAL_BOTTOM,
+    val darkSitesEnabled: Boolean = true,
     val tabsViewMode: TabsViewMode = TabsViewMode.LIST,
-    val searchEngine: SearchEngineId = SearchEngineId.DDG_NO_AI,
+    val search: SearchSettings = SearchSettings(),
+    val translator: TranslatorConfig = TranslatorConfig(),
     val homeTileScalePercent: Int = 100,
-    val syncHomeWithBookmarks: Boolean = true,
+    val syncHomeWithBookmarks: Boolean = false,
     val hapticsEnabled: Boolean = true,
     val collapseToolbarOnScroll: Boolean = true,
+    val swipeToolbarToSwitchTabs: Boolean = true,
     val httpsOnly: Boolean = true,
-    val strictTrackingProtection: Boolean = true,
+    val trackingLevel: TrackingProtectionLevel = TrackingProtectionLevel.STRICT,
+    val stripTrackingParams: Boolean = true,
     val blockIncognitoScreenshots: Boolean = true,
     val askExternalLinkMode: Boolean = true,
+    val dns: DnsConfig = DnsConfig(),
+    val sitePermissions: SitePermissionsConfig = SitePermissionsConfig(),
+    val downloads: DownloadConfig = DownloadConfig(),
     val ministryCert: MinistryCertConfig = MinistryCertConfig()
 )
 
 @Serializable
 data class RufoxBackupPayload(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 2,
     val exportedAtMillis: Long,
     val settings: BrowserSettings? = null,
     val containers: List<RufoxContainer> = emptyList(),
@@ -152,4 +257,19 @@ data class ImportPreviewStats(
     val newShortcuts: Int,
     val duplicatesSkipped: Int,
     val includesSettings: Boolean
+)
+
+data class ContextMenuData(
+    val linkUri: String?,
+    val srcUri: String?,
+    val title: String?,
+    val linkText: String?,
+    val isImage: Boolean,
+    val isVideo: Boolean
+)
+
+data class InstalledExtensionInfo(
+    val id: String,
+    val name: String,
+    val version: String
 )

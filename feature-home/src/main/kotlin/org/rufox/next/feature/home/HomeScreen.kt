@@ -1,17 +1,17 @@
 package org.rufox.next.feature.home
 
 import android.os.Build
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -28,11 +27,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -54,25 +52,21 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.rufox.next.core.design.LocalRufoxColors
 import org.rufox.next.core.design.RufoxCircleButton
 import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.design.RufoxPillButton
-import org.rufox.next.core.design.RufoxSectionLabel
 import org.rufox.next.core.design.RufoxSegmentedGroup
 import org.rufox.next.core.design.RufoxSegmentedRow
 import org.rufox.next.core.design.RufoxShapes
-import org.rufox.next.core.design.RufoxStatusPill
 import org.rufox.next.core.design.RufoxSwitchRow
-import org.rufox.next.core.design.StatusTone
 import org.rufox.next.core.design.rufoxPressScale
 import org.rufox.next.core.model.BrowserSettings
 import org.rufox.next.core.model.HomeFolder
 import org.rufox.next.core.model.HomeShortcut
-import org.rufox.next.core.model.MinistryCertPolicy
-import org.rufox.next.core.model.ThemeMode
 
 private sealed interface HomeTileItem {
     data class Site(val shortcut: HomeShortcut) : HomeTileItem
@@ -85,29 +79,26 @@ fun HomeScreen(
     settings: BrowserSettings,
     folders: List<HomeFolder>,
     shortcuts: List<HomeShortcut>,
-    modeLabel: String,
-    modeDotColor: Color,
     tabCount: Int,
     onOpenUrl: (String) -> Unit,
-    onCycleMode: () -> Unit,
     onCycleSearchEngine: () -> Unit,
     onOpenAddressInput: () -> Unit,
     onOpenTabs: () -> Unit,
     onOpenMenu: () -> Unit,
-    onOpenMinistrySettings: () -> Unit,
     onUpdateScale: (Int) -> Unit,
     onUpdateBookmarkSync: (Boolean) -> Unit,
     onMoveShortcutToFolder: (shortcutId: String, folderId: String?) -> Unit,
     onShiftShortcut: (shortcutId: String, delta: Int) -> Unit,
     onRemoveShortcut: (shortcutId: String) -> Unit,
+    onRemoveFolder: (folderId: String) -> Unit,
     onAddShortcut: (title: String, url: String) -> Unit,
     onAddFolder: (name: String) -> Unit
 ) {
     val view = LocalView.current
     val ext = LocalRufoxColors.current
-    var editMode by remember { mutableStateOf(false) }
     var openFolderId by remember { mutableStateOf<String?>(null) }
     var editingShortcut by remember { mutableStateOf<HomeShortcut?>(null) }
+    var editingFolder by remember { mutableStateOf<HomeFolder?>(null) }
     var showHomeSettings by remember { mutableStateOf(false) }
     var showAddDialog by remember { mutableStateOf(false) }
 
@@ -124,8 +115,7 @@ fun HomeScreen(
 
     val tileScale = (settings.homeTileScalePercent.coerceIn(50, 200)) / 100f
     val tileSizeDp = (60f * tileScale).coerceIn(46f, 78f).dp
-    val ministryActive = MinistryCertPolicy.isEnabled(settings.ministryCert)
-    val ministrySummary = MinistryCertPolicy.summary(settings.ministryCert)
+    val activeEngine = settings.search.activeEngine()
 
     val blurActive = openFolderId != null
     val contentModifier = if (blurActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -136,83 +126,44 @@ fun HomeScreen(
 
     Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         Column(modifier = contentModifier) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(ext.primarySoft),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Language,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Text(
+                    text = "Rufox",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+
             LazyVerticalGrid(
                 columns = GridCells.Fixed(4),
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .statusBarsPadding(),
+                    .fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.Bottom)
             ) {
-                item(span = { GridItemSpan(4) }) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.padding(bottom = 4.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(ext.primarySoft),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Shield,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = "Rufox",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = if (settings.themeMode == ThemeMode.AMOLED) "GeckoView · AMOLED" else "GeckoView · Compose M3E",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-
-                if (editMode) {
-                    item(span = { GridItemSpan(4) }) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(ext.primarySoft)
-                                .padding(horizontal = 14.dp, vertical = 10.dp)
-                        ) {
-                            Text(
-                                text = "Нажмите на ярлык, чтобы перенести в папку или сдвинуть",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
-
-                item(span = { GridItemSpan(4) }) {
-                    RufoxSectionLabel(
-                        text = if (settings.syncHomeWithBookmarks) "Избранное (из Закладок)" else "Ярлыки и папки",
-                        muted = true,
-                        trailing = {
-                            Text(
-                                text = "${settings.homeTileScalePercent}%",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    )
-                }
-
                 itemsIndexed(gridItems, key = { idx, item ->
                     when (item) {
                         is HomeTileItem.Site -> "site_${item.shortcut.id}"
@@ -227,15 +178,9 @@ fun HomeScreen(
                                 badgeText = item.shortcut.badgeText,
                                 badgeColor = Color(item.shortcut.colorArgb),
                                 tileSizeDp = tileSizeDp,
-                                editMode = editMode,
                                 hapticsEnabled = settings.hapticsEnabled,
-                                onClick = {
-                                    if (editMode) {
-                                        editingShortcut = item.shortcut
-                                    } else {
-                                        onOpenUrl(item.shortcut.url)
-                                    }
-                                }
+                                onClick = { onOpenUrl(item.shortcut.url) },
+                                onLongClick = { editingShortcut = item.shortcut }
                             )
                         }
                         is HomeTileItem.Folder -> {
@@ -243,9 +188,9 @@ fun HomeScreen(
                                 folder = item.folder,
                                 children = item.children,
                                 tileSizeDp = tileSizeDp,
-                                editMode = editMode,
                                 hapticsEnabled = settings.hapticsEnabled,
-                                onClick = { openFolderId = item.folder.id }
+                                onClick = { openFolderId = item.folder.id },
+                                onLongClick = { editingFolder = item.folder }
                             )
                         }
                         HomeTileItem.AddTile -> {
@@ -257,71 +202,20 @@ fun HomeScreen(
                         }
                     }
                 }
-
-                item(span = { GridItemSpan(4) }) {
-                    Spacer(Modifier.height(2.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RufoxShapes.Card)
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RufoxShapes.Card)
-                            .clickable {
-                                RufoxHaptics.tap(view, settings.hapticsEnabled)
-                                onOpenMinistrySettings()
-                            }
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "Защита без телеметрии",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "Минцифра: $ministrySummary",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        RufoxStatusPill(
-                            text = if (ministryActive) "Активно" else "Выкл",
-                            tone = if (ministryActive) StatusTone.OK else StatusTone.WARN
-                        )
-                    }
-                }
             }
 
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.End
             ) {
-                ModeChipButton(
-                    label = modeLabel,
-                    dotColor = modeDotColor,
-                    active = false,
-                    hapticsEnabled = settings.hapticsEnabled,
-                    onClick = onCycleMode
-                )
-                ModeChipButton(
-                    label = if (editMode) "Готово" else "Изменить",
-                    dotColor = null,
-                    active = editMode,
-                    hapticsEnabled = settings.hapticsEnabled,
-                    onClick = { editMode = !editMode }
-                )
-                Spacer(Modifier.weight(1f))
                 Box(
                     modifier = Modifier
                         .size(38.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainer)
                         .clickable {
                             RufoxHaptics.tap(view, settings.hapticsEnabled)
                             showHomeSettings = true
@@ -338,13 +232,12 @@ fun HomeScreen(
             }
 
             Surface(
-                color = MaterialTheme.colorScheme.surface,
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
                         .navigationBarsPadding()
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -356,28 +249,25 @@ fun HomeScreen(
                             .height(48.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.surfaceContainer)
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
                             .padding(start = 8.dp, end = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Box(
                             modifier = Modifier
                                 .testTag("home_engine_chip")
-                                .height(32.dp)
+                                .size(32.dp)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
                                 .clickable {
                                     RufoxHaptics.tap(view, settings.hapticsEnabled)
                                     onCycleSearchEngine()
-                                }
-                                .padding(horizontal = 10.dp),
+                                },
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = settings.searchEngine.shortLabel,
-                                style = MaterialTheme.typography.labelSmall,
+                                text = activeEngine.shortLabel.take(2),
+                                style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }
@@ -405,7 +295,7 @@ fun HomeScreen(
                         modifier = Modifier
                             .size(48.dp)
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .background(MaterialTheme.colorScheme.surfaceContainer)
                             .clickable {
                                 RufoxHaptics.tap(view, settings.hapticsEnabled)
                                 onOpenTabs()
@@ -455,7 +345,6 @@ fun HomeScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 24.dp)
-                        .border(1.dp, MaterialTheme.colorScheme.outline, RufoxShapes.Dialog)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -492,7 +381,7 @@ fun HomeScreen(
 
                         if (folderItems.isEmpty()) {
                             Text(
-                                text = "Папка пуста. Включите «Изменить» на главной и перенесите сюда ярлык.",
+                                text = "Папка пуста. Удерживайте любой ярлык на главной, чтобы перенести его сюда.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -508,15 +397,14 @@ fun HomeScreen(
                                             badgeText = sc.badgeText,
                                             badgeColor = Color(sc.colorArgb),
                                             tileSizeDp = 58.dp,
-                                            editMode = editMode,
                                             hapticsEnabled = settings.hapticsEnabled,
                                             onClick = {
                                                 openFolderId = null
-                                                if (editMode) {
-                                                    editingShortcut = sc
-                                                } else {
-                                                    onOpenUrl(sc.url)
-                                                }
+                                                onOpenUrl(sc.url)
+                                            },
+                                            onLongClick = {
+                                                openFolderId = null
+                                                editingShortcut = sc
                                             }
                                         )
                                     }
@@ -540,7 +428,6 @@ fun HomeScreen(
                     if (target.folderId != null) {
                         RufoxSegmentedRow(
                             title = "Вынести на главную",
-                            subtitle = "Убрать из папки в общий список",
                             shape = RufoxShapes.segmented(0, 2),
                             icon = Icons.Rounded.Folder,
                             onClick = {
@@ -549,11 +436,11 @@ fun HomeScreen(
                             }
                         )
                     } else {
+                        val total = folders.size + 3
                         folders.forEachIndexed { idx, folder ->
                             RufoxSegmentedRow(
                                 title = "В папку «${folder.name}»",
-                                subtitle = "Точный перенос без промахов",
-                                shape = RufoxShapes.segmented(idx, folders.size + 3),
+                                shape = RufoxShapes.segmented(idx, total),
                                 icon = Icons.Rounded.Folder,
                                 onClick = {
                                     onMoveShortcutToFolder(target.id, folder.id)
@@ -563,7 +450,7 @@ fun HomeScreen(
                         }
                         RufoxSegmentedRow(
                             title = "Сдвинуть левее",
-                            shape = RufoxShapes.segmented(folders.size, folders.size + 3),
+                            shape = RufoxShapes.segmented(folders.size, total),
                             onClick = {
                                 onShiftShortcut(target.id, -1)
                                 editingShortcut = null
@@ -571,7 +458,7 @@ fun HomeScreen(
                         )
                         RufoxSegmentedRow(
                             title = "Сдвинуть правее",
-                            shape = RufoxShapes.segmented(folders.size + 1, folders.size + 3),
+                            shape = RufoxShapes.segmented(folders.size + 1, total),
                             onClick = {
                                 onShiftShortcut(target.id, 1)
                                 editingShortcut = null
@@ -590,6 +477,29 @@ fun HomeScreen(
             },
             confirmButton = {
                 RufoxPillButton(text = "Готово", primary = false) { editingShortcut = null }
+            }
+        )
+    }
+
+    editingFolder?.let { folder ->
+        AlertDialog(
+            onDismissRequest = { editingFolder = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RufoxShapes.Dialog,
+            title = { Text(folder.name, style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Text(
+                    text = "Удалить папку? Ярлыки внутри неё вернутся на главную страницу.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            dismissButton = { RufoxPillButton(text = "Отмена", primary = false) { editingFolder = null } },
+            confirmButton = {
+                RufoxPillButton(text = "Удалить", primary = false, danger = true) {
+                    onRemoveFolder(folder.id)
+                    editingFolder = null
+                }
             }
         )
     }
@@ -636,7 +546,6 @@ fun HomeScreen(
                     }
                     RufoxSwitchRow(
                         title = "Синхронизация с Закладками",
-                        subtitle = "Единый источник вместо второй базы",
                         checked = settings.syncHomeWithBookmarks,
                         onCheckedChange = onUpdateBookmarkSync
                     )
@@ -723,117 +632,57 @@ fun HomeScreen(
     }
 }
 
-@Composable
-private fun ModeChipButton(
-    label: String,
-    dotColor: Color?,
-    active: Boolean,
-    hapticsEnabled: Boolean,
-    onClick: () -> Unit
-) {
-    val view = LocalView.current
-    val interactionSource = remember { MutableInteractionSource() }
-    Row(
-        modifier = Modifier
-            .defaultMinSize(minHeight = 36.dp)
-            .rufoxPressScale(interactionSource)
-            .clip(CircleShape)
-            .background(if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh)
-            .border(
-                width = if (active) 0.dp else 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant,
-                shape = CircleShape
-            )
-            .clickable(interactionSource = interactionSource, indication = null) {
-                RufoxHaptics.tap(view, hapticsEnabled)
-                onClick()
-            }
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        if (dotColor != null) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(dotColor)
-            )
-        }
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-            maxLines = 1
-        )
-    }
-}
-
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ShortcutTileView(
     label: String,
     badgeText: String,
     badgeColor: Color,
-    tileSizeDp: androidx.compose.ui.unit.Dp,
-    editMode: Boolean,
+    tileSizeDp: Dp,
     hapticsEnabled: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
 ) {
     val view = LocalView.current
     val interactionSource = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier
             .rufoxPressScale(interactionSource, pressedScale = 0.94f)
-            .clickable(interactionSource = interactionSource, indication = null) {
-                RufoxHaptics.tap(view, hapticsEnabled)
-                onClick()
-            },
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = {
+                    RufoxHaptics.tap(view, hapticsEnabled)
+                    onClick()
+                },
+                onLongClick = {
+                    RufoxHaptics.confirm(view, hapticsEnabled)
+                    onLongClick()
+                }
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Box(contentAlignment = Alignment.TopEnd) {
+        Box(
+            modifier = Modifier
+                .size(tileSizeDp)
+                .clip(RoundedCornerShape(19.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainer),
+            contentAlignment = Alignment.Center
+        ) {
             Box(
                 modifier = Modifier
-                    .size(tileSizeDp)
-                    .clip(RoundedCornerShape(19.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .border(
-                        width = if (editMode) 1.5.dp else 1.dp,
-                        color = if (editMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                        shape = RoundedCornerShape(19.dp)
-                    ),
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(badgeColor),
                 contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(badgeColor),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = badgeText.take(2),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                }
-            }
-            if (editMode) {
-                Box(
-                    modifier = Modifier
-                        .size(20.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Edit,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(11.dp)
-                    )
-                }
+                Text(
+                    text = badgeText.take(2),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
             }
         }
         Text(
@@ -847,24 +696,33 @@ private fun ShortcutTileView(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FolderTileView(
     folder: HomeFolder,
     children: List<HomeShortcut>,
-    tileSizeDp: androidx.compose.ui.unit.Dp,
-    editMode: Boolean,
+    tileSizeDp: Dp,
     hapticsEnabled: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
 ) {
     val view = LocalView.current
     val interactionSource = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier
             .rufoxPressScale(interactionSource, pressedScale = 0.94f)
-            .clickable(interactionSource = interactionSource, indication = null) {
-                RufoxHaptics.tap(view, hapticsEnabled)
-                onClick()
-            },
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = {
+                    RufoxHaptics.tap(view, hapticsEnabled)
+                    onClick()
+                },
+                onLongClick = {
+                    RufoxHaptics.confirm(view, hapticsEnabled)
+                    onLongClick()
+                }
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -872,12 +730,7 @@ private fun FolderTileView(
             modifier = Modifier
                 .size(tileSizeDp)
                 .clip(RoundedCornerShape(19.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .border(
-                    width = if (editMode) 1.5.dp else 1.dp,
-                    color = if (editMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                    shape = RoundedCornerShape(19.dp)
-                )
+                .background(MaterialTheme.colorScheme.surfaceContainer)
                 .padding(8.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -924,7 +777,7 @@ private fun FolderTileView(
 
 @Composable
 private fun AddTileView(
-    tileSizeDp: androidx.compose.ui.unit.Dp,
+    tileSizeDp: Dp,
     hapticsEnabled: Boolean,
     onClick: () -> Unit
 ) {
@@ -944,8 +797,7 @@ private fun AddTileView(
             modifier = Modifier
                 .size(tileSizeDp)
                 .clip(RoundedCornerShape(19.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(19.dp)),
+                .background(MaterialTheme.colorScheme.surfaceContainer),
             contentAlignment = Alignment.Center
         ) {
             Icon(

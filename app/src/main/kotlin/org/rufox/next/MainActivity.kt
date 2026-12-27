@@ -16,6 +16,7 @@ import kotlinx.coroutines.launch
 import org.rufox.next.core.gecko.RufoxGeckoRuntime
 import org.rufox.next.core.gecko.RufoxTabController
 import org.rufox.next.core.model.BrowserSettings
+import org.rufox.next.core.model.ContextMenuData
 import org.rufox.next.core.model.RufoxHistoryItem
 import org.rufox.next.core.storage.RufoxPreferencesRepository
 import org.rufox.next.core.storage.StoredBrowserData
@@ -26,6 +27,7 @@ class MainActivity : ComponentActivity() {
 
     private var pendingExternalUrl by mutableStateOf<String?>(null)
     private var launchAction by mutableStateOf<String?>(null)
+    private var pendingContextMenu by mutableStateOf<ContextMenuData?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -33,18 +35,29 @@ class MainActivity : ComponentActivity() {
 
         repository = RufoxPreferencesRepository(applicationContext)
         val runtime = RufoxGeckoRuntime.getOrCreate(applicationContext, BrowserSettings())
-        tabController = RufoxTabController(runtime = runtime) { url, title, contextId ->
-            lifecycleScope.launch {
-                repository.addHistoryEntry(
-                    RufoxHistoryItem(
-                        url = url,
-                        title = title,
-                        visitedAt = System.currentTimeMillis(),
-                        contextId = contextId
+        tabController = RufoxTabController(
+            runtime = runtime,
+            onHistoryVisit = { url, title, contextId ->
+                lifecycleScope.launch {
+                    repository.addHistoryEntry(
+                        RufoxHistoryItem(
+                            url = url,
+                            title = title,
+                            visitedAt = System.currentTimeMillis(),
+                            contextId = contextId
+                        )
                     )
-                )
+                }
+            },
+            onContextMenu = { data ->
+                pendingContextMenu = data
+            },
+            onPersistSession = { session ->
+                lifecycleScope.launch {
+                    repository.saveSession(session)
+                }
             }
-        }
+        )
 
         handleIntent(intent)
 
@@ -56,15 +69,24 @@ class MainActivity : ComponentActivity() {
                 RufoxGeckoRuntime.applyRuntimeSettings(runtime, stored.settings)
             }
 
+            LaunchedEffect(stored.isLoaded) {
+                if (stored.isLoaded) {
+                    tabController.restorePersistedSession(stored.savedSession)
+                }
+            }
+
             RufoxAppRoot(
+                runtime = runtime,
                 stored = stored,
                 engineState = engineState,
                 repository = repository,
                 tabController = tabController,
                 pendingExternalUrl = pendingExternalUrl,
                 launchAction = launchAction,
+                contextMenuData = pendingContextMenu,
                 onClearExternalUrl = { pendingExternalUrl = null },
                 onClearLaunchAction = { launchAction = null },
+                onClearContextMenu = { pendingContextMenu = null },
                 onUpdateSecureScreen = { secure ->
                     if (secure) {
                         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)

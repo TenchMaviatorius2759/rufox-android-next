@@ -9,13 +9,15 @@ import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
+import org.rufox.next.core.model.ContextMenuData
+import org.rufox.next.core.model.PersistedSessionState
 import org.rufox.next.core.model.RufoxDefaults
 import org.rufox.next.core.model.RufoxTab
 import org.rufox.next.core.model.RufoxTabGroup
 import org.rufox.next.core.model.RufoxTabGroupName
-import org.rufox.next.core.model.SearchEngineId
-import org.rufox.next.core.model.TabPartitionLogic
 import org.rufox.next.core.model.RufoxUrlResolver
+import org.rufox.next.core.model.SearchEngineConfig
+import org.rufox.next.core.model.TabPartitionLogic
 import java.util.UUID
 
 data class BrowserEngineState(
@@ -32,19 +34,48 @@ data class BrowserEngineState(
 
 class RufoxTabController(
     private val runtime: GeckoRuntime,
-    private val onHistoryVisit: (url: String, title: String, contextId: String?) -> Unit
+    private val onHistoryVisit: (url: String, title: String, contextId: String?) -> Unit,
+    private val onContextMenu: (ContextMenuData) -> Unit,
+    private val onPersistSession: (PersistedSessionState) -> Unit
 ) {
     private val sessions = LinkedHashMap<String, GeckoSession>()
     private val _state = MutableStateFlow(BrowserEngineState())
     val state: StateFlow<BrowserEngineState> = _state.asStateFlow()
+    private var restored = false
 
-    fun getSession(tabId: String?): GeckoSession? = tabId?.let { sessions[it] }
+    fun getSession(tabId: String?): GeckoSession? {
+        if (tabId == null) return null
+        val existing = sessions[tabId]
+        if (existing != null) return existing
+        val tab = _state.value.tabs.firstOrNull { it.id == tabId } ?: return null
+        val created = createAndAttachSession(tab)
+        sessions[tabId] = created
+        created.open(runtime)
+        if (tab.url.isNotBlank() && tab.url != "about:blank") {
+            created.loadUri(tab.url)
+        }
+        return created
+    }
+
+    fun restorePersistedSession(saved: PersistedSessionState) {
+        if (restored) return
+        restored = true
+        if (saved.tabs.isEmpty() || _state.value.tabs.isNotEmpty()) return
+        val prunedGroups = TabPartitionLogic.pruneEmptyGroups(saved.tabs, saved.groups)
+        val activeId = saved.activeTabId?.takeIf { id -> saved.tabs.any { it.id == id } } ?: saved.tabs.lastOrNull()?.id
+        _state.value = BrowserEngineState(
+            tabs = saved.tabs,
+            groups = prunedGroups,
+            activeTabId = activeId
+        )
+    }
 
     fun openNewTab(
         url: String,
         isPrivate: Boolean = false,
         contextId: String? = null,
         groupId: String? = null,
+        desktopMode: Boolean = false,
         select: Boolean = true
     ): RufoxTab {
         val tabId = UUID.randomUUID().toString()
@@ -55,6 +86,7 @@ class RufoxTabController(
             isPrivate = isPrivate,
             contextId = if (isPrivate) null else contextId,
             groupId = groupId,
+            isDesktopMode = desktopMode,
             isSecure = url.startsWith("https://"),
             createdAt = System.currentTimeMillis()
         )
@@ -65,37 +97,41 @@ class RufoxTabController(
             session.loadUri(url)
         }
         _state.update { cur ->
-            val nextTabs = cur.tabs + tab
             cur.copy(
-                tabs = nextTabs,
+                tabs = cur.tabs + tab,
                 activeTabId = if (select) tabId else cur.activeTabId
             )
         }
         if (select) {
             updateSessionActivity(tabId)
         }
+        persistCurrent()
         return tab
     }
 
     fun selectTab(tabId: String) {
         if (_state.value.tabs.none { it.id == tabId }) return
+        getSession(tabId)
         _state.update { it.copy(activeTabId = tabId) }
         updateSessionActivity(tabId)
+        persistCurrent()
     }
 
     fun loadInActiveOrNew(
         rawInput: String,
-        engine: SearchEngineId,
+        engine: SearchEngineConfig,
         isPrivate: Boolean,
-        contextId: String?
+        contextId: String?,
+        desktopMode: Boolean = false
     ) {
         val resolved = RufoxUrlResolver.resolveInput(rawInput, engine)
         val current = _state.value.activeTab
         if (current != null && current.isPrivate == isPrivate && current.contextId == (if (isPrivate) null else contextId)) {
-            sessions[current.id]?.loadUri(resolved)
+            getSession(current.id)?.loadUri(resolved)
             updateTab(current.id) { it.copy(url = resolved, isLoading = true) }
+            persistCurrent()
         } else {
-            openNewTab(url = resolved, isPrivate = isPrivate, contextId = contextId, select = true)
+            openNewTab(url = resolved, isPrivate = isPrivate, contextId = contextId, desktopMode = desktopMode, select = true)
         }
     }
 
@@ -115,7 +151,7 @@ class RufoxTabController(
 
     fun reloadOrStop() {
         val active = _state.value.activeTab ?: return
-        val session = sessions[active.id] ?: return
+        val session = getSession(active.id) ?: return
         if (active.isLoading) {
             session.stop()
         } else {
@@ -126,19 +162,18 @@ class RufoxTabController(
     fun toggleDesktopModeForActiveTab(): Boolean {
         val active = _state.value.activeTab ?: return false
         val next = !active.isDesktopMode
-        val session = sessions[active.id] ?: return false
-        session.settings.userAgentMode = if (next) {
-            GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
-        } else {
-            GeckoSessionSettings.USER_AGENT_MODE_MOBILE
-        }
-        session.settings.viewportMode = if (next) {
-            GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
-        } else {
-            GeckoSessionSettings.VIEWPORT_MODE_MOBILE
-        }
+        val session = getSession(active.id) ?: return false
+        session.settings.setUserAgentMode(
+            if (next) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+            else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+        )
+        session.settings.setViewportMode(
+            if (next) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+            else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+        )
         updateTab(active.id) { it.copy(isDesktopMode = next) }
         session.reload()
+        persistCurrent()
         return next
     }
 
@@ -152,6 +187,19 @@ class RufoxTabController(
         if (nextIndex !in ordered.indices) return false
         selectTab(ordered[nextIndex].id)
         return true
+    }
+
+    fun moveTabOrder(tabId: String, delta: Int) {
+        _state.update { cur ->
+            val list = cur.tabs.toMutableList()
+            val idx = list.indexOfFirst { it.id == tabId }
+            val nextIdx = idx + delta
+            if (idx !in list.indices || nextIdx !in list.indices) return@update cur
+            val item = list.removeAt(idx)
+            list.add(nextIdx, item)
+            cur.copy(tabs = list)
+        }
+        persistCurrent()
     }
 
     fun closeTab(tabId: String) {
@@ -172,6 +220,31 @@ class RufoxTabController(
             activeTabId = nextActiveId
         )
         updateSessionActivity(nextActiveId)
+        persistCurrent()
+    }
+
+    fun createGroupForTab(tabId: String): RufoxTabGroup? {
+        val cur = _state.value
+        val targetTab = cur.tabs.firstOrNull { it.id == tabId } ?: return null
+        val existingNames = cur.groups.map { it.title }.toSet()
+        val title = RufoxTabGroupName.suggestFromUrls(listOf(targetTab.url), existingNames)
+        val color = RufoxDefaults.groupPalette[cur.groups.size % RufoxDefaults.groupPalette.size]
+        val group = RufoxTabGroup(
+            id = UUID.randomUUID().toString(),
+            title = title,
+            colorArgb = color,
+            isPrivate = targetTab.isPrivate,
+            contextId = targetTab.contextId
+        )
+        _state.update { stateNow ->
+            val nextTabs = stateNow.tabs.map { if (it.id == targetTab.id) it.copy(groupId = group.id) else it }
+            stateNow.copy(
+                tabs = nextTabs,
+                groups = TabPartitionLogic.pruneEmptyGroups(nextTabs, stateNow.groups + group)
+            )
+        }
+        persistCurrent()
+        return group
     }
 
     fun createGroupFromActiveOrFirst(isPrivate: Boolean, contextId: String?): RufoxTabGroup? {
@@ -180,30 +253,15 @@ class RufoxTabController(
         val candidates = TabPartitionLogic.tabsInPartition(cur.tabs, isPrivate, effectiveContext)
             .filter { it.groupId == null }
         val targetTab = candidates.firstOrNull { it.id == cur.activeTabId } ?: candidates.firstOrNull() ?: return null
-        val existingNames = cur.groups.map { it.title }.toSet()
-        val title = RufoxTabGroupName.suggestFromUrls(listOf(targetTab.url), existingNames)
-        val color = RufoxDefaults.groupPalette[cur.groups.size % RufoxDefaults.groupPalette.size]
-        val group = RufoxTabGroup(
-            id = UUID.randomUUID().toString(),
-            title = title,
-            colorArgb = color,
-            isPrivate = isPrivate,
-            contextId = effectiveContext
-        )
-        _state.update { stateNow ->
-            stateNow.copy(
-                tabs = stateNow.tabs.map { if (it.id == targetTab.id) it.copy(groupId = group.id) else it },
-                groups = stateNow.groups + group
-            )
-        }
-        return group
+        return createGroupForTab(targetTab.id)
     }
 
-    fun addTabToGroup(tabId: String, groupId: String) {
+    fun addTabToGroup(tabId: String, groupId: String?) {
         _state.update { cur ->
             val updatedTabs = cur.tabs.map { if (it.id == tabId) it.copy(groupId = groupId) else it }
             cur.copy(tabs = updatedTabs, groups = TabPartitionLogic.pruneEmptyGroups(updatedTabs, cur.groups))
         }
+        persistCurrent()
     }
 
     fun renameGroup(groupId: String, newTitle: String) {
@@ -212,12 +270,14 @@ class RufoxTabController(
         _state.update { cur ->
             cur.copy(groups = cur.groups.map { if (it.id == groupId) it.copy(title = clean) else it })
         }
+        persistCurrent()
     }
 
     fun toggleGroupCollapsed(groupId: String) {
         _state.update { cur ->
             cur.copy(groups = cur.groups.map { if (it.id == groupId) it.copy(isCollapsed = !it.isCollapsed) else it })
         }
+        persistCurrent()
     }
 
     fun ungroup(groupId: String) {
@@ -225,6 +285,7 @@ class RufoxTabController(
             val nextTabs = cur.tabs.map { if (it.groupId == groupId) it.copy(groupId = null) else it }
             cur.copy(tabs = nextTabs, groups = cur.groups.filterNot { it.id == groupId })
         }
+        persistCurrent()
     }
 
     fun deleteGroupAndTabs(groupId: String) {
@@ -239,30 +300,31 @@ class RufoxTabController(
             activeTabId = nextActive
         )
         updateSessionActivity(nextActive)
-    }
-
-    fun closeAllPrivateTabs() {
-        val cur = _state.value
-        val privateIds = cur.tabs.filter { it.isPrivate }.map { it.id }.toSet()
-        privateIds.forEach { sessions.remove(it)?.close() }
-        val remaining = cur.tabs.filterNot { it.isPrivate }
-        val nextActive = if (cur.activeTabId in privateIds) remaining.lastOrNull()?.id else cur.activeTabId
-        _state.value = cur.copy(
-            tabs = remaining,
-            groups = cur.groups.filterNot { it.isPrivate },
-            activeTabId = nextActive
-        )
-        updateSessionActivity(nextActive)
+        persistCurrent()
     }
 
     fun releaseAll() {
+        persistCurrent()
         sessions.values.forEach { it.close() }
         sessions.clear()
     }
 
+    private fun persistCurrent() {
+        val cur = _state.value
+        onPersistSession(
+            PersistedSessionState(
+                tabs = cur.tabs.filterNot { it.isPrivate },
+                groups = cur.groups.filterNot { it.isPrivate },
+                activeTabId = cur.activeTabId
+            )
+        )
+    }
+
     private fun updateSessionActivity(activeId: String?) {
         sessions.forEach { (id, session) ->
-            session.setActive(id == activeId)
+            if (session.isOpen) {
+                session.setActive(id == activeId)
+            }
         }
     }
 
@@ -270,6 +332,37 @@ class RufoxTabController(
         _state.update { cur ->
             cur.copy(tabs = cur.tabs.map { if (it.id == tabId) transform(it) else it })
         }
+    }
+
+    private fun registerUnopenedChildTab(
+        uri: String,
+        isPrivate: Boolean,
+        contextId: String?,
+        groupId: String?,
+        desktopMode: Boolean
+    ): GeckoSession {
+        val tabId = UUID.randomUUID().toString()
+        val tab = RufoxTab(
+            id = tabId,
+            url = uri,
+            title = RufoxUrlResolver.extractHost(uri).ifEmpty { "Новая вкладка" },
+            isPrivate = isPrivate,
+            contextId = if (isPrivate) null else contextId,
+            groupId = groupId,
+            isDesktopMode = desktopMode,
+            isSecure = uri.startsWith("https://"),
+            createdAt = System.currentTimeMillis()
+        )
+        val session = createAndAttachSession(tab)
+        sessions[tabId] = session
+        _state.update { cur ->
+            cur.copy(
+                tabs = cur.tabs + tab,
+                activeTabId = tabId
+            )
+        }
+        persistCurrent()
+        return session
     }
 
     private fun createAndAttachSession(tab: RufoxTab): GeckoSession {
@@ -300,6 +393,7 @@ class RufoxTabController(
                 val latest = _state.value.tabs.firstOrNull { it.id == tabId }
                 if (latest != null && !latest.isPrivate && success) {
                     onHistoryVisit(latest.url, latest.title, latest.contextId)
+                    persistCurrent()
                 }
             }
 
@@ -321,6 +415,26 @@ class RufoxTabController(
                     updateTab(tabId) { it.copy(title = title) }
                 }
             }
+
+            override fun onContextMenu(
+                session: GeckoSession,
+                screenX: Int,
+                screenY: Int,
+                element: GeckoSession.ContentDelegate.ContextElement
+            ) {
+                if (element.linkUri != null || element.srcUri != null) {
+                    onContextMenu(
+                        ContextMenuData(
+                            linkUri = element.linkUri,
+                            srcUri = element.srcUri,
+                            title = element.title ?: element.altText,
+                            linkText = element.linkText,
+                            isImage = element.type == GeckoSession.ContentDelegate.ContextElement.TYPE_IMAGE,
+                            isVideo = element.type == GeckoSession.ContentDelegate.ContextElement.TYPE_VIDEO
+                        )
+                    )
+                }
+            }
         }
 
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
@@ -338,6 +452,7 @@ class RufoxTabController(
                             title = if (current.title == "Новая вкладка") fallbackTitle else current.title
                         )
                     }
+                    persistCurrent()
                 }
             }
 
@@ -358,14 +473,14 @@ class RufoxTabController(
 
             override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession> {
                 val parent = _state.value.tabs.firstOrNull { it.id == tabId }
-                val child = openNewTab(
-                    url = uri,
+                val unopenedChild = registerUnopenedChildTab(
+                    uri = uri,
                     isPrivate = parent?.isPrivate ?: false,
                     contextId = parent?.contextId,
                     groupId = parent?.groupId,
-                    select = true
+                    desktopMode = parent?.isDesktopMode ?: false
                 )
-                return GeckoResult.fromValue(requireNotNull(sessions[child.id]))
+                return GeckoResult.fromValue(unopenedChild)
             }
         }
 

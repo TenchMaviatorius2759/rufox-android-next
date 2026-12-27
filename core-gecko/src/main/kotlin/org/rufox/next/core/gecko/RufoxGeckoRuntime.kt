@@ -4,8 +4,12 @@ import android.content.Context
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
+import org.mozilla.geckoview.WebExtension
 import org.rufox.next.core.model.BrowserSettings
+import org.rufox.next.core.model.DnsMode
+import org.rufox.next.core.model.InstalledExtensionInfo
 import org.rufox.next.core.model.ThemeMode
+import org.rufox.next.core.model.TrackingProtectionLevel
 
 object RufoxGeckoRuntime {
     @Volatile
@@ -25,39 +29,94 @@ object RufoxGeckoRuntime {
             if (settings.httpsOnly) GeckoRuntimeSettings.HTTPS_ONLY
             else GeckoRuntimeSettings.HTTPS_ONLY_PRIVATE
         )
+        when (settings.dns.mode) {
+            DnsMode.OFF -> rs.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_OFF)
+            DnsMode.AUTO -> rs.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_FIRST)
+            DnsMode.CUSTOM -> {
+                if (settings.dns.customUri.startsWith("https://")) {
+                    rs.setTrustedRecursiveResolverUri(settings.dns.customUri)
+                    rs.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_ONLY)
+                } else {
+                    rs.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_FIRST)
+                }
+            }
+        }
         val cb = rs.contentBlocking
+        val strict = settings.trackingLevel == TrackingProtectionLevel.STRICT
         cb.setEnhancedTrackingProtectionLevel(
-            if (settings.strictTrackingProtection) ContentBlocking.EtpLevel.STRICT
-            else ContentBlocking.EtpLevel.DEFAULT
+            if (strict) ContentBlocking.EtpLevel.STRICT else ContentBlocking.EtpLevel.DEFAULT
         )
         cb.setAntiTracking(
-            if (settings.strictTrackingProtection) ContentBlocking.AntiTracking.STRICT
-            else ContentBlocking.AntiTracking.DEFAULT
+            if (strict) ContentBlocking.AntiTracking.STRICT else ContentBlocking.AntiTracking.DEFAULT
         )
-        cb.setQueryParameterStrippingEnabled(settings.strictTrackingProtection)
+        cb.setQueryParameterStrippingEnabled(settings.stripTrackingParams)
         cb.setQueryParameterStrippingPrivateBrowsingEnabled(true)
     }
 
+    fun listInstalledExtensions(
+        runtime: GeckoRuntime,
+        onResult: (List<InstalledExtensionInfo>) -> Unit
+    ) {
+        runtime.webExtensionController.list().accept(
+            { list ->
+                val mapped = list.orEmpty().map { ext: WebExtension ->
+                    InstalledExtensionInfo(
+                        id = ext.id,
+                        name = ext.metaData.name ?: ext.id,
+                        version = ext.metaData.version
+                    )
+                }
+                onResult(mapped)
+            },
+            { onResult(emptyList()) }
+        )
+    }
+
+    fun installExtensionFromUri(
+        runtime: GeckoRuntime,
+        uri: String,
+        onSuccess: (InstalledExtensionInfo) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        runtime.webExtensionController.install(uri).accept(
+            { ext ->
+                if (ext != null) {
+                    onSuccess(
+                        InstalledExtensionInfo(
+                            id = ext.id,
+                            name = ext.metaData.name ?: ext.id,
+                            version = ext.metaData.version
+                        )
+                    )
+                } else {
+                    onError("Не удалось установить расширение")
+                }
+            },
+            { err ->
+                onError(err?.localizedMessage ?: "Ошибка установки расширения")
+            }
+        )
+    }
+
     private fun createRuntime(appContext: Context, settings: BrowserSettings): GeckoRuntime {
+        val strict = settings.trackingLevel == TrackingProtectionLevel.STRICT
         val cbSettings = ContentBlocking.Settings.Builder()
             .antiTracking(
-                if (settings.strictTrackingProtection) ContentBlocking.AntiTracking.STRICT
-                else ContentBlocking.AntiTracking.DEFAULT
+                if (strict) ContentBlocking.AntiTracking.STRICT else ContentBlocking.AntiTracking.DEFAULT
             )
             .enhancedTrackingProtectionLevel(
-                if (settings.strictTrackingProtection) ContentBlocking.EtpLevel.STRICT
-                else ContentBlocking.EtpLevel.DEFAULT
+                if (strict) ContentBlocking.EtpLevel.STRICT else ContentBlocking.EtpLevel.DEFAULT
             )
             .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
             .cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
             .cookiePurging(true)
             .strictSocialTrackingProtection(true)
-            .queryParameterStrippingEnabled(settings.strictTrackingProtection)
+            .queryParameterStrippingEnabled(settings.stripTrackingParams)
             .queryParameterStrippingPrivateBrowsingEnabled(true)
             .safeBrowsing(ContentBlocking.SafeBrowsing.NONE)
             .build()
 
-        val runtimeSettings = GeckoRuntimeSettings.Builder()
+        val builder = GeckoRuntimeSettings.Builder()
             .locales(arrayOf("ru-RU", "en-US"))
             .contentBlocking(cbSettings)
             .globalPrivacyControlEnabled(true)
@@ -73,9 +132,19 @@ object RufoxGeckoRuntime {
                 if (settings.httpsOnly) GeckoRuntimeSettings.HTTPS_ONLY
                 else GeckoRuntimeSettings.HTTPS_ONLY_PRIVATE
             )
-            .build()
 
-        return GeckoRuntime.create(appContext, runtimeSettings)
+        when (settings.dns.mode) {
+            DnsMode.OFF -> builder.trustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_OFF)
+            DnsMode.AUTO -> builder.trustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_FIRST)
+            DnsMode.CUSTOM -> {
+                if (settings.dns.customUri.startsWith("https://")) {
+                    builder.trustedRecursiveResolverUri(settings.dns.customUri)
+                    builder.trustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_ONLY)
+                }
+            }
+        }
+
+        return GeckoRuntime.create(appContext, builder.build())
     }
 
     private fun toGeckoColorScheme(mode: ThemeMode): Int {
