@@ -73,5 +73,8 @@ class DomainLogicTest {
         assertFalse(RufoxUrlResolver.isSafeNavigableUrl("moz-extension://1234/options.html"))
         assertTrue(RufoxGeckoPrefsCatalog.specs.size >= 15)
         assertTrue(RufoxGeckoPrefsCatalog.telemetryKeys.isNotEmpty())
+        val hostPerms = SiteHostPermissions(camera = PermissionPolicy.ALLOW, notifications = PermissionPolicy.BLOCK)
+        assertEquals(2, hostPerms.overrideCount())
+        assertEquals(0, SiteHostPermissions().overrideCount())
     }
 }

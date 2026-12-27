@@ -22,7 +22,8 @@ import java.util.concurrent.ConcurrentHashMap
 class RufoxDownloadManager(
     private val context: Context,
     private val repository: RufoxPreferencesRepository,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    private val onDownloadNotification: (RufoxDownloadItem) -> Unit = {}
 ) {
     private val activeJobs = ConcurrentHashMap<String, Job>()
 
@@ -48,6 +49,7 @@ class RufoxDownloadManager(
         )
         val job = scope.launch(Dispatchers.IO) {
             repository.upsertDownload(initial)
+            onDownloadNotification(initial)
             var mediaUri: Uri? = null
             var connection: HttpURLConnection? = null
             try {
@@ -91,14 +93,14 @@ class RufoxDownloadManager(
                             val now = System.currentTimeMillis()
                             if (now - lastReportMs >= 250L) {
                                 lastReportMs = now
-                                repository.upsertDownload(
-                                    initial.copy(
-                                        totalBytes = expectedTotal,
-                                        downloadedBytes = downloaded,
-                                        status = DownloadStatus.IN_PROGRESS,
-                                        contentUri = mediaUri.toString()
-                                    )
+                                val progressItem = initial.copy(
+                                    totalBytes = expectedTotal,
+                                    downloadedBytes = downloaded,
+                                    status = DownloadStatus.IN_PROGRESS,
+                                    contentUri = mediaUri.toString()
                                 )
+                                repository.upsertDownload(progressItem)
+                                onDownloadNotification(progressItem)
                             }
                         }
                         output.flush()
@@ -109,21 +111,25 @@ class RufoxDownloadManager(
                     put(MediaStore.Downloads.IS_PENDING, 0)
                 }
                 resolver.update(mediaUri, doneValues, null, null)
-                repository.upsertDownload(
-                    initial.copy(
-                        totalBytes = if (expectedTotal > 0L) expectedTotal else downloaded,
-                        downloadedBytes = downloaded,
-                        status = DownloadStatus.COMPLETED,
-                        contentUri = mediaUri.toString()
-                    )
+                val completedItem = initial.copy(
+                    totalBytes = if (expectedTotal > 0L) expectedTotal else downloaded,
+                    downloadedBytes = downloaded,
+                    status = DownloadStatus.COMPLETED,
+                    contentUri = mediaUri.toString()
                 )
+                repository.upsertDownload(completedItem)
+                onDownloadNotification(completedItem)
             } catch (cancelled: CancellationException) {
                 mediaUri?.let { runCatching { context.contentResolver.delete(it, null, null) } }
-                repository.upsertDownload(initial.copy(status = DownloadStatus.CANCELLED))
+                val cancelledItem = initial.copy(status = DownloadStatus.CANCELLED)
+                repository.upsertDownload(cancelledItem)
+                onDownloadNotification(cancelledItem)
                 throw cancelled
             } catch (_: Throwable) {
                 mediaUri?.let { runCatching { context.contentResolver.delete(it, null, null) } }
-                repository.upsertDownload(initial.copy(status = DownloadStatus.FAILED))
+                val failedItem = initial.copy(status = DownloadStatus.FAILED)
+                repository.upsertDownload(failedItem)
+                onDownloadNotification(failedItem)
             } finally {
                 runCatching { body?.close() }
                 runCatching { connection?.disconnect() }

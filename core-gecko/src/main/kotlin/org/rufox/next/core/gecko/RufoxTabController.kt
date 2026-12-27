@@ -9,10 +9,12 @@ import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.MediaSession
 import org.mozilla.geckoview.WebResponse
 import org.rufox.next.core.model.AutoplayPolicy
 import org.rufox.next.core.model.BrowserSettings
 import org.rufox.next.core.model.ContextMenuData
+import org.rufox.next.core.model.MediaPlaybackState
 import org.rufox.next.core.model.MinistryCertPolicy
 import org.rufox.next.core.model.PermissionPolicy
 import org.rufox.next.core.model.PersistedSessionState
@@ -60,12 +62,15 @@ class RufoxTabController(
     private val onHistoryVisit: (url: String, title: String, contextId: String?) -> Unit,
     private val onContextMenu: (ContextMenuData) -> Unit,
     private val onExternalDownload: (PendingDownloadRequest) -> Unit,
+    private val onMediaPlaybackChanged: (MediaPlaybackState) -> Unit = {},
     private val onPersistSession: (PersistedSessionState) -> Unit
 ) {
     private val sessions = LinkedHashMap<String, GeckoSession>()
     private val _state = MutableStateFlow(BrowserEngineState())
     val state: StateFlow<BrowserEngineState> = _state.asStateFlow()
     private var restored = false
+    private var activeMediaSession: MediaSession? = null
+    private var currentMediaState: MediaPlaybackState = MediaPlaybackState()
 
     fun getSession(tabId: String?): GeckoSession? {
         if (tabId == null) return null
@@ -350,6 +355,11 @@ class RufoxTabController(
     fun closeTab(tabId: String) {
         val cur = _state.value
         val target = cur.tabs.firstOrNull { it.id == tabId } ?: return
+        if (currentMediaState.tabId == tabId) {
+            activeMediaSession = null
+            currentMediaState = MediaPlaybackState()
+            onMediaPlaybackChanged(currentMediaState)
+        }
         sessions.remove(tabId)?.close()
         val remaining = cur.tabs.filterNot { it.id == tabId }
         val prunedGroups = TabPartitionLogic.pruneEmptyGroups(remaining, cur.groups)
@@ -448,6 +458,44 @@ class RufoxTabController(
         persistCurrent()
     }
 
+    fun closeAllPrivateTabs() {
+        val cur = _state.value
+        val privateIds = cur.tabs.filter { it.isPrivate }.map { it.id }.toSet()
+        if (privateIds.isEmpty()) return
+        if (currentMediaState.tabId in privateIds) {
+            activeMediaSession = null
+            currentMediaState = MediaPlaybackState()
+            onMediaPlaybackChanged(currentMediaState)
+        }
+        privateIds.forEach { id -> sessions.remove(id)?.close() }
+        val remaining = cur.tabs.filterNot { it.id in privateIds }
+        val nextActive = if (cur.activeTabId in privateIds) remaining.lastOrNull()?.id else cur.activeTabId
+        _state.value = cur.copy(
+            tabs = remaining,
+            groups = TabPartitionLogic.pruneEmptyGroups(remaining, cur.groups.filterNot { it.isPrivate }),
+            activeTabId = nextActive
+        )
+        updateSessionActivity(nextActive)
+        persistCurrent()
+    }
+
+    fun toggleActiveMediaPlayPause() {
+        val media = activeMediaSession ?: return
+        if (currentMediaState.isPlaying) {
+            media.pause()
+        } else {
+            media.play()
+        }
+    }
+
+    fun stopActiveMedia() {
+        val media = activeMediaSession
+        activeMediaSession = null
+        currentMediaState = MediaPlaybackState()
+        onMediaPlaybackChanged(currentMediaState)
+        media?.stop()
+    }
+
     fun persistNow() {
         persistCurrent()
     }
@@ -536,30 +584,54 @@ class RufoxTabController(
         }
         val cfg = settingsProvider().sitePermissions
         val host = RufoxUrlResolver.extractHost(perm.uri)
+        val hostOverride = if (host.isNotEmpty()) cfg.hostOverrides[host] else null
         val isException = host.isNotEmpty() && cfg.exceptions.any { rule ->
             val clean = MinistryCertPolicy.normalizeInput(rule)
             clean.isNotEmpty() && (host == clean || host.endsWith(".$clean"))
         }
-        if (isException) {
-            return GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
-        }
+        val effectiveAutoplay = hostOverride?.autoplay ?: cfg.autoplay
         return when (perm.permission) {
-            GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION -> policyToGeckoValue(cfg.location)
-            GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION -> policyToGeckoValue(cfg.notifications)
-            GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE -> policyToGeckoValue(cfg.persistentStorage)
-            GeckoSession.PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS -> policyToGeckoValue(cfg.drmContent)
-            GeckoSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS -> policyToGeckoValue(cfg.crossSiteCookies)
-            GeckoSession.PermissionDelegate.PERMISSION_LOCAL_DEVICE_ACCESS -> policyToGeckoValue(cfg.deviceAppsAndServices)
-            GeckoSession.PermissionDelegate.PERMISSION_LOCAL_NETWORK_ACCESS -> policyToGeckoValue(cfg.localNetworkDevices)
-            GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE -> when (cfg.autoplay) {
+            GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION -> {
+                val p = hostOverride?.location ?: if (isException) PermissionPolicy.ALLOW else cfg.location
+                policyToGeckoValue(p)
+            }
+            GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION -> {
+                val p = hostOverride?.notifications ?: if (isException) PermissionPolicy.ALLOW else cfg.notifications
+                policyToGeckoValue(p)
+            }
+            GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE -> {
+                val p = hostOverride?.persistentStorage ?: if (isException) PermissionPolicy.ALLOW else cfg.persistentStorage
+                policyToGeckoValue(p)
+            }
+            GeckoSession.PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS -> {
+                val p = hostOverride?.drmContent ?: if (isException) PermissionPolicy.ALLOW else cfg.drmContent
+                policyToGeckoValue(p)
+            }
+            GeckoSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS -> {
+                val p = hostOverride?.crossSiteCookies ?: if (isException) PermissionPolicy.ALLOW else cfg.crossSiteCookies
+                policyToGeckoValue(p)
+            }
+            GeckoSession.PermissionDelegate.PERMISSION_LOCAL_DEVICE_ACCESS -> {
+                val p = hostOverride?.deviceAppsAndServices ?: if (isException) PermissionPolicy.ALLOW else cfg.deviceAppsAndServices
+                policyToGeckoValue(p)
+            }
+            GeckoSession.PermissionDelegate.PERMISSION_LOCAL_NETWORK_ACCESS -> {
+                val p = hostOverride?.localNetworkDevices ?: if (isException) PermissionPolicy.ALLOW else cfg.localNetworkDevices
+                policyToGeckoValue(p)
+            }
+            GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE -> when (effectiveAutoplay) {
                 AutoplayPolicy.ALLOW -> GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
                 AutoplayPolicy.BLOCK_AUDIO, AutoplayPolicy.BLOCK_ALL -> GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
             }
-            GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE -> when (cfg.autoplay) {
+            GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE -> when (effectiveAutoplay) {
                 AutoplayPolicy.BLOCK_ALL -> GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
                 AutoplayPolicy.ALLOW, AutoplayPolicy.BLOCK_AUDIO -> GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
             }
-            else -> GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT
+            else -> if (isException) {
+                GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+            } else {
+                GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT
+            }
         }
     }
 
@@ -619,6 +691,73 @@ class RufoxTabController(
         }
         val session = GeckoSession(settingsBuilder.build())
         val tabId = tab.id
+
+        session.mediaSessionDelegate = object : MediaSession.Delegate {
+            override fun onActivated(session: GeckoSession, mediaSession: MediaSession) {
+                activeMediaSession = mediaSession
+                val currentTab = _state.value.tabs.firstOrNull { it.id == tabId }
+                val tabTitle = currentTab?.title ?: "Медиа"
+                val host = currentTab?.let { RufoxUrlResolver.extractHost(it.url) }.orEmpty()
+                currentMediaState = MediaPlaybackState(
+                    tabId = tabId,
+                    title = tabTitle,
+                    artist = host,
+                    isPlaying = true,
+                    isActive = true
+                )
+                onMediaPlaybackChanged(currentMediaState)
+            }
+
+            override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) {
+                if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
+                    activeMediaSession = null
+                    currentMediaState = MediaPlaybackState()
+                    onMediaPlaybackChanged(currentMediaState)
+                }
+            }
+
+            override fun onMetadata(
+                session: GeckoSession,
+                mediaSession: MediaSession,
+                meta: MediaSession.Metadata
+            ) {
+                if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
+                    val currentTab = _state.value.tabs.firstOrNull { it.id == tabId }
+                    val metaTitle = meta.title?.takeIf { it.isNotBlank() } ?: currentTab?.title ?: currentMediaState.title
+                    val metaArtist = meta.artist?.takeIf { it.isNotBlank() }
+                        ?: currentTab?.let { RufoxUrlResolver.extractHost(it.url) }
+                        ?: currentMediaState.artist
+                    currentMediaState = currentMediaState.copy(
+                        tabId = tabId,
+                        title = metaTitle,
+                        artist = metaArtist,
+                        isActive = true
+                    )
+                    onMediaPlaybackChanged(currentMediaState)
+                }
+            }
+
+            override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
+                activeMediaSession = mediaSession
+                currentMediaState = currentMediaState.copy(tabId = tabId, isPlaying = true, isActive = true)
+                onMediaPlaybackChanged(currentMediaState)
+            }
+
+            override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
+                if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
+                    currentMediaState = currentMediaState.copy(isPlaying = false, isActive = true)
+                    onMediaPlaybackChanged(currentMediaState)
+                }
+            }
+
+            override fun onStop(session: GeckoSession, mediaSession: MediaSession) {
+                if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
+                    activeMediaSession = null
+                    currentMediaState = MediaPlaybackState()
+                    onMediaPlaybackChanged(currentMediaState)
+                }
+            }
+        }
 
         session.permissionDelegate = object : GeckoSession.PermissionDelegate {
             override fun onContentPermissionRequest(

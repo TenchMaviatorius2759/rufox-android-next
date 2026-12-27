@@ -181,6 +181,7 @@ fun RufoxAppRoot(
     onClearContextMenu: () -> Unit,
     onClearExtensionPrompt: () -> Unit,
     onClearPendingDownload: (closeStream: Boolean) -> Unit,
+    onOpenSystemNotifications: () -> Unit,
     onUpdateSecureScreen: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
@@ -373,6 +374,18 @@ fun RufoxAppRoot(
                 backStack.add(AppRoute.Home)
                 addressEditorInitialText = ""
                 addressEditorOpen = true
+                onClearLaunchAction()
+            }
+            MainActivity.ACTION_OPEN_DOWNLOADS -> {
+                restoredRouteApplied = true
+                navigate(AppRoute.Settings(SettingsDestination.DOWNLOADS_LIST))
+                onClearLaunchAction()
+            }
+            MainActivity.ACTION_OPEN_BROWSER -> {
+                restoredRouteApplied = true
+                if (engineState.activeTabId != null) {
+                    navigate(AppRoute.Browser)
+                }
                 onClearLaunchAction()
             }
         }
@@ -829,6 +842,7 @@ fun RufoxAppRoot(
                                         settings = stored.settings,
                                         listState = listState,
                                         onNavigate = { target -> navigate(AppRoute.Settings(target)) },
+                                        onOpenSystemNotifications = onOpenSystemNotifications,
                                         onUpdateSettings = { transform -> scope.launch { repository.updateSettings(transform) } },
                                         onBack = { navigateBack() }
                                     )
@@ -1401,7 +1415,8 @@ fun RufoxAppRoot(
                 tab = activeTab,
                 trackingLabel = trackingLabel,
                 trackingEnabledOnSite = trackingOnSite,
-                ministrySummary = MinistryCertPolicy.summary(stored.settings.ministryCert),
+                sitePermissions = stored.settings.sitePermissions,
+                ministryConfig = stored.settings.ministryCert,
                 hapticsEnabled = stored.settings.hapticsEnabled,
                 onDismiss = { siteInfoOpen = false },
                 onToggleTrackingForSite = { enable ->
@@ -1429,8 +1444,36 @@ fun RufoxAppRoot(
                         }
                     }
                 },
-                onOpenPermissions = { navigate(AppRoute.Settings(SettingsDestination.SITE_PERMISSIONS)) },
-                onOpenMinistry = { navigate(AppRoute.Settings(SettingsDestination.MINISTRY)) }
+                onUpdateHostPermissions = { host, updated ->
+                    scope.launch {
+                        repository.updateSettings { cur ->
+                            val nextMap = cur.sitePermissions.hostOverrides.toMutableMap()
+                            if (updated == null) {
+                                nextMap.remove(host)
+                            } else {
+                                nextMap[host] = updated
+                            }
+                            cur.copy(sitePermissions = cur.sitePermissions.copy(hostOverrides = nextMap))
+                        }
+                    }
+                },
+                onToggleMinistryHost = { host, enable ->
+                    scope.launch {
+                        repository.updateSettings { cur ->
+                            val nextList = if (enable) {
+                                when (val res = MinistryCertPolicy.validateNewDomain(host, cur.ministryCert)) {
+                                    is MinistryCertPolicy.DomainValidation.Valid -> cur.ministryCert.customDomains + res.normalized
+                                    is MinistryCertPolicy.DomainValidation.Invalid -> cur.ministryCert.customDomains
+                                }
+                            } else {
+                                cur.ministryCert.customDomains.filterNot { MinistryCertPolicy.normalizeInput(it) == host }
+                            }
+                            cur.copy(ministryCert = cur.ministryCert.copy(customDomains = nextList))
+                        }
+                    }
+                },
+                onOpenGlobalPermissions = { navigate(AppRoute.Settings(SettingsDestination.SITE_PERMISSIONS)) },
+                onOpenGlobalMinistry = { navigate(AppRoute.Settings(SettingsDestination.MINISTRY)) }
             )
         }
 

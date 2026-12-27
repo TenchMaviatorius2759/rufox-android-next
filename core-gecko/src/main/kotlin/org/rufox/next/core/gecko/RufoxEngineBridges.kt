@@ -4,7 +4,6 @@ import android.os.Handler
 import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONObject
-import org.mozilla.geckoview.ExperimentalGeckoViewApi
 import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.WebExtension
@@ -36,7 +35,6 @@ object RufoxDarkModeBridge {
     @Volatile
     private var disabledHosts: List<String> = emptyList()
 
-    @OptIn(ExperimentalGeckoViewApi::class)
     fun syncSettings(runtime: GeckoRuntime, settings: BrowserSettings) {
         recolorEnabled = settings.darkSitesEnabled
         disabledHosts = settings.darkSitesExceptions
@@ -276,7 +274,6 @@ object RufoxCookieBridge {
     }
 }
 
-@OptIn(ExperimentalGeckoViewApi::class)
 object RufoxGeckoPrefsBridge {
     fun enforceZeroTelemetry() {
         RufoxGeckoPrefsCatalog.telemetryKeys.forEach { key ->

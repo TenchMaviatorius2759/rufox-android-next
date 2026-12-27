@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
@@ -145,6 +146,7 @@ fun SettingsHubScreen(
         SearchableSettingEntry("Разрешения сайтов", "Конфиденциальность", Icons.Rounded.Tune) { onNavigate(SettingsDestination.SITE_PERMISSIONS) },
         SearchableSettingEntry("Параметры защиты от отслеживания", "Конфиденциальность", Icons.Rounded.Security) { onNavigate(SettingsDestination.TRACKING_PROTECTION) },
         SearchableSettingEntry("Настройка DNS", "Конфиденциальность", Icons.Rounded.Dns) { onNavigate(SettingsDestination.DNS) },
+        SearchableSettingEntry("Группы уведомлений", "Конфиденциальность", Icons.Rounded.Notifications) { onNavigate(SettingsDestination.PRIVACY_SECTION) },
         SearchableSettingEntry("Только HTTPS", "Конфиденциальность", Icons.Rounded.Security) { onNavigate(SettingsDestination.PRIVACY_SECTION) },
         SearchableSettingEntry("Режим открытия ссылок", "Конфиденциальность", Icons.Rounded.Language) { onNavigate(SettingsDestination.PRIVACY_SECTION) },
         SearchableSettingEntry("Снимки экрана в приватном просмотре", "Конфиденциальность", RufoxIcons.IncognitoMask) { onNavigate(SettingsDestination.PRIVACY_SECTION) },
@@ -340,6 +342,7 @@ fun PrivacySectionScreen(
     settings: BrowserSettings,
     listState: LazyListState = rememberLazyListState(),
     onNavigate: (SettingsDestination) -> Unit,
+    onOpenSystemNotifications: () -> Unit,
     onUpdateSettings: ((BrowserSettings) -> BrowserSettings) -> Unit,
     onBack: () -> Unit
 ) {
@@ -355,7 +358,7 @@ fun PrivacySectionScreen(
                 RufoxSegmentedGroup {
                     RufoxSegmentedRow(
                         title = "Сертификаты Минцифры",
-                        shape = RufoxShapes.segmented(0, 4),
+                        shape = RufoxShapes.segmented(0, 5),
                         icon = Icons.Rounded.Shield,
                         showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
@@ -363,7 +366,7 @@ fun PrivacySectionScreen(
                     )
                     RufoxSegmentedRow(
                         title = "Разрешения сайтов",
-                        shape = RufoxShapes.segmented(1, 4),
+                        shape = RufoxShapes.segmented(1, 5),
                         icon = Icons.Rounded.Tune,
                         showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
@@ -371,7 +374,7 @@ fun PrivacySectionScreen(
                     )
                     RufoxSegmentedRow(
                         title = "Параметры защиты от отслеживания",
-                        shape = RufoxShapes.segmented(2, 4),
+                        shape = RufoxShapes.segmented(2, 5),
                         icon = Icons.Rounded.Security,
                         showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
@@ -379,11 +382,20 @@ fun PrivacySectionScreen(
                     )
                     RufoxSegmentedRow(
                         title = "Настройка DNS",
-                        shape = RufoxShapes.segmented(3, 4),
+                        shape = RufoxShapes.segmented(3, 5),
                         icon = Icons.Rounded.Dns,
                         showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { onNavigate(SettingsDestination.DNS) }
+                    )
+                    RufoxSegmentedRow(
+                        title = "Группы уведомлений",
+                        subtitle = "Медиа, приватные вкладки, загрузки, сайты",
+                        shape = RufoxShapes.segmented(4, 5),
+                        icon = Icons.Rounded.Notifications,
+                        showChevron = true,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onClick = onOpenSystemNotifications
                     )
                 }
 

@@ -1,12 +1,15 @@
 package org.rufox.next
 
+import android.Manifest
 import android.content.Intent
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -23,6 +26,7 @@ import org.rufox.next.core.gecko.RufoxGeckoRuntime
 import org.rufox.next.core.gecko.RufoxTabController
 import org.rufox.next.core.model.BrowserSettings
 import org.rufox.next.core.model.ContextMenuData
+import org.rufox.next.core.model.MediaPlaybackState
 import org.rufox.next.core.model.PendingExtensionInstallPrompt
 import org.rufox.next.core.model.RufoxHistoryItem
 import org.rufox.next.core.model.ThemeMode
@@ -45,15 +49,31 @@ class MainActivity : ComponentActivity() {
     private var pendingDownload by mutableStateOf<PendingDownloadRequest?>(null)
     private var extensionsRevision by mutableIntStateOf(0)
     private var popupRouteRequest by mutableIntStateOf(0)
+    private var notifPermissionRequested: Boolean = false
+
+    private val requestNotificationPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         window.decorView.setBackgroundColor(Color.parseColor("#15141A"))
 
+        RufoxNotificationHub.ensureChannels(applicationContext)
+
         repository = RufoxPreferencesRepository(applicationContext)
-        downloadManager = RufoxDownloadManager(applicationContext, repository, lifecycleScope)
+        downloadManager = RufoxDownloadManager(
+            context = applicationContext,
+            repository = repository,
+            scope = lifecycleScope,
+            onDownloadNotification = { item ->
+                requestPostNotificationsIfNeeded()
+                RufoxNotificationHub.updateDownloadNotification(applicationContext, item)
+            }
+        )
         val runtime = RufoxGeckoRuntime.getOrCreate(applicationContext, BrowserSettings())
+        RufoxNotificationHub.attachWebNotificationDelegate(applicationContext, runtime)
         RufoxGeckoRuntime.registerExtensionPromptDelegate(runtime) { prompt ->
             pendingExtensionPrompt = prompt
         }
@@ -93,12 +113,27 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             },
+            onMediaPlaybackChanged = { mediaState ->
+                if (mediaState.isActive) {
+                    requestPostNotificationsIfNeeded()
+                }
+                RufoxNotificationHub.updateMediaNotification(applicationContext, mediaState)
+            },
             onPersistSession = { session ->
                 lifecycleScope.launch {
                     repository.saveSession(session)
                 }
             }
         )
+        RufoxNotificationHub.onMediaToggle = {
+            runOnUiThread { tabController.toggleActiveMediaPlayPause() }
+        }
+        RufoxNotificationHub.onMediaStop = {
+            runOnUiThread { tabController.stopActiveMedia() }
+        }
+        RufoxNotificationHub.onCloseAllPrivateTabs = {
+            runOnUiThread { tabController.closeAllPrivateTabs() }
+        }
         RufoxGeckoRuntime.setExtensionActionCallbacks(
             onBadgeUpdated = { extensionsRevision += 1 },
             onCreatePopupSession = { title ->
@@ -112,11 +147,19 @@ class MainActivity : ComponentActivity() {
         setContent {
             val stored by repository.data.collectAsStateWithLifecycle(initialValue = StoredBrowserData())
             val engineState by tabController.state.collectAsStateWithLifecycle()
+            val privateTabCount = engineState.tabs.count { it.isPrivate }
 
             LaunchedEffect(Unit) {
                 repository.ensureSchemaMigrated()
                 RufoxGeckoPrefsBridge.enforceZeroTelemetry()
                 RufoxCookieBridge.ensureInstalled(runtime)
+            }
+
+            LaunchedEffect(privateTabCount) {
+                if (privateTabCount > 0) {
+                    requestPostNotificationsIfNeeded()
+                }
+                RufoxNotificationHub.updatePrivateTabsNotification(applicationContext, privateTabCount)
             }
 
             LaunchedEffect(stored.settings) {
@@ -162,6 +205,9 @@ class MainActivity : ComponentActivity() {
                     }
                     pendingDownload = null
                 },
+                onOpenSystemNotifications = {
+                    RufoxNotificationHub.openSystemNotificationSettings(this@MainActivity)
+                },
                 onUpdateSecureScreen = { secure ->
                     if (secure) {
                         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -188,10 +234,26 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         runCatching { pendingDownload?.body?.close() }
-        if (isFinishing && ::tabController.isInitialized) {
-            tabController.releaseAll()
+        if (isFinishing) {
+            RufoxNotificationHub.updateMediaNotification(applicationContext, MediaPlaybackState())
+            RufoxNotificationHub.updatePrivateTabsNotification(applicationContext, 0)
+            if (::tabController.isInitialized) {
+                tabController.releaseAll()
+            }
         }
         super.onDestroy()
+    }
+
+    private fun requestPostNotificationsIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !notifPermissionRequested &&
+            !RufoxNotificationHub.hasNotificationPermission(this)
+        ) {
+            notifPermissionRequested = true
+            runOnUiThread {
+                runCatching { requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS) }
+            }
+        }
     }
 
     private fun handleIntent(intent: Intent?) {
@@ -203,7 +265,7 @@ class MainActivity : ComponentActivity() {
                     pendingExternalUrl = uri
                 }
             }
-            ACTION_NEW_TAB, ACTION_NEW_PRIVATE_TAB -> {
+            ACTION_NEW_TAB, ACTION_NEW_PRIVATE_TAB, ACTION_OPEN_DOWNLOADS, ACTION_OPEN_BROWSER -> {
                 launchAction = intent.action
             }
         }
@@ -212,5 +274,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val ACTION_NEW_TAB: String = "org.rufox.next.ACTION_NEW_TAB"
         const val ACTION_NEW_PRIVATE_TAB: String = "org.rufox.next.ACTION_NEW_PRIVATE_TAB"
+        const val ACTION_OPEN_DOWNLOADS: String = "org.rufox.next.ACTION_OPEN_DOWNLOADS"
+        const val ACTION_OPEN_BROWSER: String = "org.rufox.next.ACTION_OPEN_BROWSER"
     }
 }

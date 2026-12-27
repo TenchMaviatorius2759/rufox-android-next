@@ -238,10 +238,11 @@ fun ExtensionDetailScreen(
     val optionsUrl = extension.optionsPageUrl
     val homeUrl = extension.homepageUrl
     val badge = extension.badgeText
-    val dateLabel = remember(extension.installedAtMillis, extension.updateDate) {
+    val updateDate = extension.updateDate
+    val dateLabel = remember(extension.installedAtMillis, updateDate) {
         when {
             extension.installedAtMillis > 0L -> formatDateTime(extension.installedAtMillis)
-            !extension.updateDate.isNullOrBlank() -> extension.updateDate
+            !updateDate.isNullOrBlank() -> updateDate
             else -> "Не указана"
         }
     }

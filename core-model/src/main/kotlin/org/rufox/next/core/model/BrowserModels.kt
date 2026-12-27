@@ -125,6 +125,35 @@ data class DnsConfig(
 )
 
 @Serializable
+data class SiteHostPermissions(
+    val autoplay: AutoplayPolicy? = null,
+    val camera: PermissionPolicy? = null,
+    val location: PermissionPolicy? = null,
+    val microphone: PermissionPolicy? = null,
+    val notifications: PermissionPolicy? = null,
+    val persistentStorage: PermissionPolicy? = null,
+    val crossSiteCookies: PermissionPolicy? = null,
+    val drmContent: PermissionPolicy? = null,
+    val deviceAppsAndServices: PermissionPolicy? = null,
+    val localNetworkDevices: PermissionPolicy? = null
+) {
+    fun overrideCount(): Int {
+        return listOf(
+            autoplay,
+            camera,
+            location,
+            microphone,
+            notifications,
+            persistentStorage,
+            crossSiteCookies,
+            drmContent,
+            deviceAppsAndServices,
+            localNetworkDevices
+        ).count { it != null }
+    }
+}
+
+@Serializable
 data class SitePermissionsConfig(
     val alwaysDesktopSite: Boolean = false,
     val autoplay: AutoplayPolicy = AutoplayPolicy.BLOCK_AUDIO,
@@ -137,7 +166,8 @@ data class SitePermissionsConfig(
     val drmContent: PermissionPolicy = PermissionPolicy.ASK,
     val deviceAppsAndServices: PermissionPolicy = PermissionPolicy.ASK,
     val localNetworkDevices: PermissionPolicy = PermissionPolicy.BLOCK,
-    val exceptions: List<String> = emptyList()
+    val exceptions: List<String> = emptyList(),
+    val hostOverrides: Map<String, SiteHostPermissions> = emptyMap()
 )
 
 @Serializable
@@ -408,4 +438,12 @@ data class GeckoPrefState(
     val boolValue: Boolean = spec.defaultBool,
     val intValue: Int = spec.defaultInt,
     val isModified: Boolean = false
+)
+
+data class MediaPlaybackState(
+    val tabId: String = "",
+    val title: String = "",
+    val artist: String = "",
+    val isPlaying: Boolean = false,
+    val isActive: Boolean = false
 )
