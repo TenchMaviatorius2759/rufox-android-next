@@ -18,12 +18,16 @@ import org.rufox.next.core.gecko.RufoxTabController
 import org.rufox.next.core.model.BrowserSettings
 import org.rufox.next.core.model.ContextMenuData
 import org.rufox.next.core.model.RufoxHistoryItem
+import org.rufox.next.core.model.SitePermissionsConfig
 import org.rufox.next.core.storage.RufoxPreferencesRepository
 import org.rufox.next.core.storage.StoredBrowserData
 
 class MainActivity : ComponentActivity() {
     private lateinit var repository: RufoxPreferencesRepository
     private lateinit var tabController: RufoxTabController
+
+    @Volatile
+    private var currentPermissions: SitePermissionsConfig = SitePermissionsConfig()
 
     private var pendingExternalUrl by mutableStateOf<String?>(null)
     private var launchAction by mutableStateOf<String?>(null)
@@ -37,6 +41,7 @@ class MainActivity : ComponentActivity() {
         val runtime = RufoxGeckoRuntime.getOrCreate(applicationContext, BrowserSettings())
         tabController = RufoxTabController(
             runtime = runtime,
+            sitePermissionsProvider = { currentPermissions },
             onHistoryVisit = { url, title, contextId ->
                 lifecycleScope.launch {
                     repository.addHistoryEntry(
@@ -66,6 +71,7 @@ class MainActivity : ComponentActivity() {
             val engineState by tabController.state.collectAsStateWithLifecycle()
 
             LaunchedEffect(stored.settings) {
+                currentPermissions = stored.settings.sitePermissions
                 RufoxGeckoRuntime.applyRuntimeSettings(runtime, stored.settings)
             }
 
@@ -98,6 +104,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStop() {
+        super.onStop()
+        if (::tabController.isInitialized) {
+            tabController.persistNow()
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -105,7 +118,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (isFinishing) {
+        if (isFinishing && ::tabController.isInitialized) {
             tabController.releaseAll()
         }
         super.onDestroy()

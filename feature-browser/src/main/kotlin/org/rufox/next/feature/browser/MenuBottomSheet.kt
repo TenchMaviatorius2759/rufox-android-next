@@ -22,10 +22,12 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -67,7 +69,8 @@ fun RufoxMenuBottomSheet(
     onShareUrl: (String) -> Unit,
     onToggleBookmark: () -> Unit,
     onToggleDesktopTab: () -> Unit,
-    onOpenInContainer: () -> Unit,
+    onTranslatePage: () -> Unit,
+    onFindInPage: () -> Unit,
     onOpenBookmarks: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit
@@ -106,7 +109,7 @@ fun RufoxMenuBottomSheet(
                         .clip(RufoxShapes.Card)
                         .background(MaterialTheme.colorScheme.surfaceContainer)
                         .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Column(
                         modifier = Modifier
@@ -132,11 +135,11 @@ fun RufoxMenuBottomSheet(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        SiteInlineChip(
+                        SiteInlineIconChip(
                             icon = Icons.Rounded.ContentCopy,
-                            label = "Копировать",
+                            contentDescription = "Копировать",
                             active = false,
                             onClick = {
                                 RufoxHaptics.tap(view, hapticsEnabled)
@@ -145,9 +148,9 @@ fun RufoxMenuBottomSheet(
                             },
                             modifier = Modifier.weight(1f)
                         )
-                        SiteInlineChip(
+                        SiteInlineIconChip(
                             icon = Icons.Rounded.Share,
-                            label = "Поделиться",
+                            contentDescription = "Поделиться",
                             active = false,
                             onClick = {
                                 RufoxHaptics.tap(view, hapticsEnabled)
@@ -156,9 +159,9 @@ fun RufoxMenuBottomSheet(
                             },
                             modifier = Modifier.weight(1f)
                         )
-                        SiteInlineChip(
+                        SiteInlineIconChip(
                             icon = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                            label = if (isBookmarked) "Сохранено" else "В закладки",
+                            contentDescription = if (isBookmarked) "Удалить из закладок" else "В закладки",
                             active = isBookmarked,
                             onClick = {
                                 RufoxHaptics.confirm(view, hapticsEnabled)
@@ -174,9 +177,9 @@ fun RufoxMenuBottomSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                MenuToolTile(
+                MenuToolIconTile(
                     icon = Icons.Rounded.DesktopWindows,
-                    label = "Версия ПК",
+                    contentDescription = "Версия ПК",
                     active = activeTab?.isDesktopMode == true,
                     onClick = {
                         RufoxHaptics.tap(view, hapticsEnabled)
@@ -185,14 +188,25 @@ fun RufoxMenuBottomSheet(
                     },
                     modifier = Modifier.weight(1f)
                 )
-                MenuToolTile(
-                    icon = Icons.Rounded.GridView,
-                    label = "В контейнер",
-                    active = activeTab?.contextId != null,
+                MenuToolIconTile(
+                    icon = Icons.Rounded.Translate,
+                    contentDescription = "Перевести",
+                    active = false,
                     onClick = {
                         RufoxHaptics.tap(view, hapticsEnabled)
-                        onOpenInContainer()
                         onDismiss()
+                        onTranslatePage()
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                MenuToolIconTile(
+                    icon = Icons.Rounded.Search,
+                    contentDescription = "Найти на странице",
+                    active = false,
+                    onClick = {
+                        RufoxHaptics.tap(view, hapticsEnabled)
+                        onDismiss()
+                        onFindInPage()
                     },
                     modifier = Modifier.weight(1f)
                 )
@@ -409,71 +423,53 @@ fun RufoxSiteInfoSheet(
 }
 
 @Composable
-private fun SiteInlineChip(
+private fun SiteInlineIconChip(
     icon: ImageVector,
-    label: String,
+    contentDescription: String,
     active: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val ext = LocalRufoxColors.current
-    Row(
+    Box(
         modifier = modifier
-            .height(38.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .height(44.dp)
+            .clip(RoundedCornerShape(14.dp))
             .background(if (active) ext.primarySoft else MaterialTheme.colorScheme.surfaceContainerLow)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = null,
+            contentDescription = contentDescription,
             tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(15.dp)
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            modifier = Modifier.size(20.dp)
         )
     }
 }
 
 @Composable
-private fun MenuToolTile(
+private fun MenuToolIconTile(
     icon: ImageVector,
-    label: String,
+    contentDescription: String,
     active: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val ext = LocalRufoxColors.current
-    Column(
+    Box(
         modifier = modifier
-            .height(64.dp)
+            .height(54.dp)
             .clip(RufoxShapes.Tile)
             .background(if (active) ext.primarySoft else MaterialTheme.colorScheme.surfaceContainer)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = null,
+            contentDescription = contentDescription,
             tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(20.dp)
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            modifier = Modifier.size(22.dp)
         )
     }
 }
@@ -487,7 +483,7 @@ private fun LibraryCard(
 ) {
     Row(
         modifier = modifier
-            .height(52.dp)
+            .height(54.dp)
             .clip(RufoxShapes.Tile)
             .background(MaterialTheme.colorScheme.surfaceContainer)
             .clickable(onClick = onClick)

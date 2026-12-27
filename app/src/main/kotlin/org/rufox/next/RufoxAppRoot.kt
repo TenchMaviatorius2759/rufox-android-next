@@ -60,9 +60,13 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.GeckoRuntime
 import org.rufox.next.core.design.RufoxCircleButton
 import org.rufox.next.core.design.RufoxPillButton
@@ -156,6 +160,9 @@ fun RufoxAppRoot(
     var sideDrawerOpen by remember { mutableStateOf(false) }
     var addressEditorOpen by remember { mutableStateOf(false) }
     var siteInfoOpen by remember { mutableStateOf(false) }
+    var findBarOpen by remember { mutableStateOf(false) }
+    var findQuery by remember { mutableStateOf("") }
+    var findMatchText by remember { mutableStateOf("") }
     var containerPickerUrl by remember { mutableStateOf<String?>(null) }
 
     var pendingExportPassword by remember { mutableStateOf<String?>(null) }
@@ -164,6 +171,7 @@ fun RufoxAppRoot(
     var parsedImportPayload by remember { mutableStateOf<RufoxBackupPayload?>(null) }
     var importPreviewStats by remember { mutableStateOf<ImportPreviewStats?>(null) }
     var backupStatus by remember { mutableStateOf<String?>(null) }
+    var cookieStatus by remember { mutableStateOf<String?>(null) }
 
     var installedExtensions by remember { mutableStateOf<List<InstalledExtensionInfo>>(emptyList()) }
     var extensionStatus by remember { mutableStateOf<String?>(null) }
@@ -231,10 +239,15 @@ fun RufoxAppRoot(
 
     fun openUrlInContext(rawInput: String, isPrivate: Boolean, contextId: String?) {
         val resolved = RufoxUrlResolver.resolveInput(rawInput, activeEngine)
+        val effectiveContextId = when {
+            isPrivate -> null
+            contextId != null -> contextId
+            else -> RufoxUrlResolver.findAutoContainerId(resolved, stored.containers)
+        }
         tabController.openNewTab(
             url = resolved,
             isPrivate = isPrivate,
-            contextId = contextId,
+            contextId = effectiveContextId,
             desktopMode = stored.settings.sitePermissions.alwaysDesktopSite,
             select = true
         )
@@ -274,6 +287,8 @@ fun RufoxAppRoot(
     val createBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
+        val passwordCopy = pendingExportPassword
+        pendingExportPassword = null
         if (uri != null) {
             val payload = RufoxBackupPayload(
                 exportedAtMillis = System.currentTimeMillis(),
@@ -283,42 +298,54 @@ fun RufoxAppRoot(
                 homeShortcuts = stored.homeShortcuts,
                 bookmarks = stored.bookmarks
             )
-            runCatching {
-                val outJson = RufoxBackupCrypto.exportToJson(payload, pendingExportPassword)
-                context.contentResolver.openOutputStream(uri)?.use { stream ->
-                    stream.write(outJson.toByteArray(StandardCharsets.UTF_8))
+            backupStatus = "Шифрование и экспорт…"
+            scope.launch {
+                runCatching {
+                    val outJson = withContext(Dispatchers.Default) {
+                        RufoxBackupCrypto.exportToJson(payload, passwordCopy)
+                    }
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { stream ->
+                            stream.write(outJson.toByteArray(StandardCharsets.UTF_8))
+                        } ?: error("Не удалось записать файл")
+                    }
+                    backupStatus = if (passwordCopy.isNullOrEmpty()) "Экспорт завершён (JSON)" else "Экспорт завершён (AES-256-GCM)"
+                }.onFailure {
+                    backupStatus = "Ошибка экспорта: ${it.localizedMessage}"
                 }
-                backupStatus = if (pendingExportPassword.isNullOrEmpty()) "Экспорт завершён (JSON)" else "Экспорт завершён (AES-256-GCM)"
-            }.onFailure {
-                backupStatus = "Ошибка экспорта: ${it.localizedMessage}"
             }
         }
-        pendingExportPassword = null
     }
 
     val openBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                val raw = context.contentResolver.openInputStream(uri)?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }
-                    ?: error("Пустой файл")
-                if (RufoxBackupCrypto.isEncryptedBackup(raw)) {
-                    pendingRawImportJson = raw
-                    needsImportPassword = true
-                } else {
-                    val payload = RufoxBackupCrypto.importFromJson(raw, null)
-                    parsedImportPayload = payload
-                    importPreviewStats = RufoxBackupCrypto.computeImportPreview(
-                        incoming = payload,
-                        existingBookmarks = stored.bookmarks,
-                        existingFolders = stored.homeFolders,
-                        existingShortcuts = stored.homeShortcuts
-                    )
-                    backupStatus = null
+            scope.launch {
+                runCatching {
+                    val raw = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }
+                            ?: error("Пустой файл")
+                    }
+                    if (RufoxBackupCrypto.isEncryptedBackup(raw)) {
+                        pendingRawImportJson = raw
+                        needsImportPassword = true
+                    } else {
+                        val payload = withContext(Dispatchers.Default) {
+                            RufoxBackupCrypto.importFromJson(raw, null)
+                        }
+                        parsedImportPayload = payload
+                        importPreviewStats = RufoxBackupCrypto.computeImportPreview(
+                            incoming = payload,
+                            existingBookmarks = stored.bookmarks,
+                            existingFolders = stored.homeFolders,
+                            existingShortcuts = stored.homeShortcuts
+                        )
+                        backupStatus = null
+                    }
+                }.onFailure {
+                    backupStatus = "Ошибка чтения файла: ${it.localizedMessage}"
                 }
-            }.onFailure {
-                backupStatus = "Ошибка чтения файла: ${it.localizedMessage}"
             }
         }
     }
@@ -353,13 +380,19 @@ fun RufoxAppRoot(
     }
 
     BackHandler(
-        enabled = addressEditorOpen || sideDrawerOpen || menuOpen || siteInfoOpen ||
+        enabled = addressEditorOpen || findBarOpen || sideDrawerOpen || menuOpen || siteInfoOpen ||
             contextMenuData != null || containerPickerUrl != null ||
             (currentRoute == AppRoute.Browser && activeTab?.canGoBack == true) ||
             backStack.size > 1
     ) {
         when {
             addressEditorOpen -> addressEditorOpen = false
+            findBarOpen -> {
+                findBarOpen = false
+                findQuery = ""
+                findMatchText = ""
+                tabController.clearFindInPage()
+            }
             sideDrawerOpen -> sideDrawerOpen = false
             menuOpen -> menuOpen = false
             siteInfoOpen -> siteInfoOpen = false
@@ -495,6 +528,35 @@ fun RufoxAppRoot(
                         tabCount = engineState.normalTabCount,
                         swipeEnabled = stored.settings.swipeToolbarToSwitchTabs,
                         hapticsEnabled = stored.settings.hapticsEnabled,
+                        findBarOpen = findBarOpen,
+                        findQuery = findQuery,
+                        findMatchText = findMatchText,
+                        onFindQueryChange = { q ->
+                            findQuery = q
+                            tabController.findInPage(q, backwards = false) { cur, total ->
+                                findMatchText = if (q.isBlank()) "" else "$cur/$total"
+                            }
+                        },
+                        onFindNext = {
+                            if (findQuery.isNotBlank()) {
+                                tabController.findInPage(findQuery, backwards = false) { cur, total ->
+                                    findMatchText = "$cur/$total"
+                                }
+                            }
+                        },
+                        onFindPrev = {
+                            if (findQuery.isNotBlank()) {
+                                tabController.findInPage(findQuery, backwards = true) { cur, total ->
+                                    findMatchText = "$cur/$total"
+                                }
+                            }
+                        },
+                        onCloseFindBar = {
+                            findBarOpen = false
+                            findQuery = ""
+                            findMatchText = ""
+                            tabController.clearFindInPage()
+                        },
                         onGoBack = {
                             if (!tabController.goBack()) {
                                 navigateBack()
@@ -619,8 +681,22 @@ fun RufoxAppRoot(
                             }
                             CookiesScreen(
                                 domains = cookieDomains,
+                                statusMessage = cookieStatus,
                                 hapticsEnabled = stored.settings.hapticsEnabled,
-                                onBack = { navigateBack() }
+                                onClearDomainCookies = { host ->
+                                    RufoxGeckoRuntime.clearCookiesForHost(runtime, host) {
+                                        cookieStatus = "Cookie очищены: $host"
+                                    }
+                                },
+                                onClearAllCookies = {
+                                    RufoxGeckoRuntime.clearAllCookies(runtime) {
+                                        cookieStatus = "Все cookie и хранилища очищены"
+                                    }
+                                },
+                                onBack = {
+                                    cookieStatus = null
+                                    navigateBack()
+                                }
                             )
                         }
                         SettingsDestination.CONTAINERS -> ContainersScreen(
@@ -639,6 +715,12 @@ fun RufoxAppRoot(
                                     iconKey = "grid"
                                 )
                                 scope.launch { repository.updateContainers { it + newContainer } }
+                            },
+                            onDeleteContainer = { cid ->
+                                tabController.closeTabsInContainer(cid)
+                                RufoxGeckoRuntime.clearContainerData(runtime, cid)
+                                if (homeContainerId == cid) homeContainerId = null
+                                scope.launch { repository.updateContainers { list -> list.filterNot { it.id == cid } } }
                             },
                             onSelectContainerMode = { container ->
                                 homeIsPrivate = false
@@ -803,6 +885,7 @@ fun RufoxAppRoot(
                 onToggleBookmark = {
                     val tab = activeTab ?: return@RufoxMenuBottomSheet
                     scope.launch {
+                        val existed = stored.bookmarks.any { it.url == tab.url }
                         repository.updateBookmarks { list ->
                             if (list.any { it.url == tab.url }) {
                                 list.filterNot { it.url == tab.url }
@@ -817,10 +900,39 @@ fun RufoxAppRoot(
                                 ) + list
                             }
                         }
+                        if (stored.settings.syncHomeWithBookmarks) {
+                            repository.updateHome(
+                                transformFolders = { it },
+                                transformShortcuts = { list ->
+                                    if (existed) {
+                                        list.filterNot { it.url == tab.url }
+                                    } else if (list.none { it.url == tab.url }) {
+                                        val color = RufoxDefaults.groupPalette[list.size % RufoxDefaults.groupPalette.size]
+                                        list + HomeShortcut(
+                                            id = UUID.randomUUID().toString(),
+                                            title = tab.title,
+                                            url = tab.url,
+                                            badgeText = tab.title.trim().take(2).uppercase(),
+                                            colorArgb = color
+                                        )
+                                    } else {
+                                        list
+                                    }
+                                }
+                            )
+                        }
                     }
                 },
                 onToggleDesktopTab = { tabController.toggleDesktopModeForActiveTab() },
-                onOpenInContainer = { activeTab?.url?.let { containerPickerUrl = it } },
+                onTranslatePage = {
+                    tabController.translateActiveTab(stored.settings.translator) { }
+                },
+                onFindInPage = {
+                    if (currentRoute != AppRoute.Browser && activeTab != null) {
+                        navigate(AppRoute.Browser)
+                    }
+                    findBarOpen = true
+                },
                 onOpenBookmarks = { navigate(AppRoute.Settings(SettingsDestination.BOOKMARKS)) },
                 onOpenHistory = { navigate(AppRoute.Settings(SettingsDestination.HISTORY)) },
                 onOpenSettings = { navigate(AppRoute.Settings(SettingsDestination.HUB)) }
@@ -904,6 +1016,8 @@ fun RufoxAppRoot(
                             },
                             label = { Text("Введите пароль") },
                             singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                             modifier = Modifier.fillMaxWidth()
                         )
                         if (passErr != null) {
@@ -919,20 +1033,26 @@ fun RufoxAppRoot(
                 },
                 confirmButton = {
                     RufoxPillButton(text = "Расшифровать") {
-                        runCatching {
-                            val payload = RufoxBackupCrypto.importFromJson(pendingRawImportJson.orEmpty(), pass)
-                            parsedImportPayload = payload
-                            importPreviewStats = RufoxBackupCrypto.computeImportPreview(
-                                incoming = payload,
-                                existingBookmarks = stored.bookmarks,
-                                existingFolders = stored.homeFolders,
-                                existingShortcuts = stored.homeShortcuts
-                            )
-                            needsImportPassword = false
-                            pendingRawImportJson = null
-                            backupStatus = null
-                        }.onFailure {
-                            passErr = "Неверный пароль или повреждённый файл"
+                        val rawCopy = pendingRawImportJson.orEmpty()
+                        val passCopy = pass
+                        scope.launch {
+                            runCatching {
+                                val payload = withContext(Dispatchers.Default) {
+                                    RufoxBackupCrypto.importFromJson(rawCopy, passCopy)
+                                }
+                                parsedImportPayload = payload
+                                importPreviewStats = RufoxBackupCrypto.computeImportPreview(
+                                    incoming = payload,
+                                    existingBookmarks = stored.bookmarks,
+                                    existingFolders = stored.homeFolders,
+                                    existingShortcuts = stored.homeShortcuts
+                                )
+                                needsImportPassword = false
+                                pendingRawImportJson = null
+                                backupStatus = null
+                            }.onFailure {
+                                passErr = "Неверный пароль или повреждённый файл"
+                            }
                         }
                     }
                 }

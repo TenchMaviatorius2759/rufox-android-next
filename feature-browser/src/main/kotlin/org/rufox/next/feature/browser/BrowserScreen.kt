@@ -10,21 +10,29 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
@@ -35,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -43,7 +52,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -72,6 +84,13 @@ fun BrowserScreen(
     tabCount: Int,
     swipeEnabled: Boolean,
     hapticsEnabled: Boolean,
+    findBarOpen: Boolean,
+    findQuery: String,
+    findMatchText: String,
+    onFindQueryChange: (String) -> Unit,
+    onFindNext: () -> Unit,
+    onFindPrev: () -> Unit,
+    onCloseFindBar: () -> Unit,
     onGoBack: () -> Unit,
     onGoForward: () -> Unit,
     onReloadOrStop: () -> Unit,
@@ -102,36 +121,151 @@ fun BrowserScreen(
             color = MaterialTheme.colorScheme.surfaceContainerLowest,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                UrlCapsuleWithOutlineProgress(
-                    tab = activeTab,
-                    container = activeContainer,
-                    swipeEnabled = swipeEnabled,
+            if (findBarOpen) {
+                BrowserFindBar(
+                    query = findQuery,
+                    matchText = findMatchText,
                     hapticsEnabled = hapticsEnabled,
-                    onOpenSideDrawer = onOpenSideDrawer,
-                    onOpenSiteInfo = onOpenSiteInfo,
-                    onOpenAddressEdit = onOpenAddressEdit,
-                    onReloadOrStop = onReloadOrStop,
-                    onSwipeTab = onSwipeTab
+                    onQueryChange = onFindQueryChange,
+                    onPrev = onFindPrev,
+                    onNext = onFindNext,
+                    onClose = onCloseFindBar
                 )
-                BrowserNavRow(
-                    canGoBack = activeTab?.canGoBack ?: false,
-                    canGoForward = activeTab?.canGoForward ?: false,
-                    tabCount = tabCount,
-                    hapticsEnabled = hapticsEnabled,
-                    onGoBack = onGoBack,
-                    onGoForward = onGoForward,
-                    onOpenNewTab = onOpenNewTab,
-                    onOpenTabs = onOpenTabs,
-                    onOpenMenu = onOpenMenu
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    UrlCapsuleWithOutlineProgress(
+                        tab = activeTab,
+                        container = activeContainer,
+                        swipeEnabled = swipeEnabled,
+                        hapticsEnabled = hapticsEnabled,
+                        onOpenSideDrawer = onOpenSideDrawer,
+                        onOpenSiteInfo = onOpenSiteInfo,
+                        onOpenAddressEdit = onOpenAddressEdit,
+                        onReloadOrStop = onReloadOrStop,
+                        onSwipeTab = onSwipeTab
+                    )
+                    BrowserNavRow(
+                        canGoBack = activeTab?.canGoBack ?: false,
+                        canGoForward = activeTab?.canGoForward ?: false,
+                        tabCount = tabCount,
+                        hapticsEnabled = hapticsEnabled,
+                        onGoBack = onGoBack,
+                        onGoForward = onGoForward,
+                        onOpenNewTab = onOpenNewTab,
+                        onOpenTabs = onOpenTabs,
+                        onOpenMenu = onOpenMenu
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrowserFindBar(
+    query: String,
+    matchText: String,
+    hapticsEnabled: Boolean,
+    onQueryChange: (String) -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onClose: () -> Unit
+) {
+    val view = LocalView.current
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        focusRequester.requestFocus()
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .height(44.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (query.isEmpty()) {
+                    Text(
+                        text = "Найти на странице",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester)
                 )
             }
+            if (matchText.isNotEmpty()) {
+                Text(
+                    text = matchText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .clickable {
+                    RufoxHaptics.tap(view, hapticsEnabled)
+                    onPrev()
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Предыдущее", tint = MaterialTheme.colorScheme.onSurface)
+        }
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .clickable {
+                    RufoxHaptics.tap(view, hapticsEnabled)
+                    onNext()
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Следующее", tint = MaterialTheme.colorScheme.onSurface)
+        }
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .clickable {
+                    RufoxHaptics.tap(view, hapticsEnabled)
+                    onClose()
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Rounded.Close, contentDescription = "Закрыть поиск", tint = MaterialTheme.colorScheme.onSurface)
         }
     }
 }

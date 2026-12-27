@@ -59,5 +59,13 @@ class DomainLogicTest {
         assertEquals(now - 3_600_000L, HistoryClearRange.LAST_HOUR.cutoffMillis(now))
         assertTrue(RufoxDefaults.homeShortcuts.isEmpty())
         assertTrue(RufoxDefaults.homeFolders.isEmpty())
+        assertFalse(RufoxUrlResolver.isSafeNavigableUrl("javascript:alert(1)"))
+        assertFalse(RufoxUrlResolver.isSafeNavigableUrl("file:///etc/passwd"))
+        assertTrue(RufoxUrlResolver.isSafeNavigableUrl("https://sberbank.ru"))
+        assertTrue(RufoxUrlResolver.isSafeNavigableUrl("about:config"))
+        assertEquals(
+            "rufox-container-bank",
+            RufoxUrlResolver.findAutoContainerId("https://online.sberbank.ru", RufoxDefaults.containers)
+        )
     }
 }

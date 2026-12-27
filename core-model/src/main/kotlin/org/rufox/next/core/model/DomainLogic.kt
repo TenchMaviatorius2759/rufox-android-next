@@ -86,18 +86,47 @@ object RufoxDefaults {
 
 object RufoxUrlResolver {
     private val hostPattern = Regex("^[a-zA-Z0-9а-яА-ЯёЁ.-]+\\.[a-zA-Zа-яА-ЯёЁ]{2,}(:\\d+)?(/.*)?$")
+    private val allowedAboutPages = setOf("about:blank", "about:config", "about:support", "about:memory", "about:networking", "about:addons")
+
+    fun isSafeNavigableUrl(url: String): Boolean {
+        val trimmed = url.trim().lowercase(Locale.ROOT)
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) return true
+        return trimmed in allowedAboutPages
+    }
 
     fun resolveInput(raw: String, engine: SearchEngineConfig): String {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return "about:blank"
-        if (trimmed.startsWith("about:") || trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+        val lower = trimmed.lowercase(Locale.ROOT)
+        if (lower in allowedAboutPages || lower.startsWith("http://") || lower.startsWith("https://")) {
             return trimmed
         }
-        if (!trimmed.contains(' ') && hostPattern.matches(trimmed)) {
+        if (!trimmed.contains(' ') && !trimmed.contains(':') && hostPattern.matches(trimmed)) {
             return "https://$trimmed"
         }
         val encoded = URLEncoder.encode(trimmed, StandardCharsets.UTF_8.name())
         return engine.searchTemplate.replace("{query}", encoded)
+    }
+
+    fun findAutoContainerId(url: String, containers: List<RufoxContainer>): String? {
+        val host = extractHost(url)
+        if (host.isEmpty()) return null
+        return containers.firstOrNull { container ->
+            container.autoDomains.any { rule ->
+                val clean = MinistryCertPolicy.normalizeInput(rule)
+                clean.isNotEmpty() && (host == clean || host.endsWith(".$clean"))
+            }
+        }?.id
+    }
+
+    fun targetLanguageCode(languageName: String): String {
+        return when (languageName.lowercase(Locale.ROOT)) {
+            "english" -> "en"
+            "deutsch" -> "de"
+            "español" -> "es"
+            "français" -> "fr"
+            else -> "ru"
+        }
     }
 
     fun extractHost(url: String): String {

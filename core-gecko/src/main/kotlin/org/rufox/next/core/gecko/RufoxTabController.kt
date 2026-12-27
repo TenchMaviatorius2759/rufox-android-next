@@ -9,7 +9,10 @@ import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
+import org.rufox.next.core.model.AutoplayPolicy
 import org.rufox.next.core.model.ContextMenuData
+import org.rufox.next.core.model.MinistryCertPolicy
+import org.rufox.next.core.model.PermissionPolicy
 import org.rufox.next.core.model.PersistedSessionState
 import org.rufox.next.core.model.RufoxDefaults
 import org.rufox.next.core.model.RufoxTab
@@ -17,7 +20,12 @@ import org.rufox.next.core.model.RufoxTabGroup
 import org.rufox.next.core.model.RufoxTabGroupName
 import org.rufox.next.core.model.RufoxUrlResolver
 import org.rufox.next.core.model.SearchEngineConfig
+import org.rufox.next.core.model.SitePermissionsConfig
 import org.rufox.next.core.model.TabPartitionLogic
+import org.rufox.next.core.model.TranslatorConfig
+import org.rufox.next.core.model.TranslatorProvider
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.util.UUID
 
 data class BrowserEngineState(
@@ -34,6 +42,7 @@ data class BrowserEngineState(
 
 class RufoxTabController(
     private val runtime: GeckoRuntime,
+    private val sitePermissionsProvider: () -> SitePermissionsConfig,
     private val onHistoryVisit: (url: String, title: String, contextId: String?) -> Unit,
     private val onContextMenu: (ContextMenuData) -> Unit,
     private val onPersistSession: (PersistedSessionState) -> Unit
@@ -52,7 +61,7 @@ class RufoxTabController(
         sessions[tabId] = created
         created.open(runtime)
         created.setActive(tabId == _state.value.activeTabId)
-        if (tab.url.isNotBlank() && tab.url != "about:blank") {
+        if (tab.url.isNotBlank() && tab.url != "about:blank" && RufoxUrlResolver.isSafeNavigableUrl(tab.url)) {
             created.loadUri(tab.url)
         }
         return created
@@ -62,10 +71,12 @@ class RufoxTabController(
         if (restored) return
         restored = true
         if (saved.tabs.isEmpty() || _state.value.tabs.isNotEmpty()) return
-        val prunedGroups = TabPartitionLogic.pruneEmptyGroups(saved.tabs, saved.groups)
-        val activeId = saved.activeTabId?.takeIf { id -> saved.tabs.any { it.id == id } } ?: saved.tabs.lastOrNull()?.id
+        val safeTabs = saved.tabs.filter { RufoxUrlResolver.isSafeNavigableUrl(it.url) }
+        if (safeTabs.isEmpty()) return
+        val prunedGroups = TabPartitionLogic.pruneEmptyGroups(safeTabs, saved.groups)
+        val activeId = saved.activeTabId?.takeIf { id -> safeTabs.any { it.id == id } } ?: safeTabs.lastOrNull()?.id
         _state.value = BrowserEngineState(
-            tabs = saved.tabs,
+            tabs = safeTabs,
             groups = prunedGroups,
             activeTabId = activeId
         )
@@ -79,23 +90,24 @@ class RufoxTabController(
         desktopMode: Boolean = false,
         select: Boolean = true
     ): RufoxTab {
+        val safeUrl = if (RufoxUrlResolver.isSafeNavigableUrl(url)) url else "about:blank"
         val tabId = UUID.randomUUID().toString()
         val tab = RufoxTab(
             id = tabId,
-            url = url,
-            title = RufoxUrlResolver.extractHost(url).ifEmpty { "Новая вкладка" },
+            url = safeUrl,
+            title = RufoxUrlResolver.extractHost(safeUrl).ifEmpty { "Новая вкладка" },
             isPrivate = isPrivate,
             contextId = if (isPrivate) null else contextId,
             groupId = groupId,
             isDesktopMode = desktopMode,
-            isSecure = url.startsWith("https://"),
+            isSecure = safeUrl.startsWith("https://"),
             createdAt = System.currentTimeMillis()
         )
         val session = createAndAttachSession(tab)
         sessions[tabId] = session
         session.open(runtime)
-        if (url.isNotBlank() && url != "about:blank") {
-            session.loadUri(url)
+        if (safeUrl.isNotBlank() && safeUrl != "about:blank") {
+            session.loadUri(safeUrl)
         }
         _state.update { cur ->
             cur.copy(
@@ -160,6 +172,64 @@ class RufoxTabController(
         }
     }
 
+    fun findInPage(query: String, backwards: Boolean, onResult: (current: Int, total: Int) -> Unit) {
+        val active = _state.value.activeTab ?: return
+        val session = getSession(active.id) ?: return
+        if (query.isEmpty()) {
+            session.finder.clear()
+            onResult(0, 0)
+            return
+        }
+        session.finder.setDisplayFlags(GeckoSession.FINDER_DISPLAY_HIGHLIGHT_ALL)
+        val flags = if (backwards) GeckoSession.FINDER_FIND_BACKWARDS else GeckoSession.FINDER_FIND_FORWARD
+        session.finder.find(query, flags).accept(
+            { res ->
+                if (res != null) {
+                    onResult(res.current, res.total)
+                } else {
+                    onResult(0, 0)
+                }
+            },
+            { onResult(0, 0) }
+        )
+    }
+
+    fun clearFindInPage() {
+        val active = _state.value.activeTab ?: return
+        sessions[active.id]?.finder?.clear()
+    }
+
+    fun translateActiveTab(config: TranslatorConfig, onComplete: (String?) -> Unit) {
+        val active = _state.value.activeTab ?: return
+        val session = getSession(active.id) ?: return
+        if (!active.url.startsWith("http://") && !active.url.startsWith("https://")) return
+        val targetCode = RufoxUrlResolver.targetLanguageCode(config.targetLanguage)
+        when (config.provider) {
+            TranslatorProvider.LOCAL_GECKO -> {
+                val fromCode = if (targetCode == "en") "ru" else "en"
+                val translation = session.sessionTranslation
+                if (translation != null) {
+                    translation.translate(fromCode, targetCode, null).accept(
+                        { onComplete(null) },
+                        { onComplete("Локальный перевод недоступен для этой страницы") }
+                    )
+                } else {
+                    onComplete("Переводчик недоступен")
+                }
+            }
+            TranslatorProvider.YANDEX -> {
+                val encoded = URLEncoder.encode(active.url, StandardCharsets.UTF_8.name())
+                session.loadUri("https://translate.yandex.ru/translate?url=$encoded&lang=$targetCode")
+                onComplete(null)
+            }
+            TranslatorProvider.GOOGLE -> {
+                val encoded = URLEncoder.encode(active.url, StandardCharsets.UTF_8.name())
+                session.loadUri("https://translate.google.com/translate?sl=auto&tl=$targetCode&u=$encoded")
+                onComplete(null)
+            }
+        }
+    }
+
     fun toggleDesktopModeForActiveTab(): Boolean {
         val active = _state.value.activeTab ?: return false
         val next = !active.isDesktopMode
@@ -200,6 +270,21 @@ class RufoxTabController(
             list.add(nextIdx, item)
             cur.copy(tabs = list)
         }
+        persistCurrent()
+    }
+
+    fun closeTabsInContainer(contextId: String) {
+        val cur = _state.value
+        val toRemove = cur.tabs.filter { !it.isPrivate && it.contextId == contextId }.map { it.id }.toSet()
+        toRemove.forEach { id -> sessions.remove(id)?.close() }
+        val remaining = cur.tabs.filterNot { it.id in toRemove }
+        val nextActive = if (cur.activeTabId in toRemove) remaining.lastOrNull()?.id else cur.activeTabId
+        _state.value = cur.copy(
+            tabs = remaining,
+            groups = TabPartitionLogic.pruneEmptyGroups(remaining, cur.groups),
+            activeTabId = nextActive
+        )
+        updateSessionActivity(nextActive)
         persistCurrent()
     }
 
@@ -304,6 +389,10 @@ class RufoxTabController(
         persistCurrent()
     }
 
+    fun persistNow() {
+        persistCurrent()
+    }
+
     fun releaseAll() {
         persistCurrent()
         sessions.values.forEach { it.close() }
@@ -342,16 +431,17 @@ class RufoxTabController(
         groupId: String?,
         desktopMode: Boolean
     ): GeckoSession {
+        val safeUrl = if (RufoxUrlResolver.isSafeNavigableUrl(uri)) uri else "about:blank"
         val tabId = UUID.randomUUID().toString()
         val tab = RufoxTab(
             id = tabId,
-            url = uri,
-            title = RufoxUrlResolver.extractHost(uri).ifEmpty { "Новая вкладка" },
+            url = safeUrl,
+            title = RufoxUrlResolver.extractHost(safeUrl).ifEmpty { "Новая вкладка" },
             isPrivate = isPrivate,
             contextId = if (isPrivate) null else contextId,
             groupId = groupId,
             isDesktopMode = desktopMode,
-            isSecure = uri.startsWith("https://"),
+            isSecure = safeUrl.startsWith("https://"),
             createdAt = System.currentTimeMillis()
         )
         val session = createAndAttachSession(tab)
@@ -364,6 +454,44 @@ class RufoxTabController(
         }
         persistCurrent()
         return session
+    }
+
+    private fun resolveContentPermission(perm: GeckoSession.PermissionDelegate.ContentPermission): Int {
+        val cfg = sitePermissionsProvider()
+        val host = RufoxUrlResolver.extractHost(perm.uri)
+        val isException = host.isNotEmpty() && cfg.exceptions.any { rule ->
+            val clean = MinistryCertPolicy.normalizeInput(rule)
+            clean.isNotEmpty() && (host == clean || host.endsWith(".$clean"))
+        }
+        if (isException) {
+            return GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+        }
+        return when (perm.permission) {
+            GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION -> policyToGeckoValue(cfg.location)
+            GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION -> policyToGeckoValue(cfg.notifications)
+            GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE -> policyToGeckoValue(cfg.persistentStorage)
+            GeckoSession.PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS -> policyToGeckoValue(cfg.drmContent)
+            GeckoSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS -> policyToGeckoValue(cfg.crossSiteCookies)
+            GeckoSession.PermissionDelegate.PERMISSION_LOCAL_DEVICE_ACCESS -> policyToGeckoValue(cfg.deviceAppsAndServices)
+            GeckoSession.PermissionDelegate.PERMISSION_LOCAL_NETWORK_ACCESS -> policyToGeckoValue(cfg.localNetworkDevices)
+            GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE -> when (cfg.autoplay) {
+                AutoplayPolicy.ALLOW -> GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                AutoplayPolicy.BLOCK_AUDIO, AutoplayPolicy.BLOCK_ALL -> GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+            }
+            GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE -> when (cfg.autoplay) {
+                AutoplayPolicy.BLOCK_ALL -> GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                AutoplayPolicy.ALLOW, AutoplayPolicy.BLOCK_AUDIO -> GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+            }
+            else -> GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT
+        }
+    }
+
+    private fun policyToGeckoValue(policy: PermissionPolicy): Int {
+        return when (policy) {
+            PermissionPolicy.ALLOW -> GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+            PermissionPolicy.BLOCK -> GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+            PermissionPolicy.ASK -> GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT
+        }
     }
 
     private fun createAndAttachSession(tab: RufoxTab): GeckoSession {
@@ -383,6 +511,15 @@ class RufoxTabController(
         }
         val session = GeckoSession(settingsBuilder.build())
         val tabId = tab.id
+
+        session.permissionDelegate = object : GeckoSession.PermissionDelegate {
+            override fun onContentPermissionRequest(
+                session: GeckoSession,
+                perm: GeckoSession.PermissionDelegate.ContentPermission
+            ): GeckoResult<Int> {
+                return GeckoResult.fromValue(resolveContentPermission(perm))
+            }
+        }
 
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
@@ -423,11 +560,13 @@ class RufoxTabController(
                 screenY: Int,
                 element: GeckoSession.ContentDelegate.ContextElement
             ) {
-                if (element.linkUri != null || element.srcUri != null) {
+                val safeLink = element.linkUri?.takeIf { RufoxUrlResolver.isSafeNavigableUrl(it) }
+                val safeSrc = element.srcUri?.takeIf { RufoxUrlResolver.isSafeNavigableUrl(it) }
+                if (safeLink != null || safeSrc != null) {
                     onContextMenu(
                         ContextMenuData(
-                            linkUri = element.linkUri,
-                            srcUri = element.srcUri,
+                            linkUri = safeLink,
+                            srcUri = safeSrc,
                             title = element.title ?: element.altText,
                             linkText = element.linkText,
                             isImage = element.type == GeckoSession.ContentDelegate.ContextElement.TYPE_IMAGE,

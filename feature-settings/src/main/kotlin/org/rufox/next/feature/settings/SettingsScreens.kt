@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
@@ -59,6 +60,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import org.rufox.next.core.design.LocalRufoxColors
 import org.rufox.next.core.design.RufoxBottomDock
@@ -1318,11 +1321,15 @@ fun DnsSettingsScreen(
 @Composable
 fun CookiesScreen(
     domains: List<String>,
+    statusMessage: String?,
     hapticsEnabled: Boolean,
+    onClearDomainCookies: (String) -> Unit,
+    onClearAllCookies: () -> Unit,
     onBack: () -> Unit
 ) {
     var searchExpanded by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    var showClearAllDialog by remember { mutableStateOf(false) }
     val filtered = remember(domains, query) {
         val q = query.trim().lowercase()
         if (q.isEmpty()) domains else domains.filter { it.lowercase().contains(q) }
@@ -1338,6 +1345,10 @@ fun CookiesScreen(
         ) {
             item {
                 RufoxSectionLabel(text = "Изолированные домены (Total Cookie Protection)")
+                if (!statusMessage.isNullOrBlank()) {
+                    RufoxStatusPill(text = statusMessage, tone = StatusTone.OK)
+                    Spacer(Modifier.height(6.dp))
+                }
             }
             if (filtered.isEmpty()) {
                 item {
@@ -1349,7 +1360,23 @@ fun CookiesScreen(
                         title = host,
                         shape = RufoxShapes.segmented(idx, filtered.size),
                         icon = Icons.Rounded.Storage,
-                        hapticsEnabled = hapticsEnabled
+                        hapticsEnabled = hapticsEnabled,
+                        trailing = {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onClearDomainCookies(host) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Удалить cookie домена",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
                     )
                 }
             }
@@ -1377,7 +1404,39 @@ fun CookiesScreen(
                     onQueryChange = { query = it }
                 )
             }
+            val ext = LocalRufoxColors.current
+            RufoxCircleButton(
+                icon = Icons.Rounded.DeleteOutline,
+                contentDescription = "Очистить все cookie",
+                containerColor = ext.dangerSoft,
+                contentColor = ext.danger,
+                hapticsEnabled = hapticsEnabled,
+                onClick = { showClearAllDialog = true }
+            )
         }
+    }
+
+    if (showClearAllDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearAllDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RufoxShapes.Dialog,
+            title = { Text("Очистить все cookie", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Text(
+                    text = "Удалить все cookie и локальные хранилища сайтов? Вы выйдете из аккаунтов на сайтах.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            dismissButton = { RufoxPillButton(text = "Отмена", primary = false) { showClearAllDialog = false } },
+            confirmButton = {
+                RufoxPillButton(text = "Очистить", primary = false, danger = true) {
+                    onClearAllCookies()
+                    showClearAllDialog = false
+                }
+            }
+        )
     }
 }
 
@@ -1387,6 +1446,7 @@ fun ContainersScreen(
     tabCountByContainer: Map<String, Int>,
     hapticsEnabled: Boolean,
     onAddContainer: (name: String) -> Unit,
+    onDeleteContainer: (containerId: String) -> Unit,
     onSelectContainerMode: (RufoxContainer) -> Unit,
     onBack: () -> Unit
 ) {
@@ -1414,11 +1474,32 @@ fun ContainersScreen(
                             hapticsEnabled = hapticsEnabled,
                             onClick = { onSelectContainerMode(container) },
                             trailing = {
-                                Text(
-                                    text = "$tabCount",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = color
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "$tabCount",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = color
+                                    )
+                                    if (containers.size > 1) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .clickable { onDeleteContainer(container.id) },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Удалить контейнер",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         )
                     }
@@ -1545,6 +1626,8 @@ fun BackupScreen(
                         onValueChange = { password = it },
                         label = { Text("Пароль для шифрования") },
                         singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }

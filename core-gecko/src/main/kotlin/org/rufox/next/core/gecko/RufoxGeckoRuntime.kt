@@ -4,10 +4,12 @@ import android.content.Context
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
+import org.mozilla.geckoview.StorageController
 import org.mozilla.geckoview.WebExtension
 import org.rufox.next.core.model.BrowserSettings
 import org.rufox.next.core.model.DnsMode
 import org.rufox.next.core.model.InstalledExtensionInfo
+import org.rufox.next.core.model.PermissionPolicy
 import org.rufox.next.core.model.ThemeMode
 import org.rufox.next.core.model.TrackingProtectionLevel
 
@@ -49,8 +51,37 @@ object RufoxGeckoRuntime {
         cb.setAntiTracking(
             if (strict) ContentBlocking.AntiTracking.STRICT else ContentBlocking.AntiTracking.DEFAULT
         )
+        cb.setCookieBehavior(toCookieBehavior(settings.sitePermissions.crossSiteCookies))
+        cb.setCookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
         cb.setQueryParameterStrippingEnabled(settings.stripTrackingParams)
         cb.setQueryParameterStrippingPrivateBrowsingEnabled(true)
+    }
+
+    fun clearCookiesForHost(
+        runtime: GeckoRuntime,
+        host: String,
+        onComplete: () -> Unit
+    ) {
+        val flags = StorageController.ClearFlags.COOKIES or StorageController.ClearFlags.DOM_STORAGES
+        runtime.storageController.clearDataFromHost(host, flags).accept(
+            { onComplete() },
+            { onComplete() }
+        )
+    }
+
+    fun clearAllCookies(
+        runtime: GeckoRuntime,
+        onComplete: () -> Unit
+    ) {
+        val flags = StorageController.ClearFlags.COOKIES or StorageController.ClearFlags.DOM_STORAGES
+        runtime.storageController.clearData(flags).accept(
+            { onComplete() },
+            { onComplete() }
+        )
+    }
+
+    fun clearContainerData(runtime: GeckoRuntime, contextId: String) {
+        runtime.storageController.clearDataForSessionContext(contextId)
     }
 
     fun listInstalledExtensions(
@@ -107,7 +138,7 @@ object RufoxGeckoRuntime {
             .enhancedTrackingProtectionLevel(
                 if (strict) ContentBlocking.EtpLevel.STRICT else ContentBlocking.EtpLevel.DEFAULT
             )
-            .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
+            .cookieBehavior(toCookieBehavior(settings.sitePermissions.crossSiteCookies))
             .cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
             .cookiePurging(true)
             .strictSocialTrackingProtection(true)
@@ -145,6 +176,14 @@ object RufoxGeckoRuntime {
         }
 
         return GeckoRuntime.create(appContext, builder.build())
+    }
+
+    private fun toCookieBehavior(policy: PermissionPolicy): Int {
+        return when (policy) {
+            PermissionPolicy.ALLOW -> ContentBlocking.CookieBehavior.ACCEPT_ALL
+            PermissionPolicy.ASK -> ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS
+            PermissionPolicy.BLOCK -> ContentBlocking.CookieBehavior.ACCEPT_NON_TRACKERS
+        }
     }
 
     private fun toGeckoColorScheme(mode: ThemeMode): Int {

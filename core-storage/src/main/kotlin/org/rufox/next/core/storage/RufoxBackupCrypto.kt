@@ -8,6 +8,7 @@ import org.rufox.next.core.model.HomeShortcut
 import org.rufox.next.core.model.ImportPreviewStats
 import org.rufox.next.core.model.RufoxBackupPayload
 import org.rufox.next.core.model.RufoxBookmark
+import org.rufox.next.core.model.RufoxUrlResolver
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
 import java.util.Base64
@@ -30,6 +31,9 @@ private data class EncryptedEnvelope(
 
 object RufoxBackupCrypto {
     private const val PBKDF2_ITERATIONS = 210_000
+    private const val MIN_ITERATIONS = 100_000
+    private const val MAX_ITERATIONS = 1_000_000
+    private const val MAX_BACKUP_CHARS = 10 * 1024 * 1024
     private const val KEY_LENGTH_BITS = 256
     private const val SALT_BYTES = 16
     private const val IV_BYTES = 12
@@ -66,26 +70,31 @@ object RufoxBackupCrypto {
     }
 
     fun isEncryptedBackup(rawJson: String): Boolean {
+        require(rawJson.length <= MAX_BACKUP_CHARS) { "Файл резервной копии слишком большой" }
         val envelope = json.decodeFromString<EncryptedEnvelope>(rawJson)
         return envelope.encrypted
     }
 
     fun importFromJson(rawJson: String, password: String?): RufoxBackupPayload {
+        require(rawJson.length <= MAX_BACKUP_CHARS) { "Файл резервной копии слишком большой" }
         val envelope = json.decodeFromString<EncryptedEnvelope>(rawJson)
-        if (!envelope.encrypted) {
-            return requireNotNull(envelope.plainPayload) { "Отсутствуют данные резервной копии" }
+        val rawPayload = if (!envelope.encrypted) {
+            requireNotNull(envelope.plainPayload) { "Отсутствуют данные резервной копии" }
+        } else {
+            require(!password.isNullOrEmpty()) { "Требуется пароль для расшифровки файла" }
+            val decoder = Base64.getDecoder()
+            val salt = decoder.decode(envelope.saltBase64)
+            val iv = decoder.decode(envelope.ivBase64)
+            require(salt.size >= SALT_BYTES && iv.size == IV_BYTES) { "Некорректные параметры шифрования" }
+            val cipherBytes = decoder.decode(envelope.ciphertextBase64)
+            val iterations = envelope.iterations.coerceIn(MIN_ITERATIONS, MAX_ITERATIONS)
+            val key = deriveKey(password, salt, iterations)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            val plainBytes = cipher.doFinal(cipherBytes)
+            json.decodeFromString<RufoxBackupPayload>(String(plainBytes, StandardCharsets.UTF_8))
         }
-        require(!password.isNullOrEmpty()) { "Требуется пароль для расшифровки файла" }
-        val decoder = Base64.getDecoder()
-        val salt = decoder.decode(envelope.saltBase64)
-        val iv = decoder.decode(envelope.ivBase64)
-        val cipherBytes = decoder.decode(envelope.ciphertextBase64)
-        val iterations = envelope.iterations.coerceAtLeast(100_000)
-        val key = deriveKey(password, salt, iterations)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
-        val plainBytes = cipher.doFinal(cipherBytes)
-        return json.decodeFromString<RufoxBackupPayload>(String(plainBytes, StandardCharsets.UTF_8))
+        return sanitizePayload(rawPayload)
     }
 
     fun computeImportPreview(
@@ -111,11 +120,22 @@ object RufoxBackupCrypto {
         )
     }
 
+    private fun sanitizePayload(payload: RufoxBackupPayload): RufoxBackupPayload {
+        return payload.copy(
+            bookmarks = payload.bookmarks.filter { RufoxUrlResolver.isSafeNavigableUrl(it.url) },
+            homeShortcuts = payload.homeShortcuts.filter { RufoxUrlResolver.isSafeNavigableUrl(it.url) }
+        )
+    }
+
     private fun deriveKey(password: String, salt: ByteArray, iterations: Int): SecretKeySpec {
         val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-        val spec = PBEKeySpec(password.toCharArray(), salt, iterations, KEY_LENGTH_BITS)
+        val chars = password.toCharArray()
+        val spec = PBEKeySpec(chars, salt, iterations, KEY_LENGTH_BITS)
+        chars.fill('\u0000')
         val secret = factory.generateSecret(spec).encoded
         spec.clearPassword()
-        return SecretKeySpec(secret, "AES")
+        val keySpec = SecretKeySpec(secret, "AES")
+        secret.fill(0)
+        return keySpec
     }
 }

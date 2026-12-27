@@ -53,4 +53,26 @@ class RufoxBackupCryptoTest {
         assertEquals(1, stats.duplicatesSkipped)
         assertTrue(stats.includesSettings)
     }
+
+    @Test
+    fun backupImportStripsUnsafeUrlSchemes() {
+        val payload = RufoxBackupPayload(
+            exportedAtMillis = 1L,
+            bookmarks = listOf(
+                RufoxBookmark("b1", "Safe", "https://github.com"),
+                RufoxBookmark("b2", "Evil", "javascript:alert(1)"),
+                RufoxBookmark("b3", "Local", "file:///data/data/org.rufox.next/files")
+            ),
+            homeShortcuts = listOf(
+                HomeShortcut("s1", "Safe", "https://habr.com", "H", 0xFF111111),
+                HomeShortcut("s2", "Bad", "data:text/html,<h1>x</h1>", "B", 0xFF111111)
+            )
+        )
+        val raw = RufoxBackupCrypto.exportToJson(payload, null)
+        val restored = RufoxBackupCrypto.importFromJson(raw, null)
+        assertEquals(1, restored.bookmarks.size)
+        assertEquals("https://github.com", restored.bookmarks[0].url)
+        assertEquals(1, restored.homeShortcuts.size)
+        assertEquals("https://habr.com", restored.homeShortcuts[0].url)
+    }
 }
