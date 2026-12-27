@@ -193,6 +193,7 @@ fun RufoxAppRoot(
     tabController: RufoxTabController,
     siteCleaner: RufoxSiteCleaner,
     activeExtensionPopup: ActiveExtensionPopup?,
+    isInPipMode: Boolean = false,
     pendingExternalUrl: String?,
     launchAction: String?,
     contextMenuData: ContextMenuData?,
@@ -687,38 +688,9 @@ fun RufoxAppRoot(
                     val parsed = withContext(Dispatchers.Default) {
                         RufoxBookmarkHtmlCodec.importFromHtml(raw)
                     }
-                    var addedFolders = 0
-                    var addedBookmarks = 0
-                    repository.updateBookmarksAndFolders(
-                        transformFolders = { existing ->
-                            val byLower = existing.associateBy { it.name.lowercase() }.toMutableMap()
-                            val extra = mutableListOf<BookmarkFolder>()
-                            parsed.folders.forEach { f ->
-                                val key = f.name.lowercase()
-                                if (!byLower.containsKey(key)) {
-                                    byLower[key] = f
-                                    extra.add(f)
-                                }
-                            }
-                            addedFolders = extra.size
-                            existing + extra
-                        },
-                        transformBookmarks = { existing ->
-                            val existingUrls = existing.map { it.url }.toMutableSet()
-                            val folderIdMap = parsed.folders.associate { imported ->
-                                val matched = stored.bookmarkFolders.firstOrNull { it.name.equals(imported.name, ignoreCase = true) }
-                                imported.id to (matched?.id ?: imported.id)
-                            }
-                            val toAdd = parsed.bookmarks.mapNotNull { bm ->
-                                if (existingUrls.add(bm.url)) {
-                                    bm.copy(folderId = bm.folderId?.let { folderIdMap[it] ?: it })
-                                } else {
-                                    null
-                                }
-                            }
-                            addedBookmarks = toAdd.size
-                            existing + toAdd
-                        }
+                    val (addedFolders, addedBookmarks) = repository.mergeImportedBookmarks(
+                        importedFolders = parsed.folders,
+                        importedBookmarks = parsed.bookmarks
                     )
                     bookmarksStatus = "Импортировано: +$addedBookmarks закладок, +$addedFolders папок"
                 }.onFailure {
@@ -827,13 +799,24 @@ fun RufoxAppRoot(
         }
     }
 
+    LaunchedEffect(engineState.isInFullscreen, isInPipMode) {
+        if (engineState.isInFullscreen || isInPipMode) {
+            findBarOpen = false
+            menuOpen = false
+            sideDrawerOpen = false
+            siteInfoOpen = false
+            addressEditorOpen = false
+        }
+    }
+
     BackHandler(
-        enabled = activeExtensionPopup != null || addressEditorOpen || findBarOpen || sideDrawerOpen || menuOpen || siteInfoOpen ||
+        enabled = engineState.isInFullscreen || activeExtensionPopup != null || addressEditorOpen || findBarOpen || sideDrawerOpen || menuOpen || siteInfoOpen ||
             contextMenuData != null || containerPickerUrl != null ||
             (currentRoute == AppRoute.Browser && activeTab?.canGoBack == true) ||
             backStack.size > 1
     ) {
         when {
+            engineState.isInFullscreen -> tabController.exitFullScreen()
             activeExtensionPopup != null -> RufoxWebExtensionManager.closePopup()
             addressEditorOpen -> addressEditorOpen = false
             findBarOpen -> {
@@ -869,6 +852,8 @@ fun RufoxAppRoot(
                     tabCount = engineState.normalTabCount,
                     swipeEnabled = stored.settings.swipeToolbarToSwitchTabs,
                     hapticsEnabled = stored.settings.hapticsEnabled,
+                    isFullscreen = engineState.isInFullscreen,
+                    isInPipMode = isInPipMode,
                     findBarOpen = findBarOpen,
                     findQuery = findQuery,
                     findMatchText = findMatchText,
@@ -925,6 +910,7 @@ fun RufoxAppRoot(
                 )
             }
 
+            if (!engineState.isInFullscreen && !isInPipMode) {
             AnimatedContent(
                 targetState = currentRoute,
                 transitionSpec = {
@@ -1390,13 +1376,16 @@ fun RufoxAppRoot(
                                     SettingsDestination.DOWNLOADS_LIST -> DownloadsScreen(
                                         downloads = stored.downloads,
                                         downloadFolderPath = stored.settings.downloads.downloadFolderPath,
+                                        deletePolicy = stored.settings.downloads.deletePolicy,
                                         listState = listState,
                                         hapticsEnabled = stored.settings.hapticsEnabled,
                                         onOpenDownload = { item -> downloadManager.openDownload(item) },
+                                        onPauseDownload = { id -> downloadManager.pauseDownload(id) },
+                                        onResumeDownload = { item -> downloadManager.resumeDownload(item) },
                                         onRetryDownload = { item -> downloadManager.retryDownload(item) },
-                                        onCancelDownload = { id -> downloadManager.cancelDownload(id) },
-                                        onDeleteDownload = { item -> downloadManager.deleteDownload(item) },
-                                        onClearFinished = { scope.launch { repository.clearFinishedDownloads() } },
+                                        onCancelDownload = { item -> downloadManager.cancelDownloadItem(item) },
+                                        onDeleteDownload = { item, deleteFile -> downloadManager.deleteDownload(item, deleteFile) },
+                                        onClearFinished = { deleteFiles -> downloadManager.clearFinishedDownloads(stored.downloads, deleteFiles) },
                                         onOpenDownloadSettings = { navigate(AppRoute.Settings(SettingsDestination.DOWNLOADS)) },
                                         onBack = { navigateBack() }
                                     )
@@ -1643,10 +1632,16 @@ fun RufoxAppRoot(
                                                 }
                                             }
                                         },
-                                        onAddFolder = { name ->
+                                        onAddFolder = { name, parentId ->
                                             scope.launch {
                                                 repository.updateBookmarksAndFolders(
-                                                    transformFolders = { it + BookmarkFolder(UUID.randomUUID().toString(), name) },
+                                                    transformFolders = {
+                                                        it + BookmarkFolder(
+                                                            id = UUID.randomUUID().toString(),
+                                                            name = name,
+                                                            parentId = parentId
+                                                        )
+                                                    },
                                                     transformBookmarks = { it }
                                                 )
                                             }
@@ -1661,14 +1656,57 @@ fun RufoxAppRoot(
                                                 )
                                             }
                                         },
-                                        onDeleteFolder = { folderId ->
+                                        onMoveFolderToParent = { folderId, newParentId ->
                                             scope.launch {
                                                 repository.updateBookmarksAndFolders(
-                                                    transformFolders = { list -> list.filterNot { it.id == folderId } },
-                                                    transformBookmarks = { list ->
-                                                        list.map { if (it.folderId == folderId) it.copy(folderId = null) else it }
-                                                    }
+                                                    transformFolders = { list ->
+                                                        val byId = list.associateBy { it.id }
+                                                        var cur = newParentId
+                                                        var cycle = false
+                                                        var guard = 0
+                                                        while (cur != null && guard < 64) {
+                                                            if (cur == folderId) {
+                                                                cycle = true
+                                                                break
+                                                            }
+                                                            cur = byId[cur]?.parentId
+                                                            guard += 1
+                                                        }
+                                                        if (cycle) {
+                                                            list
+                                                        } else {
+                                                            list.map {
+                                                                if (it.id == folderId) it.copy(parentId = newParentId) else it
+                                                            }
+                                                        }
+                                                    },
+                                                    transformBookmarks = { it }
                                                 )
+                                            }
+                                        },
+                                        onReorderFolder = { draggedId, targetId, insertAfter ->
+                                            scope.launch {
+                                                repository.updateBookmarksAndFolders(
+                                                    transformFolders = { list ->
+                                                        val mutable = list.toMutableList()
+                                                        val fromIdx = mutable.indexOfFirst { it.id == draggedId }
+                                                        val targetIdxRaw = mutable.indexOfFirst { it.id == targetId }
+                                                        if (fromIdx in mutable.indices && targetIdxRaw in mutable.indices) {
+                                                            val targetParent = mutable[targetIdxRaw].parentId
+                                                            val moved = mutable.removeAt(fromIdx).copy(parentId = targetParent)
+                                                            val targetIdx = mutable.indexOfFirst { it.id == targetId }
+                                                            val insertIdx = (if (insertAfter) targetIdx + 1 else targetIdx).coerceIn(0, mutable.size)
+                                                            mutable.add(insertIdx, moved)
+                                                        }
+                                                        mutable
+                                                    },
+                                                    transformBookmarks = { it }
+                                                )
+                                            }
+                                        },
+                                        onDeleteFolder = { folderId ->
+                                            scope.launch {
+                                                repository.deleteBookmarkFolder(folderId)
                                             }
                                         },
                                         onExportBookmarksHtml = {
@@ -1699,7 +1737,9 @@ fun RufoxAppRoot(
                     }
                 }
             }
+            }
 
+            if (!engineState.isInFullscreen && !isInPipMode) {
             SideTabDrawerOverlay(
                 visible = sideDrawerOpen,
                 tabs = engineState.tabs,
@@ -1780,6 +1820,7 @@ fun RufoxAppRoot(
                 },
                 onDismiss = { RufoxWebExtensionManager.closePopup() }
             )
+            }
         }
 
         if (menuOpen) {

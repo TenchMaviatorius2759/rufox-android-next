@@ -95,7 +95,9 @@ import org.rufox.next.core.design.RufoxTopTitle
 import org.rufox.next.core.model.AutoplayPolicy
 import org.rufox.next.core.model.BrowserSettings
 import org.rufox.next.core.model.ContainerTabDetails
+import org.rufox.next.core.model.DarkSitesMode
 import org.rufox.next.core.model.DnsMode
+import org.rufox.next.core.model.DownloadDeletePolicy
 import org.rufox.next.core.model.MinistryCertConfig
 import org.rufox.next.core.model.MinistryCertPolicy
 import org.rufox.next.core.model.PermissionPolicy
@@ -567,7 +569,7 @@ fun ThemeAndSitesScreen(
                 RufoxSegmentedGroup {
                     RufoxSwitchRow(
                         title = "Тёмный режим для сайтов",
-                        subtitle = "Встроенный Dark Reader с сохранением нативных тёмных тем",
+                        subtitle = "Автоматическое затемнение светлых сайтов с сохранением нативных тёмных тем",
                         checked = settings.darkSitesEnabled,
                         shape = RufoxShapes.Card,
                         hapticsEnabled = settings.hapticsEnabled,
@@ -576,6 +578,39 @@ fun ThemeAndSitesScreen(
                 }
 
                 if (settings.darkSitesEnabled) {
+                    RufoxSectionLabel(text = "Алгоритм затемнения", muted = true)
+                    val darkModes = listOf(
+                        Triple(
+                            DarkSitesMode.CHROME_LAB,
+                            "Как в Chrome (CIELAB)",
+                            "Перцептивная инверсия светлоты без вспышек и искажения фото"
+                        ),
+                        Triple(
+                            DarkSitesMode.DARK_READER,
+                            "Dark Reader (динамический)",
+                            "Пересборка CSS-таблиц со встроенными правилами сайтов"
+                        )
+                    )
+                    RufoxSegmentedGroup {
+                        darkModes.forEachIndexed { idx, (mode, label, desc) ->
+                            val selected = settings.darkSitesMode == mode
+                            RufoxSegmentedRow(
+                                title = label,
+                                subtitle = desc,
+                                shape = RufoxShapes.segmented(idx, darkModes.size),
+                                hapticsEnabled = settings.hapticsEnabled,
+                                onClick = { onUpdateSettings { it.copy(darkSitesMode = mode) } },
+                                trailing = {
+                                    Icon(
+                                        imageVector = if (selected) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
+                                        contentDescription = null,
+                                        tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            )
+                        }
+                    }
+
                     RufoxSectionLabel(
                         text = "Исключения тёмного режима (${settings.darkSitesExceptions.size})",
                         muted = true
@@ -1297,10 +1332,30 @@ fun SitePermissionsScreen(
                     RufoxSwitchRow(
                         title = "Всегда запрашивать версию для ПК",
                         checked = perms.alwaysDesktopSite,
-                        shape = RufoxShapes.Card,
+                        shape = RufoxShapes.segmented(0, 3),
                         hapticsEnabled = settings.hapticsEnabled,
                         onCheckedChange = { v ->
                             onUpdateSettings { it.copy(sitePermissions = it.sitePermissions.copy(alwaysDesktopSite = v)) }
+                        }
+                    )
+                    RufoxSwitchRow(
+                        title = "Фоновое воспроизведение видео и аудио",
+                        subtitle = "Не ставить воспроизведение на паузу при сворачивании браузера",
+                        checked = settings.backgroundMediaPlayback,
+                        shape = RufoxShapes.segmented(1, 3),
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onCheckedChange = { v ->
+                            onUpdateSettings { it.copy(backgroundMediaPlayback = v) }
+                        }
+                    )
+                    RufoxSwitchRow(
+                        title = "Картинка в картинке (PiP)",
+                        subtitle = "Переводить полноэкранное видео в плавающее окно при выходе на главный экран",
+                        checked = settings.pictureInPictureEnabled,
+                        shape = RufoxShapes.segmented(2, 3),
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onCheckedChange = { v ->
+                            onUpdateSettings { it.copy(pictureInPictureEnabled = v) }
                         }
                     )
                 }
@@ -2306,6 +2361,48 @@ fun DownloadsSettingsScreen(
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { showFolderDialog = true }
                     )
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                RufoxSectionLabel(text = "Удаление загрузок", muted = true)
+                val deletePolicies = listOf(
+                    Triple(
+                        DownloadDeletePolicy.ASK,
+                        "Спрашивать при удалении",
+                        "Выбирать каждый раз: убрать из списка или удалить файл"
+                    ),
+                    Triple(
+                        DownloadDeletePolicy.HISTORY_ONLY,
+                        "Удалять только из истории загрузок",
+                        "Скачанные файлы остаются в памяти устройства"
+                    ),
+                    Triple(
+                        DownloadDeletePolicy.HISTORY_AND_FILE,
+                        "Удалять из истории и с устройства",
+                        "Удалять запись вместе с файлом в хранилище"
+                    )
+                )
+                RufoxSegmentedGroup {
+                    deletePolicies.forEachIndexed { idx, (policy, label, desc) ->
+                        val selected = settings.downloads.deletePolicy == policy
+                        RufoxSegmentedRow(
+                            title = label,
+                            subtitle = desc,
+                            shape = RufoxShapes.segmented(idx, deletePolicies.size),
+                            hapticsEnabled = settings.hapticsEnabled,
+                            onClick = {
+                                onUpdateSettings { it.copy(downloads = it.downloads.copy(deletePolicy = policy)) }
+                            },
+                            trailing = {
+                                Icon(
+                                    imageVector = if (selected) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
+                                    contentDescription = null,
+                                    tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        )
+                    }
                 }
 
                 Spacer(Modifier.height(14.dp))

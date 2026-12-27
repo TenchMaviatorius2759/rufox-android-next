@@ -10,6 +10,12 @@ enum class ThemeMode {
 }
 
 @Serializable
+enum class DarkSitesMode(val label: String) {
+    CHROME_LAB("Как в Chrome (CIELAB)"),
+    DARK_READER("Dark Reader (динамический)")
+}
+
+@Serializable
 enum class TabsViewMode {
     LIST,
     GRID
@@ -71,9 +77,17 @@ enum class AutoplayPolicy(val label: String) {
 @Serializable
 enum class DownloadStatus {
     IN_PROGRESS,
+    PAUSED,
     COMPLETED,
     FAILED,
     CANCELLED
+}
+
+@Serializable
+enum class DownloadDeletePolicy(val label: String) {
+    ASK("Спрашивать при удалении"),
+    HISTORY_ONLY("Только из истории загрузок"),
+    HISTORY_AND_FILE("Из истории и с устройства")
 }
 
 @Serializable
@@ -181,7 +195,8 @@ data class DownloadConfig(
     val askBeforeDownload: Boolean = true,
     val externalManager: Boolean = false,
     val downloadFolderUri: String? = null,
-    val downloadFolderPath: String = "/storage/emulated/0/Download"
+    val downloadFolderPath: String = "/storage/emulated/0/Download",
+    val deletePolicy: DownloadDeletePolicy = DownloadDeletePolicy.ASK
 )
 
 @Serializable
@@ -246,7 +261,8 @@ data class HomeFolder(
 @Serializable
 data class BookmarkFolder(
     val id: String,
-    val name: String
+    val name: String,
+    val parentId: String? = null
 )
 
 @Serializable
@@ -277,7 +293,9 @@ data class RufoxDownloadItem(
     val downloadedBytes: Long = 0L,
     val status: DownloadStatus = DownloadStatus.IN_PROGRESS,
     val contentUri: String? = null,
-    val createdAt: Long = 0L
+    val createdAt: Long = 0L,
+    val eTag: String? = null,
+    val supportsResume: Boolean = true
 )
 
 @Serializable
@@ -300,7 +318,10 @@ data class BrowserSettings(
     val settingsSchemaVersion: Int = 2,
     val themeMode: ThemeMode = ThemeMode.DARK,
     val darkSitesEnabled: Boolean = true,
+    val darkSitesMode: DarkSitesMode = DarkSitesMode.CHROME_LAB,
     val darkSitesExceptions: List<String> = emptyList(),
+    val backgroundMediaPlayback: Boolean = true,
+    val pictureInPictureEnabled: Boolean = true,
     val tabsViewMode: TabsViewMode = TabsViewMode.LIST,
     val search: SearchSettings = SearchSettings(),
     val translator: TranslatorConfig = TranslatorConfig(),
@@ -478,8 +499,15 @@ data class MediaPlaybackState(
     val title: String = "",
     val artist: String = "",
     val isPlaying: Boolean = false,
-    val isActive: Boolean = false
-)
+    val isActive: Boolean = false,
+    val isMediaFullscreen: Boolean = false,
+    val videoWidth: Long = 0L,
+    val videoHeight: Long = 0L,
+    val hasVideo: Boolean = false
+) {
+    val isPortraitVideo: Boolean?
+        get() = if (videoWidth > 0L && videoHeight > 0L) videoHeight > videoWidth else null
+}
 
 data class WebChoiceOption(
     val id: String,

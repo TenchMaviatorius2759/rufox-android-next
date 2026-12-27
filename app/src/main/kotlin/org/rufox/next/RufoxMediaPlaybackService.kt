@@ -1,0 +1,322 @@
+package org.rufox.next
+
+import android.app.Notification
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.media.MediaMetadata
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import org.rufox.next.core.model.MediaPlaybackState
+
+class RufoxMediaPlaybackService : Service() {
+    private var mediaSession: MediaSession? = null
+    private var audioManager: AudioManager? = null
+    private var focusRequest: AudioFocusRequest? = null
+    private var hasAudioFocus: Boolean = false
+    private var transientFocusLoss: Boolean = false
+    private var isForeground: Boolean = false
+    private var noisyRegistered: Boolean = false
+
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                RufoxNotificationHub.onMediaPause?.invoke()
+            }
+        }
+    }
+
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                hasAudioFocus = false
+                transientFocusLoss = false
+                RufoxNotificationHub.onMediaPause?.invoke()
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                transientFocusLoss = true
+                RufoxNotificationHub.onMediaPause?.invoke()
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                if (transientFocusLoss) {
+                    transientFocusLoss = false
+                    RufoxNotificationHub.onMediaPlay?.invoke()
+                }
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        RufoxNotificationHub.ensureChannels(applicationContext)
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        mediaSession = MediaSession(this, "RufoxMediaSession").apply {
+            setCallback(object : MediaSession.Callback() {
+                override fun onPlay() {
+                    RufoxNotificationHub.onMediaPlay?.invoke()
+                }
+
+                override fun onPause() {
+                    RufoxNotificationHub.onMediaPause?.invoke()
+                }
+
+                override fun onStop() {
+                    RufoxNotificationHub.onMediaStop?.invoke()
+                }
+            })
+            isActive = true
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val state = RufoxNotificationHub.latestMediaState
+        if (intent?.action == ACTION_STOP || !state.isActive) {
+            shutdownService()
+            return START_NOT_STICKY
+        }
+
+        updateSystemMediaSession(state)
+        val notification = buildMediaNotification(state)
+
+        if (state.isPlaying) {
+            requestFocusIfNeeded()
+            registerNoisyIfNeeded()
+            startOrUpdateForeground(notification)
+        } else {
+            if (!transientFocusLoss) {
+                unregisterNoisyIfNeeded()
+                if (isForeground) {
+                    stopForeground(STOP_FOREGROUND_DETACH)
+                    isForeground = false
+                }
+            }
+            if (RufoxNotificationHub.hasNotificationPermission(applicationContext)) {
+                runCatching { NotificationManagerCompat.from(applicationContext).notify(RufoxNotificationHub.ID_MEDIA, notification) }
+            }
+        }
+
+        return START_NOT_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        RufoxNotificationHub.onMediaStop?.invoke()
+        shutdownService()
+        super.onTaskRemoved(rootIntent)
+    }
+
+    override fun onDestroy() {
+        unregisterNoisyIfNeeded()
+        abandonFocus()
+        mediaSession?.isActive = false
+        mediaSession?.release()
+        mediaSession = null
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun updateSystemMediaSession(state: MediaPlaybackState) {
+        val session = mediaSession ?: return
+        val metadata = MediaMetadata.Builder()
+            .putString(MediaMetadata.METADATA_KEY_TITLE, state.title.ifBlank { "Воспроизведение медиа" })
+            .putString(MediaMetadata.METADATA_KEY_ARTIST, state.artist.ifBlank { "Rufox" })
+            .build()
+        session.setMetadata(metadata)
+
+        val pbState = if (state.isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
+        val actions = PlaybackState.ACTION_PLAY or
+            PlaybackState.ACTION_PAUSE or
+            PlaybackState.ACTION_PLAY_PAUSE or
+            PlaybackState.ACTION_STOP
+        session.setPlaybackState(
+            PlaybackState.Builder()
+                .setActions(actions)
+                .setState(pbState, PlaybackState.PLAYBACK_POSITION_UNKNOWN, if (state.isPlaying) 1f else 0f)
+                .build()
+        )
+    }
+
+    private fun buildMediaNotification(state: MediaPlaybackState): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            action = MainActivity.ACTION_OPEN_BROWSER
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPi = PendingIntent.getActivity(
+            this,
+            RufoxNotificationHub.ID_MEDIA,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val togglePi = PendingIntent.getBroadcast(
+            this,
+            RufoxNotificationHub.ID_MEDIA + 1,
+            Intent(this, RufoxNotificationReceiver::class.java).apply {
+                action = RufoxNotificationHub.ACTION_MEDIA_TOGGLE
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val stopPi = PendingIntent.getBroadcast(
+            this,
+            RufoxNotificationHub.ID_MEDIA + 2,
+            Intent(this, RufoxNotificationReceiver::class.java).apply {
+                action = RufoxNotificationHub.ACTION_MEDIA_STOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val title = state.title.ifBlank { "Воспроизведение медиа" }
+        val subtitle = state.artist.ifBlank { if (state.isPlaying) "Воспроизводится" else "На паузе" }
+        val toggleIcon = if (state.isPlaying) R.drawable.ic_notif_pause else R.drawable.ic_notif_play
+        val toggleLabel = if (state.isPlaying) "Пауза" else "Продолжить"
+
+        val toggleAction = Notification.Action.Builder(
+            Icon.createWithResource(this, toggleIcon),
+            toggleLabel,
+            togglePi
+        ).build()
+
+        val stopAction = Notification.Action.Builder(
+            Icon.createWithResource(this, R.drawable.ic_notif_stop),
+            "Стоп",
+            stopPi
+        ).build()
+
+        val builder = Notification.Builder(this, RufoxNotificationHub.CHANNEL_MEDIA)
+            .setSmallIcon(R.drawable.ic_notif_media)
+            .setContentTitle(title)
+            .setContentText(subtitle)
+            .setOngoing(state.isPlaying)
+            .setOnlyAlertOnce(true)
+            .setCategory(Notification.CATEGORY_TRANSPORT)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setContentIntent(openPi)
+            .addAction(toggleAction)
+            .addAction(stopAction)
+
+        mediaSession?.sessionToken?.let { token ->
+            builder.setStyle(
+                Notification.MediaStyle()
+                    .setMediaSession(token)
+                    .setShowActionsInCompactView(0, 1)
+            )
+        }
+
+        return builder.build()
+    }
+
+    private fun startOrUpdateForeground(notification: Notification) {
+        if (!isForeground) {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(
+                        RufoxNotificationHub.ID_MEDIA,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                    )
+                } else {
+                    startForeground(RufoxNotificationHub.ID_MEDIA, notification)
+                }
+                isForeground = true
+            }.onFailure {
+                if (RufoxNotificationHub.hasNotificationPermission(applicationContext)) {
+                    runCatching { NotificationManagerCompat.from(applicationContext).notify(RufoxNotificationHub.ID_MEDIA, notification) }
+                }
+            }
+        } else if (RufoxNotificationHub.hasNotificationPermission(applicationContext)) {
+            runCatching { NotificationManagerCompat.from(applicationContext).notify(RufoxNotificationHub.ID_MEDIA, notification) }
+        }
+    }
+
+    private fun requestFocusIfNeeded() {
+        if (hasAudioFocus) return
+        val am = audioManager ?: return
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+            .build()
+        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(attrs)
+            .setOnAudioFocusChangeListener(focusListener)
+            .build()
+        focusRequest = req
+        hasAudioFocus = am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    }
+
+    private fun abandonFocus() {
+        val am = audioManager
+        val req = focusRequest
+        if (am != null && req != null) {
+            runCatching { am.abandonAudioFocusRequest(req) }
+        }
+        focusRequest = null
+        hasAudioFocus = false
+        transientFocusLoss = false
+    }
+
+    private fun registerNoisyIfNeeded() {
+        if (noisyRegistered) return
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                noisyReceiver,
+                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            noisyRegistered = true
+        }
+    }
+
+    private fun unregisterNoisyIfNeeded() {
+        if (!noisyRegistered) return
+        runCatching { unregisterReceiver(noisyReceiver) }
+        noisyRegistered = false
+    }
+
+    private fun shutdownService() {
+        unregisterNoisyIfNeeded()
+        abandonFocus()
+        if (isForeground) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            isForeground = false
+        }
+        NotificationManagerCompat.from(applicationContext).cancel(RufoxNotificationHub.ID_MEDIA)
+        stopSelf()
+    }
+
+    companion object {
+        const val ACTION_SYNC = "org.rufox.next.media.SYNC"
+        const val ACTION_STOP = "org.rufox.next.media.STOP"
+
+        fun sync(context: Context, state: MediaPlaybackState) {
+            if (!state.isActive) {
+                runCatching {
+                    context.stopService(Intent(context, RufoxMediaPlaybackService::class.java))
+                }
+                NotificationManagerCompat.from(context).cancel(RufoxNotificationHub.ID_MEDIA)
+                return
+            }
+            val intent = Intent(context, RufoxMediaPlaybackService::class.java).apply {
+                action = ACTION_SYNC
+            }
+            if (state.isPlaying) {
+                runCatching { ContextCompat.startForegroundService(context, intent) }
+                    .onFailure { runCatching { context.startService(intent) } }
+            } else {
+                runCatching { context.startService(intent) }
+            }
+        }
+    }
+}

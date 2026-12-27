@@ -11,7 +11,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.rufox.next.core.model.DownloadConfig
 import org.rufox.next.core.model.DownloadStatus
 import org.rufox.next.core.model.RufoxDownloadItem
@@ -29,6 +32,8 @@ class RufoxDownloadManager(
     private val onDownloadNotification: (RufoxDownloadItem) -> Unit = {}
 ) {
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val pausedIds = ConcurrentHashMap.newKeySet<String>()
+    private val liveItems = ConcurrentHashMap<String, RufoxDownloadItem>()
 
     fun enqueueStreamDownload(
         url: String,
@@ -48,125 +53,39 @@ class RufoxDownloadManager(
             totalBytes = totalBytes,
             downloadedBytes = 0L,
             status = DownloadStatus.IN_PROGRESS,
-            createdAt = System.currentTimeMillis()
+            createdAt = System.currentTimeMillis(),
+            supportsResume = url.startsWith("http://") || url.startsWith("https://")
         )
-        val job = scope.launch(Dispatchers.IO) {
-            repository.upsertDownload(initial)
-            onDownloadNotification(initial)
-            var targetUri: Uri? = null
-            var isMediaStoreTarget = false
-            var connection: HttpURLConnection? = null
-            try {
-                val resolver = context.contentResolver
-                val cfg = downloadConfigProvider()
-                val customTree = cfg.downloadFolderUri?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
-
-                if (customTree != null) {
-                    targetUri = runCatching {
-                        val docId = DocumentsContract.getTreeDocumentId(customTree)
-                        val parentDoc = DocumentsContract.buildDocumentUriUsingTree(customTree, docId)
-                        DocumentsContract.createDocument(resolver, parentDoc, safeMime, safeName)
-                    }.getOrNull()
-                }
-
-                if (targetUri == null) {
-                    val relPath = resolveRelativeDownloadPath(cfg.downloadFolderPath)
-                    val values = ContentValues().apply {
-                        put(MediaStore.Downloads.DISPLAY_NAME, safeName)
-                        put(MediaStore.Downloads.MIME_TYPE, safeMime)
-                        put(MediaStore.Downloads.RELATIVE_PATH, relPath)
-                        put(MediaStore.Downloads.IS_PENDING, 1)
-                    }
-                    targetUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                        ?: error("Не удалось создать файл в Загрузках")
-                    isMediaStoreTarget = true
-                }
-
-                val destinationUri: Uri = targetUri
-                val sourceStream: InputStream = body ?: run {
-                    require(url.startsWith("http://") || url.startsWith("https://")) {
-                        "Повторная загрузка недоступна для этого источника"
-                    }
-                    val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 15_000
-                        readTimeout = 30_000
-                        instanceFollowRedirects = true
-                        setRequestProperty("User-Agent", "Mozilla/5.0 (Android; Mobile; rv:162.0) Gecko/162.0 Firefox/162.0")
-                    }
-                    connection = conn
-                    conn.inputStream
-                }
-
-                val expectedTotal = if (totalBytes > 0L) {
-                    totalBytes
-                } else {
-                    connection?.contentLengthLong?.takeIf { it > 0L } ?: -1L
-                }
-
-                var downloaded = 0L
-                var lastReportMs = 0L
-                sourceStream.use { input ->
-                    resolver.openOutputStream(destinationUri)?.use { output ->
-                        val buffer = ByteArray(16 * 1024)
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read == -1) break
-                            output.write(buffer, 0, read)
-                            downloaded += read
-                            val now = System.currentTimeMillis()
-                            if (now - lastReportMs >= 250L) {
-                                lastReportMs = now
-                                val progressItem = initial.copy(
-                                    totalBytes = expectedTotal,
-                                    downloadedBytes = downloaded,
-                                    status = DownloadStatus.IN_PROGRESS,
-                                    contentUri = destinationUri.toString()
-                                )
-                                repository.upsertDownload(progressItem)
-                                onDownloadNotification(progressItem)
-                            }
-                        }
-                        output.flush()
-                    } ?: error("Не удалось записать файл")
-                }
-
-                if (isMediaStoreTarget) {
-                    val doneValues = ContentValues().apply {
-                        put(MediaStore.Downloads.IS_PENDING, 0)
-                    }
-                    resolver.update(destinationUri, doneValues, null, null)
-                }
-                val completedItem = initial.copy(
-                    totalBytes = if (expectedTotal > 0L) expectedTotal else downloaded,
-                    downloadedBytes = downloaded,
-                    status = DownloadStatus.COMPLETED,
-                    contentUri = destinationUri.toString()
-                )
-                repository.upsertDownload(completedItem)
-                onDownloadNotification(completedItem)
-            } catch (cancelled: CancellationException) {
-                cleanupFailedUri(targetUri, isMediaStoreTarget)
-                val cancelledItem = initial.copy(status = DownloadStatus.CANCELLED)
-                repository.upsertDownload(cancelledItem)
-                onDownloadNotification(cancelledItem)
-                throw cancelled
-            } catch (_: Throwable) {
-                cleanupFailedUri(targetUri, isMediaStoreTarget)
-                val failedItem = initial.copy(status = DownloadStatus.FAILED)
-                repository.upsertDownload(failedItem)
-                onDownloadNotification(failedItem)
-            } finally {
-                runCatching { body?.close() }
-                runCatching { connection?.disconnect() }
-                activeJobs.remove(id)
-            }
-        }
-        activeJobs[id] = job
+        startDownloadJob(initial = initial, body = body, isResume = false)
         return id
     }
 
+    fun pauseDownload(id: String) {
+        if (!activeJobs.containsKey(id)) return
+        pausedIds.add(id)
+        activeJobs.remove(id)?.cancel()
+    }
+
+    fun resumeDownload(item: RufoxDownloadItem) {
+        if (activeJobs.containsKey(item.id)) return
+        pausedIds.remove(item.id)
+        if (!item.url.startsWith("http://") && !item.url.startsWith("https://")) {
+            val failed = item.copy(status = DownloadStatus.FAILED)
+            scope.launch(Dispatchers.IO) {
+                repository.upsertDownload(failed)
+                onDownloadNotification(failed)
+            }
+            return
+        }
+        val resumed = item.copy(status = DownloadStatus.IN_PROGRESS)
+        startDownloadJob(initial = resumed, body = null, isResume = true)
+    }
+
     fun retryDownload(item: RufoxDownloadItem) {
+        pausedIds.remove(item.id)
+        activeJobs.remove(item.id)?.cancel()
         scope.launch(Dispatchers.IO) {
+            deleteUriSilently(item.contentUri)
             repository.removeDownload(item.id)
         }
         enqueueStreamDownload(
@@ -179,26 +98,65 @@ class RufoxDownloadManager(
     }
 
     fun cancelDownload(id: String) {
-        activeJobs.remove(id)?.cancel()
-    }
-
-    fun deleteDownload(item: RufoxDownloadItem) {
-        activeJobs.remove(item.id)?.cancel()
-        scope.launch(Dispatchers.IO) {
-            val uriStr = item.contentUri
-            if (!uriStr.isNullOrBlank()) {
-                val parsed = runCatching { Uri.parse(uriStr) }.getOrNull()
-                if (parsed != null) {
-                    runCatching {
-                        if (DocumentsContract.isDocumentUri(context, parsed)) {
-                            DocumentsContract.deleteDocument(context.contentResolver, parsed)
-                        } else {
-                            context.contentResolver.delete(parsed, null, null)
-                        }
-                    }
+        pausedIds.remove(id)
+        val running = activeJobs.remove(id)
+        if (running != null) {
+            running.cancel()
+        } else {
+            val existing = liveItems.remove(id)
+            scope.launch(Dispatchers.IO) {
+                if (existing != null) {
+                    deleteUriSilently(existing.contentUri)
+                    val cancelled = existing.copy(status = DownloadStatus.CANCELLED)
+                    repository.upsertDownload(cancelled)
+                    onDownloadNotification(cancelled)
+                } else {
+                    repository.removeDownload(id)
                 }
             }
+        }
+    }
+
+    fun cancelDownloadItem(item: RufoxDownloadItem) {
+        pausedIds.remove(item.id)
+        val running = activeJobs.remove(item.id)
+        if (running != null) {
+            running.cancel()
+        } else {
+            liveItems.remove(item.id)
+            scope.launch(Dispatchers.IO) {
+                deleteUriSilently(item.contentUri)
+                val cancelled = item.copy(status = DownloadStatus.CANCELLED)
+                repository.upsertDownload(cancelled)
+                onDownloadNotification(cancelled)
+            }
+        }
+    }
+
+    fun deleteDownload(item: RufoxDownloadItem, deleteFile: Boolean) {
+        pausedIds.remove(item.id)
+        activeJobs.remove(item.id)?.cancel()
+        liveItems.remove(item.id)
+        scope.launch(Dispatchers.IO) {
+            val shouldRemoveFile = deleteFile ||
+                item.status == DownloadStatus.IN_PROGRESS ||
+                item.status == DownloadStatus.PAUSED
+            if (shouldRemoveFile) {
+                deleteUriSilently(item.contentUri)
+            }
             repository.removeDownload(item.id)
+            onDownloadNotification(item.copy(status = DownloadStatus.CANCELLED))
+        }
+    }
+
+    fun clearFinishedDownloads(items: List<RufoxDownloadItem>, deleteFiles: Boolean) {
+        scope.launch(Dispatchers.IO) {
+            if (deleteFiles) {
+                items
+                    .filter { it.status != DownloadStatus.IN_PROGRESS && it.status != DownloadStatus.PAUSED }
+                    .forEach { deleteUriSilently(it.contentUri) }
+            }
+            repository.clearFinishedDownloads()
         }
     }
 
@@ -227,6 +185,234 @@ class RufoxDownloadManager(
             })
             true
         }.getOrDefault(false)
+    }
+
+    private fun startDownloadJob(
+        initial: RufoxDownloadItem,
+        body: InputStream?,
+        isResume: Boolean
+    ) {
+        val id = initial.id
+        liveItems[id] = initial
+        val job = scope.launch(Dispatchers.IO) {
+            repository.upsertDownload(initial)
+            onDownloadNotification(initial)
+
+            var targetUri: Uri? = if (isResume) {
+                initial.contentUri?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            } else {
+                null
+            }
+            var isMediaStoreTarget = targetUri != null && !DocumentsContract.isDocumentUri(context, targetUri)
+            var connection: HttpURLConnection? = null
+
+            try {
+                val resolver = context.contentResolver
+                val cfg = downloadConfigProvider()
+
+                if (targetUri == null) {
+                    val customTree = cfg.downloadFolderUri?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                    if (customTree != null) {
+                        targetUri = runCatching {
+                            val docId = DocumentsContract.getTreeDocumentId(customTree)
+                            val parentDoc = DocumentsContract.buildDocumentUriUsingTree(customTree, docId)
+                            DocumentsContract.createDocument(resolver, parentDoc, initial.mimeType, initial.fileName)
+                        }.getOrNull()
+                    }
+
+                    if (targetUri == null) {
+                        val relPath = resolveRelativeDownloadPath(cfg.downloadFolderPath)
+                        val values = ContentValues().apply {
+                            put(MediaStore.Downloads.DISPLAY_NAME, initial.fileName)
+                            put(MediaStore.Downloads.MIME_TYPE, initial.mimeType)
+                            put(MediaStore.Downloads.RELATIVE_PATH, relPath)
+                            put(MediaStore.Downloads.IS_PENDING, 1)
+                        }
+                        targetUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                            ?: error("Не удалось создать файл в Загрузках")
+                        isMediaStoreTarget = true
+                    }
+                }
+
+                val destinationUri: Uri = targetUri
+                var startOffset = if (isResume && initial.downloadedBytes > 0L) initial.downloadedBytes else 0L
+                var appendMode = false
+                var capturedEtag: String? = initial.eTag
+                var expectedTotal = initial.totalBytes
+
+                val sourceStream: InputStream = body ?: run {
+                    require(initial.url.startsWith("http://") || initial.url.startsWith("https://")) {
+                        "Повторная загрузка недоступна для этого источника"
+                    }
+                    val conn = (URL(initial.url).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 15_000
+                        readTimeout = 30_000
+                        instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", "Mozilla/5.0 (Android; Mobile; rv:162.0) Gecko/162.0 Firefox/162.0")
+                        if (startOffset > 0L) {
+                            setRequestProperty("Range", "bytes=$startOffset-")
+                            if (!initial.eTag.isNullOrBlank()) {
+                                setRequestProperty("If-Range", initial.eTag)
+                            }
+                        }
+                    }
+                    connection = conn
+                    val code = conn.responseCode
+                    capturedEtag = conn.getHeaderField("ETag")?.takeIf { it.isNotBlank() } ?: capturedEtag
+                    when (code) {
+                        HttpURLConnection.HTTP_PARTIAL -> {
+                            appendMode = startOffset > 0L
+                            val rangeTotal = parseContentRangeTotal(conn.getHeaderField("Content-Range"))
+                            if (rangeTotal != null && rangeTotal > 0L) {
+                                expectedTotal = rangeTotal
+                            } else if (conn.contentLengthLong > 0L) {
+                                expectedTotal = startOffset + conn.contentLengthLong
+                            }
+                        }
+                        HttpURLConnection.HTTP_OK -> {
+                            appendMode = false
+                            startOffset = 0L
+                            if (conn.contentLengthLong > 0L) {
+                                expectedTotal = conn.contentLengthLong
+                            }
+                        }
+                        416 -> {
+                            appendMode = false
+                            startOffset = 0L
+                            conn.disconnect()
+                            val fresh = (URL(initial.url).openConnection() as HttpURLConnection).apply {
+                                connectTimeout = 15_000
+                                readTimeout = 30_000
+                                instanceFollowRedirects = true
+                                setRequestProperty("User-Agent", "Mozilla/5.0 (Android; Mobile; rv:162.0) Gecko/162.0 Firefox/162.0")
+                            }
+                            connection = fresh
+                            if (fresh.responseCode !in 200..299) {
+                                error("HTTP ${fresh.responseCode}")
+                            }
+                            if (fresh.contentLengthLong > 0L) {
+                                expectedTotal = fresh.contentLengthLong
+                            }
+                            capturedEtag = fresh.getHeaderField("ETag")?.takeIf { it.isNotBlank() } ?: capturedEtag
+                        }
+                        else -> error("HTTP $code")
+                    }
+                    connection?.inputStream ?: error("Пустой поток ответа")
+                }
+
+                var downloaded = startOffset
+                var lastReportMs = 0L
+                val outputMode = if (appendMode) "wa" else "wt"
+                val outStream = resolver.openOutputStream(destinationUri, outputMode)
+                    ?: resolver.openOutputStream(destinationUri)
+                    ?: error("Не удалось записать файл")
+
+                sourceStream.use { input ->
+                    outStream.use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastReportMs >= 250L) {
+                                lastReportMs = now
+                                val progressItem = initial.copy(
+                                    totalBytes = expectedTotal,
+                                    downloadedBytes = downloaded,
+                                    status = DownloadStatus.IN_PROGRESS,
+                                    contentUri = destinationUri.toString(),
+                                    eTag = capturedEtag
+                                )
+                                liveItems[id] = progressItem
+                                repository.upsertDownload(progressItem)
+                                onDownloadNotification(progressItem)
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+
+                if (isMediaStoreTarget) {
+                    val doneValues = ContentValues().apply {
+                        put(MediaStore.Downloads.IS_PENDING, 0)
+                    }
+                    resolver.update(destinationUri, doneValues, null, null)
+                }
+                val completedItem = initial.copy(
+                    totalBytes = if (expectedTotal > 0L) expectedTotal else downloaded,
+                    downloadedBytes = downloaded,
+                    status = DownloadStatus.COMPLETED,
+                    contentUri = destinationUri.toString(),
+                    eTag = capturedEtag
+                )
+                liveItems.remove(id)
+                repository.upsertDownload(completedItem)
+                onDownloadNotification(completedItem)
+            } catch (cancelled: CancellationException) {
+                if (pausedIds.remove(id)) {
+                    val latest = liveItems[id] ?: initial
+                    val pausedItem = latest.copy(
+                        status = DownloadStatus.PAUSED,
+                        contentUri = targetUri?.toString() ?: latest.contentUri
+                    )
+                    liveItems[id] = pausedItem
+                    withContext(NonCancellable) {
+                        repository.upsertDownload(pausedItem)
+                        onDownloadNotification(pausedItem)
+                    }
+                } else {
+                    cleanupFailedUri(targetUri, isMediaStoreTarget)
+                    val cancelledItem = initial.copy(status = DownloadStatus.CANCELLED)
+                    liveItems.remove(id)
+                    withContext(NonCancellable) {
+                        repository.upsertDownload(cancelledItem)
+                        onDownloadNotification(cancelledItem)
+                    }
+                }
+                throw cancelled
+            } catch (_: Throwable) {
+                if (!isResume) {
+                    cleanupFailedUri(targetUri, isMediaStoreTarget)
+                }
+                val latest = liveItems[id] ?: initial
+                val failedItem = latest.copy(
+                    status = DownloadStatus.FAILED,
+                    contentUri = if (isResume) targetUri?.toString() ?: latest.contentUri else null
+                )
+                liveItems.remove(id)
+                withContext(NonCancellable) {
+                    repository.upsertDownload(failedItem)
+                    onDownloadNotification(failedItem)
+                }
+            } finally {
+                runCatching { body?.close() }
+                runCatching { connection?.disconnect() }
+                activeJobs.remove(id)
+            }
+        }
+        activeJobs[id] = job
+    }
+
+    private fun parseContentRangeTotal(header: String?): Long? {
+        if (header.isNullOrBlank()) return null
+        val slash = header.lastIndexOf('/')
+        if (slash < 0 || slash + 1 >= header.length) return null
+        return header.substring(slash + 1).trim().toLongOrNull()
+    }
+
+    private fun deleteUriSilently(uriStr: String?) {
+        if (uriStr.isNullOrBlank()) return
+        val parsed = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return
+        runCatching {
+            if (DocumentsContract.isDocumentUri(context, parsed)) {
+                DocumentsContract.deleteDocument(context.contentResolver, parsed)
+            } else {
+                context.contentResolver.delete(parsed, null, null)
+            }
+        }
     }
 
     private fun cleanupFailedUri(uri: Uri?, isMediaStore: Boolean) {

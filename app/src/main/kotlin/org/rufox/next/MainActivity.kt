@@ -1,10 +1,15 @@
 package org.rufox.next
 
 import android.Manifest
+import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -15,6 +20,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
@@ -32,6 +41,7 @@ import org.rufox.next.core.model.BrowserSettings
 import org.rufox.next.core.model.ContextMenuData
 import org.rufox.next.core.model.MediaPlaybackState
 import org.rufox.next.core.model.PendingExtensionInstallPrompt
+import org.rufox.next.core.model.RufoxDownloadItem
 import org.rufox.next.core.model.RufoxHistoryItem
 import org.rufox.next.core.model.ThemeMode
 import org.rufox.next.core.model.WebPromptRequest
@@ -48,6 +58,9 @@ class MainActivity : ComponentActivity() {
     @Volatile
     private var currentSettings: BrowserSettings = BrowserSettings()
 
+    @Volatile
+    private var currentDownloads: List<RufoxDownloadItem> = emptyList()
+
     private var pendingExternalUrl by mutableStateOf<String?>(null)
     private var launchAction by mutableStateOf<String?>(null)
     private var pendingContextMenu by mutableStateOf<ContextMenuData?>(null)
@@ -57,6 +70,8 @@ class MainActivity : ComponentActivity() {
     private var pendingWebPrompt by mutableStateOf<WebPromptRequest?>(null)
     private var pendingExtensionOptionsUrl by mutableStateOf<String?>(null)
     private var popupRouteRequest by mutableIntStateOf(0)
+    private var isInPipMode by mutableStateOf(false)
+    private var latestMediaState by mutableStateOf(MediaPlaybackState())
     private var notifPermissionRequested: Boolean = false
 
     private val requestNotificationPermission = registerForActivityResult(
@@ -125,6 +140,7 @@ class MainActivity : ComponentActivity() {
                 pendingWebPrompt = request
             },
             onMediaPlaybackChanged = { mediaState ->
+                latestMediaState = mediaState
                 if (mediaState.isActive) {
                     requestPostNotificationsIfNeeded()
                 }
@@ -205,11 +221,34 @@ class MainActivity : ComponentActivity() {
         RufoxNotificationHub.onMediaToggle = {
             runOnUiThread { tabController.toggleActiveMediaPlayPause() }
         }
+        RufoxNotificationHub.onMediaPlay = {
+            runOnUiThread { tabController.playActiveMedia() }
+        }
+        RufoxNotificationHub.onMediaPause = {
+            runOnUiThread { tabController.pauseActiveMedia() }
+        }
         RufoxNotificationHub.onMediaStop = {
             runOnUiThread { tabController.stopActiveMedia() }
         }
         RufoxNotificationHub.onCloseAllPrivateTabs = {
             runOnUiThread { tabController.closeAllPrivateTabs() }
+        }
+        RufoxNotificationHub.onDownloadPause = { id ->
+            downloadManager.pauseDownload(id)
+        }
+        RufoxNotificationHub.onDownloadResume = { id ->
+            val target = currentDownloads.firstOrNull { it.id == id }
+            if (target != null) {
+                downloadManager.resumeDownload(target)
+            }
+        }
+        RufoxNotificationHub.onDownloadCancel = { id ->
+            val target = currentDownloads.firstOrNull { it.id == id }
+            if (target != null) {
+                downloadManager.cancelDownloadItem(target)
+            } else {
+                downloadManager.cancelDownload(id)
+            }
         }
 
         handleIntent(intent)
@@ -225,6 +264,10 @@ class MainActivity : ComponentActivity() {
                 repository.ensureSchemaMigrated()
                 RufoxGeckoPrefsBridge.enforceZeroTelemetry()
                 RufoxCookieBridge.ensureInstalled(runtime)
+            }
+
+            LaunchedEffect(stored.downloads) {
+                currentDownloads = stored.downloads
             }
 
             LaunchedEffect(privateTabCount) {
@@ -244,7 +287,22 @@ class MainActivity : ComponentActivity() {
                 window.decorView.setBackgroundColor(Color.parseColor(bgHex))
                 RufoxGeckoRuntime.applyRuntimeSettings(runtime, stored.settings)
                 RufoxDarkModeBridge.syncSettings(runtime, stored.settings)
+                tabController.syncMediaSettings(stored.settings.backgroundMediaPlayback)
                 tabController.applyTrackingForActiveTab(reload = false)
+            }
+
+            LaunchedEffect(
+                engineState.isInFullscreen,
+                latestMediaState,
+                isInPipMode,
+                stored.settings.pictureInPictureEnabled
+            ) {
+                applyFullscreenAndPipState(
+                    inFullscreen = engineState.isInFullscreen,
+                    media = latestMediaState,
+                    pipActive = isInPipMode,
+                    pipAllowed = stored.settings.pictureInPictureEnabled
+                )
             }
 
             LaunchedEffect(stored.isLoaded) {
@@ -262,6 +320,7 @@ class MainActivity : ComponentActivity() {
                 tabController = tabController,
                 siteCleaner = siteCleaner,
                 activeExtensionPopup = activeExtensionPopup,
+                isInPipMode = isInPipMode,
                 pendingExternalUrl = pendingExternalUrl,
                 launchAction = launchAction,
                 contextMenuData = pendingContextMenu,
@@ -299,10 +358,43 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (!::tabController.isInitialized) return
+        if (!currentSettings.pictureInPictureEnabled || isInPictureInPictureMode) return
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
+        val inFullscreen = tabController.state.value.isInFullscreen
+        val media = tabController.currentMediaPlaybackState()
+        if (inFullscreen && media.isPlaying) {
+            runCatching { enterPictureInPictureMode(buildPipParams(media, autoEnter = false)) }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPipMode = isInPictureInPictureMode
+        if (::tabController.isInitialized) {
+            tabController.onPipModeChanged(isInPictureInPictureMode)
+            if (!isInPictureInPictureMode && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                tabController.pauseActiveMedia()
+                tabController.exitFullScreen()
+            }
+        }
+    }
+
     override fun onStop() {
         super.onStop()
         if (::tabController.isInitialized) {
             tabController.persistNow()
+            if (!isInPictureInPictureMode && !currentSettings.backgroundMediaPlayback) {
+                tabController.pauseActiveMedia()
+                if (tabController.state.value.isInFullscreen) {
+                    tabController.exitFullScreen()
+                }
+            }
         }
     }
 
@@ -323,6 +415,72 @@ class MainActivity : ComponentActivity() {
             }
         }
         super.onDestroy()
+    }
+
+    private fun applyFullscreenAndPipState(
+        inFullscreen: Boolean,
+        media: MediaPlaybackState,
+        pipActive: Boolean,
+        pipAllowed: Boolean
+    ) {
+        val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+        if (inFullscreen && !pipActive) {
+            insetsController.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            insetsController.hide(WindowInsetsCompat.Type.systemBars())
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        } else {
+            insetsController.show(WindowInsetsCompat.Type.systemBars())
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+            }
+        }
+
+        requestedOrientation = when {
+            pipActive -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            !inFullscreen -> ActivityInfo.SCREEN_ORIENTATION_USER
+            media.isPortraitVideo == true -> ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
+            else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+
+        if (inFullscreen && media.isPlaying) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        ) {
+            val shouldAutoEnter = pipAllowed && inFullscreen && media.isPlaying
+            runCatching {
+                setPictureInPictureParams(buildPipParams(media, autoEnter = shouldAutoEnter))
+            }
+        }
+    }
+
+    private fun buildPipParams(media: MediaPlaybackState, autoEnter: Boolean): PictureInPictureParams {
+        val ratio = computeSafePipRatio(media.videoWidth, media.videoHeight)
+        val builder = PictureInPictureParams.Builder().setAspectRatio(ratio)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(autoEnter)
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
+    }
+
+    private fun computeSafePipRatio(width: Long, height: Long): Rational {
+        if (width <= 0L || height <= 0L) return Rational(16, 9)
+        val ratio = width.toDouble() / height.toDouble()
+        return when {
+            ratio < 0.45 -> Rational(9, 20)
+            ratio > 2.35 -> Rational(21, 9)
+            else -> Rational(width.coerceAtMost(10_000L).toInt(), height.coerceAtMost(10_000L).toInt())
+        }
     }
 
     private fun requestPostNotificationsIfNeeded() {

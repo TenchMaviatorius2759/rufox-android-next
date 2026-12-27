@@ -9,6 +9,7 @@ import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.StorageController
 import org.mozilla.geckoview.WebExtension
 import org.rufox.next.core.model.BrowserSettings
+import org.rufox.next.core.model.DarkSitesMode
 import org.rufox.next.core.model.DomainCookieGroup
 import org.rufox.next.core.model.ExportedGeckoPref
 import org.rufox.next.core.model.GeckoPrefKind
@@ -24,6 +25,10 @@ import java.util.concurrent.atomic.AtomicInteger
 object RufoxDarkModeBridge {
     private const val EXT_ID = "darkreader@rufox"
     private const val EXT_URI = "resource://android/assets/extensions/darkreader/"
+    private const val CHROME_EXT_ID = "chromedark@rufox"
+    private const val CHROME_EXT_URI = "resource://android/assets/extensions/chromedark/"
+    private const val BG_MEDIA_EXT_ID = "bgmedia@rufox"
+    private const val BG_MEDIA_EXT_URI = "resource://android/assets/extensions/bgmedia/"
     private const val NATIVE_APP = "rufox"
 
     @Volatile
@@ -33,14 +38,41 @@ object RufoxDarkModeBridge {
     private var activePort: WebExtension.Port? = null
 
     @Volatile
-    private var recolorEnabled: Boolean = true
+    private var chromeInstalled: Boolean = false
+
+    @Volatile
+    private var chromePort: WebExtension.Port? = null
+
+    @Volatile
+    private var bgMediaInstalled: Boolean = false
+
+    @Volatile
+    private var bgMediaPort: WebExtension.Port? = null
+
+    @Volatile
+    private var recolorEnabled: Boolean = false
+
+    @Volatile
+    private var chromeDarkEnabled: Boolean = true
+
+    @Volatile
+    private var chromeAmoled: Boolean = false
+
+    @Volatile
+    private var bgMediaEnabled: Boolean = true
 
     @Volatile
     private var disabledHosts: List<String> = emptyList()
 
     fun syncSettings(runtime: GeckoRuntime, settings: BrowserSettings) {
-        recolorEnabled = settings.darkSitesEnabled
+        val useChromeLab = settings.darkSitesEnabled && settings.darkSitesMode == DarkSitesMode.CHROME_LAB
+        val useDarkReader = settings.darkSitesEnabled && settings.darkSitesMode == DarkSitesMode.DARK_READER
+        recolorEnabled = useDarkReader
+        chromeDarkEnabled = useChromeLab
+        chromeAmoled = settings.themeMode == ThemeMode.AMOLED
+        bgMediaEnabled = settings.backgroundMediaPlayback
         disabledHosts = settings.darkSitesExceptions
+
         val wantDarkContent = settings.darkSitesEnabled || settings.themeMode != ThemeMode.LIGHT
         val contentOverride = if (wantDarkContent) 0 else 1
         val darkBg = if (settings.themeMode == ThemeMode.AMOLED) "#000000" else "#15141A"
@@ -63,6 +95,12 @@ object RufoxDarkModeBridge {
             )
         }
 
+        ensureDarkReader(runtime)
+        ensureChromeDark(runtime)
+        ensureBgMedia(runtime)
+    }
+
+    private fun ensureDarkReader(runtime: GeckoRuntime) {
         if (!installed) {
             installed = true
             runtime.webExtensionController.ensureBuiltIn(EXT_URI, EXT_ID).accept(
@@ -102,12 +140,107 @@ object RufoxDarkModeBridge {
         }
     }
 
+    private fun ensureChromeDark(runtime: GeckoRuntime) {
+        if (!chromeInstalled) {
+            chromeInstalled = true
+            runtime.webExtensionController.ensureBuiltIn(CHROME_EXT_URI, CHROME_EXT_ID).accept(
+                { ext ->
+                    if (ext != null) {
+                        ext.setMessageDelegate(
+                            object : WebExtension.MessageDelegate {
+                                override fun onConnect(port: WebExtension.Port) {
+                                    chromePort = port
+                                    port.setDelegate(object : WebExtension.PortDelegate {
+                                        override fun onPortMessage(message: Any, port: WebExtension.Port) {
+                                            val obj = message as? JSONObject ?: return
+                                            if (obj.optString("type") == "getChromeDarkConfig") {
+                                                sendChromeSnapshot(port)
+                                            }
+                                        }
+
+                                        override fun onDisconnect(port: WebExtension.Port) {
+                                            if (chromePort === port) {
+                                                chromePort = null
+                                            }
+                                        }
+                                    })
+                                    sendChromeSnapshot(port)
+                                }
+                            },
+                            NATIVE_APP
+                        )
+                    } else {
+                        chromeInstalled = false
+                    }
+                },
+                { chromeInstalled = false }
+            )
+        } else {
+            chromePort?.let { sendChromeSnapshot(it) }
+        }
+    }
+
+    private fun ensureBgMedia(runtime: GeckoRuntime) {
+        if (!bgMediaInstalled) {
+            bgMediaInstalled = true
+            runtime.webExtensionController.ensureBuiltIn(BG_MEDIA_EXT_URI, BG_MEDIA_EXT_ID).accept(
+                { ext ->
+                    if (ext != null) {
+                        ext.setMessageDelegate(
+                            object : WebExtension.MessageDelegate {
+                                override fun onConnect(port: WebExtension.Port) {
+                                    bgMediaPort = port
+                                    port.setDelegate(object : WebExtension.PortDelegate {
+                                        override fun onPortMessage(message: Any, port: WebExtension.Port) {
+                                            val obj = message as? JSONObject ?: return
+                                            if (obj.optString("type") == "getBgMedia") {
+                                                sendBgMediaSnapshot(port)
+                                            }
+                                        }
+
+                                        override fun onDisconnect(port: WebExtension.Port) {
+                                            if (bgMediaPort === port) {
+                                                bgMediaPort = null
+                                            }
+                                        }
+                                    })
+                                    sendBgMediaSnapshot(port)
+                                }
+                            },
+                            NATIVE_APP
+                        )
+                    } else {
+                        bgMediaInstalled = false
+                    }
+                },
+                { bgMediaInstalled = false }
+            )
+        } else {
+            bgMediaPort?.let { sendBgMediaSnapshot(it) }
+        }
+    }
+
     private fun sendSnapshot(port: WebExtension.Port) {
         val arr = JSONArray()
         disabledHosts.forEach { arr.put(it) }
         val payload = JSONObject()
             .put("disabledFor", arr)
             .put("recolor", recolorEnabled)
+        runCatching { port.postMessage(payload) }
+    }
+
+    private fun sendChromeSnapshot(port: WebExtension.Port) {
+        val arr = JSONArray()
+        disabledHosts.forEach { arr.put(it) }
+        val payload = JSONObject()
+            .put("disabledFor", arr)
+            .put("enabled", chromeDarkEnabled)
+            .put("amoled", chromeAmoled)
+        runCatching { port.postMessage(payload) }
+    }
+
+    private fun sendBgMediaSnapshot(port: WebExtension.Port) {
+        val payload = JSONObject().put("enabled", bgMediaEnabled)
         runCatching { port.postMessage(payload) }
     }
 }

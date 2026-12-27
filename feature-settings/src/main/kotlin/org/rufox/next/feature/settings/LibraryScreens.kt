@@ -35,6 +35,8 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
@@ -50,6 +52,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -93,6 +96,7 @@ import org.rufox.next.core.design.RufoxTopTitle
 import org.rufox.next.core.design.StatusTone
 import org.rufox.next.core.model.BookmarkFolder
 import org.rufox.next.core.model.DomainCookieGroup
+import org.rufox.next.core.model.DownloadDeletePolicy
 import org.rufox.next.core.model.DownloadStatus
 import org.rufox.next.core.model.HistoryClearRange
 import org.rufox.next.core.model.RufoxBookmark
@@ -119,8 +123,10 @@ fun BookmarksScreen(
     onDeleteBookmark: (String) -> Unit,
     onMoveBookmarkToFolder: (bookmarkId: String, folderId: String?) -> Unit,
     onReorderBookmark: (draggedId: String, targetId: String, insertAfter: Boolean) -> Unit,
-    onAddFolder: (name: String) -> Unit,
+    onAddFolder: (name: String, parentId: String?) -> Unit,
     onRenameFolder: (folderId: String, name: String) -> Unit,
+    onMoveFolderToParent: (folderId: String, parentId: String?) -> Unit,
+    onReorderFolder: (draggedId: String, targetId: String, insertAfter: Boolean) -> Unit,
     onDeleteFolder: (folderId: String) -> Unit,
     onExportBookmarksHtml: () -> Unit,
     onImportBookmarksHtml: () -> Unit,
@@ -137,70 +143,156 @@ fun BookmarksScreen(
     var showTransferDialog by remember { mutableStateOf(false) }
     var editingBookmark by remember { mutableStateOf<RufoxBookmark?>(null) }
     var editingFolder by remember { mutableStateOf<BookmarkFolder?>(null) }
+    var confirmingDeleteBookmark by remember { mutableStateOf<RufoxBookmark?>(null) }
+    var confirmingDeleteFolder by remember { mutableStateOf<BookmarkFolder?>(null) }
 
     val rowBounds = remember { mutableStateMapOf<String, Rect>() }
-    var draggedBmId by remember { mutableStateOf<String?>(null) }
+    var draggedIsFolder by remember { mutableStateOf(false) }
+    var draggedId by remember { mutableStateOf<String?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var dragMovedFar by remember { mutableStateOf(false) }
-    var hoverFolderId by remember { mutableStateOf<String?>(null) }
+    var hoverDropFolderId by remember { mutableStateOf<String?>(null) }
+    var hoverFolderInsert by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var hoverBmInsert by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
 
-    val activeFolder = folders.firstOrNull { it.id == activeFolderId }
-    val q = query.trim().lowercase()
-    val visibleFolders = remember(folders, activeFolderId, q) {
-        if (activeFolderId != null) {
-            emptyList()
-        } else if (q.isEmpty()) {
-            folders
-        } else {
-            folders.filter { it.name.lowercase().contains(q) }
-        }
-    }
-    val visibleBookmarks = remember(bookmarks, activeFolderId, q) {
-        val scoped = if (q.isNotEmpty()) {
-            bookmarks.filter { it.title.lowercase().contains(q) || it.url.lowercase().contains(q) }
-        } else {
-            bookmarks.filter { it.folderId == activeFolderId }
-        }
-        scoped
+    val foldersById = remember(folders) { folders.associateBy { it.id } }
+    val activeFolder = activeFolderId?.let { foldersById[it] }
+    if (activeFolderId != null && activeFolder == null) {
+        activeFolderId = null
     }
 
-    fun updateHover(sourceId: String, centerY: Float) {
-        var matchedFolder: String? = null
-        var matchedBm: Pair<String, Boolean>? = null
-        for ((key, rect) in rowBounds) {
-            if (key.startsWith("bmf_") && centerY in rect.top..rect.bottom) {
-                matchedFolder = key.removePrefix("bmf_")
-                break
-            }
+    fun isDescendantOf(candidateId: String, ancestorId: String): Boolean {
+        var cur: String? = candidateId
+        var guard = 0
+        while (cur != null && guard < 64) {
+            if (cur == ancestorId) return true
+            cur = foldersById[cur]?.parentId
+            guard += 1
         }
-        if (matchedFolder == null) {
-            for ((key, rect) in rowBounds) {
-                if (key.startsWith("bm_")) {
-                    val bid = key.removePrefix("bm_")
-                    if (bid != sourceId && centerY in rect.top..rect.bottom) {
-                        matchedBm = bid to (centerY >= rect.center.y)
-                        break
-                    }
+        return false
+    }
+
+    fun folderBreadcrumb(folderId: String?): String {
+        val parts = mutableListOf<String>()
+        var cur = folderId
+        var guard = 0
+        while (cur != null && guard < 32) {
+            val f = foldersById[cur] ?: break
+            parts.add(f.name)
+            cur = f.parentId
+            guard += 1
+        }
+        return parts.asReversed().joinToString(" / ")
+    }
+
+    fun subtreeCounts(folderId: String): Pair<Int, Int> {
+        val queue = ArrayDeque<String>()
+        val visited = mutableSetOf(folderId)
+        queue.add(folderId)
+        var subFolders = 0
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            folders.forEach { child ->
+                if (child.parentId == cur && visited.add(child.id)) {
+                    subFolders += 1
+                    queue.add(child.id)
                 }
             }
         }
-        hoverFolderId = matchedFolder
-        hoverBmInsert = matchedBm
+        val bmCount = bookmarks.count { it.folderId in visited }
+        return subFolders to bmCount
+    }
+
+    fun folderSubtitle(folderId: String): String {
+        val (subCount, bmCount) = subtreeCounts(folderId)
+        return when {
+            subCount > 0 && bmCount > 0 -> "Папок: $subCount · Закладок: $bmCount"
+            subCount > 0 -> "Папок: $subCount"
+            else -> "$bmCount"
+        }
+    }
+
+    val validFolderIds = remember(folders) { folders.map { it.id }.toSet() }
+    val q = query.trim().lowercase()
+    val visibleFolders = remember(folders, activeFolderId, q, validFolderIds) {
+        if (q.isNotEmpty()) {
+            folders.filter { it.name.lowercase().contains(q) }
+        } else if (activeFolderId == null) {
+            folders.filter { it.parentId == null || it.parentId !in validFolderIds }
+        } else {
+            folders.filter { it.parentId == activeFolderId }
+        }
+    }
+    val visibleBookmarks = remember(bookmarks, activeFolderId, q, validFolderIds) {
+        if (q.isNotEmpty()) {
+            bookmarks.filter { it.title.lowercase().contains(q) || it.url.lowercase().contains(q) }
+        } else if (activeFolderId == null) {
+            bookmarks.filter { it.folderId == null || it.folderId !in validFolderIds }
+        } else {
+            bookmarks.filter { it.folderId == activeFolderId }
+        }
+    }
+
+    LaunchedEffect(activeFolderId, q, visibleFolders, visibleBookmarks) {
+        rowBounds.clear()
+    }
+
+    fun updateHover(isFolder: Boolean, sourceId: String, centerY: Float) {
+        var matchedDropFolder: String? = null
+        var matchedFolderInsert: Pair<String, Boolean>? = null
+        var matchedBmInsert: Pair<String, Boolean>? = null
+
+        for (folder in visibleFolders) {
+            if (isFolder && folder.id == sourceId) continue
+            if (isFolder && isDescendantOf(folder.id, sourceId)) continue
+            val rect = rowBounds["bmf_${folder.id}"] ?: continue
+            if (centerY in rect.top..rect.bottom) {
+                val edge = (rect.height * 0.24f).coerceAtLeast(10f)
+                if (isFolder && centerY < rect.top + edge) {
+                    matchedFolderInsert = folder.id to false
+                } else if (isFolder && centerY > rect.bottom - edge) {
+                    matchedFolderInsert = folder.id to true
+                } else {
+                    matchedDropFolder = folder.id
+                }
+                break
+            }
+        }
+
+        if (matchedDropFolder == null && matchedFolderInsert == null && !isFolder) {
+            for (bm in visibleBookmarks) {
+                if (bm.id == sourceId) continue
+                val rect = rowBounds["bm_${bm.id}"] ?: continue
+                if (centerY in rect.top..rect.bottom) {
+                    matchedBmInsert = bm.id to (centerY >= rect.center.y)
+                    break
+                }
+            }
+        }
+
+        hoverDropFolderId = matchedDropFolder
+        hoverFolderInsert = matchedFolderInsert
+        hoverBmInsert = matchedBmInsert
     }
 
     fun clearDrag() {
-        draggedBmId = null
+        draggedId = null
+        draggedIsFolder = false
         dragOffsetY = 0f
         dragMovedFar = false
-        hoverFolderId = null
+        hoverDropFolderId = null
+        hoverFolderInsert = null
         hoverBmInsert = null
+    }
+
+    val activeBreadcrumb = remember(activeFolderId, foldersById) {
+        if (activeFolderId == null) null else folderBreadcrumb(activeFolderId)
     }
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         RufoxTopTitle(
             title = activeFolder?.name ?: "Закладки",
-            subtitle = if (activeFolder != null) "Папка закладок · ${visibleBookmarks.size}" else null
+            subtitle = activeBreadcrumb
         )
 
         LazyColumn(
@@ -217,8 +309,9 @@ fun BookmarksScreen(
             }
             if (visibleFolders.isNotEmpty()) {
                 itemsIndexed(visibleFolders, key = { _, f -> "bmf_${f.id}" }) { idx, folder ->
-                    val count = bookmarks.count { it.folderId == folder.id }
-                    val highlighted = hoverFolderId == folder.id
+                    val isDragged = draggedIsFolder && draggedId == folder.id
+                    val highlighted = hoverDropFolderId == folder.id
+                    val insertTarget = hoverFolderInsert?.takeIf { it.first == folder.id }
                     val shape = RufoxShapes.segmented(idx, visibleFolders.size)
                     val borderMod = if (highlighted) {
                         Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape)
@@ -227,30 +320,82 @@ fun BookmarksScreen(
                     }
                     Box(
                         modifier = Modifier
-                            .onGloballyPositioned { rowBounds["bmf_${folder.id}"] = it.boundsInRoot() }
-                            .then(borderMod)
-                            .pointerInput(folder.id) {
+                            .zIndex(if (isDragged) 10f else 0f)
+                            .onGloballyPositioned { coords ->
+                                if (!isDragged) rowBounds["bmf_${folder.id}"] = coords.boundsInRoot()
+                            }
+                            .graphicsLayer {
+                                if (isDragged) {
+                                    translationY = dragOffsetY
+                                    scaleX = 1.03f
+                                    scaleY = 1.03f
+                                    alpha = 0.94f
+                                }
+                            }
+                            .pointerInput(folder.id, visibleFolders, visibleBookmarks) {
                                 detectDragGesturesAfterLongPress(
-                                    onDragStart = { RufoxHaptics.confirm(view, hapticsEnabled) },
-                                    onDrag = { change, _ -> change.consume() },
-                                    onDragEnd = { editingFolder = folder },
-                                    onDragCancel = {}
+                                    onDragStart = {
+                                        RufoxHaptics.confirm(view, hapticsEnabled)
+                                        draggedIsFolder = true
+                                        draggedId = folder.id
+                                        dragOffsetY = 0f
+                                        dragMovedFar = false
+                                    },
+                                    onDrag = { change, amount ->
+                                        change.consume()
+                                        dragOffsetY += amount.y
+                                        if (!dragMovedFar && abs(dragOffsetY) >= dragThresholdPx) {
+                                            dragMovedFar = true
+                                        }
+                                        val origin = rowBounds["bmf_${folder.id}"]
+                                        if (dragMovedFar && origin != null) {
+                                            updateHover(true, folder.id, origin.center.y + dragOffsetY)
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        val moved = dragMovedFar
+                                        val dropFolder = hoverDropFolderId
+                                        val insertFolder = hoverFolderInsert
+                                        clearDrag()
+                                        if (!moved) {
+                                            editingFolder = folder
+                                        } else if (dropFolder != null && !isDescendantOf(dropFolder, folder.id)) {
+                                            RufoxHaptics.confirm(view, hapticsEnabled)
+                                            onMoveFolderToParent(folder.id, dropFolder)
+                                        } else if (insertFolder != null) {
+                                            RufoxHaptics.confirm(view, hapticsEnabled)
+                                            onReorderFolder(folder.id, insertFolder.first, insertFolder.second)
+                                        }
+                                    },
+                                    onDragCancel = { clearDrag() }
                                 )
                             }
                     ) {
-                        RufoxSegmentedRow(
-                            title = folder.name,
-                            subtitle = "$count",
-                            shape = shape,
-                            icon = Icons.Rounded.Folder,
-                            showChevron = true,
-                            hapticsEnabled = hapticsEnabled,
-                            onClick = { activeFolderId = folder.id }
-                        )
+                        Column {
+                            if (insertTarget != null && !insertTarget.second) {
+                                BookmarkInsertLine()
+                            }
+                            Box(modifier = borderMod) {
+                                RufoxSegmentedRow(
+                                    title = folder.name,
+                                    subtitle = folderSubtitle(folder.id),
+                                    shape = shape,
+                                    icon = Icons.Rounded.Folder,
+                                    showChevron = true,
+                                    hapticsEnabled = hapticsEnabled,
+                                    onClick = { activeFolderId = folder.id }
+                                )
+                            }
+                            if (insertTarget != null && insertTarget.second) {
+                                BookmarkInsertLine()
+                            }
+                        }
                     }
                 }
-                item(key = "bm_spacer") {
-                    Spacer(Modifier.height(10.dp))
+                if (visibleBookmarks.isNotEmpty()) {
+                    item(key = "bm_spacer") {
+                        Spacer(Modifier.height(10.dp))
+                    }
                 }
             }
 
@@ -263,9 +408,15 @@ fun BookmarksScreen(
                 }
             } else {
                 itemsIndexed(visibleBookmarks, key = { _, b -> "bm_${b.id}" }) { idx, bm ->
-                    val isDragged = draggedBmId == bm.id
+                    val isDragged = !draggedIsFolder && draggedId == bm.id
                     val insertTarget = hoverBmInsert?.takeIf { it.first == bm.id }
                     val host = RufoxUrlResolver.extractHost(bm.url).ifEmpty { bm.url }
+                    val subtitleText = if (q.isNotEmpty() && bm.folderId != null) {
+                        val path = folderBreadcrumb(bm.folderId)
+                        if (path.isNotEmpty()) "$host · $path" else host
+                    } else {
+                        host
+                    }
                     Box(
                         modifier = Modifier
                             .zIndex(if (isDragged) 10f else 0f)
@@ -284,7 +435,8 @@ fun BookmarksScreen(
                                 detectDragGesturesAfterLongPress(
                                     onDragStart = {
                                         RufoxHaptics.confirm(view, hapticsEnabled)
-                                        draggedBmId = bm.id
+                                        draggedIsFolder = false
+                                        draggedId = bm.id
                                         dragOffsetY = 0f
                                         dragMovedFar = false
                                     },
@@ -296,12 +448,12 @@ fun BookmarksScreen(
                                         }
                                         val origin = rowBounds["bm_${bm.id}"]
                                         if (dragMovedFar && origin != null) {
-                                            updateHover(bm.id, origin.center.y + dragOffsetY)
+                                            updateHover(false, bm.id, origin.center.y + dragOffsetY)
                                         }
                                     },
                                     onDragEnd = {
                                         val moved = dragMovedFar
-                                        val targetFolder = hoverFolderId
+                                        val targetFolder = hoverDropFolderId
                                         val targetBm = hoverBmInsert
                                         clearDrag()
                                         if (!moved) {
@@ -324,7 +476,7 @@ fun BookmarksScreen(
                             }
                             RufoxSegmentedRow(
                                 title = bm.title,
-                                subtitle = host,
+                                subtitle = subtitleText,
                                 shape = RufoxShapes.segmented(idx, visibleBookmarks.size),
                                 iconBackground = Color.Transparent,
                                 leadingContent = {
@@ -337,23 +489,7 @@ fun BookmarksScreen(
                                     )
                                 },
                                 hapticsEnabled = hapticsEnabled,
-                                onClick = { onOpenUrl(bm.url) },
-                                trailing = {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(30.dp)
-                                            .clip(CircleShape)
-                                            .clickable { onDeleteBookmark(bm.id) },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "Удалить",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
+                                onClick = { onOpenUrl(bm.url) }
                             )
                             if (insertTarget != null && insertTarget.second) {
                                 BookmarkInsertLine()
@@ -366,8 +502,8 @@ fun BookmarksScreen(
 
         RufoxBottomDock(
             onBack = {
-                if (activeFolderId != null) {
-                    activeFolderId = null
+                if (activeFolder != null) {
+                    activeFolderId = activeFolder.parentId
                 } else {
                     onBack()
                 }
@@ -460,11 +596,9 @@ fun BookmarksScreen(
             title = { Text(if (modeFolder) "Новая папка" else "Новая закладка", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (activeFolderId == null) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            RufoxPillButton(text = "Закладка", primary = !modeFolder) { modeFolder = false }
-                            RufoxPillButton(text = "Папка", primary = modeFolder) { modeFolder = true }
-                        }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        RufoxPillButton(text = "Закладка", primary = !modeFolder) { modeFolder = false }
+                        RufoxPillButton(text = "Папка", primary = modeFolder) { modeFolder = true }
                     }
                     OutlinedTextField(
                         value = title,
@@ -489,7 +623,7 @@ fun BookmarksScreen(
                 RufoxPillButton(text = "Добавить") {
                     if (modeFolder) {
                         if (title.isNotBlank()) {
-                            onAddFolder(title.trim())
+                            onAddFolder(title.trim(), activeFolderId)
                             showAddMenu = false
                         }
                     } else if (url.isNotBlank()) {
@@ -511,7 +645,10 @@ fun BookmarksScreen(
             shape = RufoxShapes.Dialog,
             title = { Text("Изменить закладку", style = MaterialTheme.typography.titleMedium) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     OutlinedTextField(
                         value = titleInput,
                         onValueChange = { titleInput = it },
@@ -545,7 +682,7 @@ fun BookmarksScreen(
                             folders.forEachIndexed { idx, f ->
                                 val selected = folderChoice == f.id
                                 RufoxSegmentedRow(
-                                    title = f.name,
+                                    title = folderBreadcrumb(f.id),
                                     shape = RufoxShapes.segmented(idx + 1, total),
                                     onClick = { folderChoice = f.id },
                                     trailing = {
@@ -563,8 +700,8 @@ fun BookmarksScreen(
             },
             dismissButton = {
                 RufoxPillButton(text = "Удалить", primary = false, danger = true) {
-                    onDeleteBookmark(target.id)
                     editingBookmark = null
+                    confirmingDeleteBookmark = target
                 }
             },
             confirmButton = {
@@ -580,33 +717,133 @@ fun BookmarksScreen(
 
     editingFolder?.let { folder ->
         var nameInput by remember(folder.id) { mutableStateOf(folder.name) }
+        var parentChoice by remember(folder.id) { mutableStateOf(folder.parentId) }
+        val allowedParents = remember(folders, folder.id) {
+            folders.filter { it.id != folder.id && !isDescendantOf(it.id, folder.id) }
+        }
         AlertDialog(
             onDismissRequest = { editingFolder = null },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             shape = RufoxShapes.Dialog,
             title = { Text("Редактировать папку", style = MaterialTheme.typography.titleMedium) },
             text = {
-                OutlinedTextField(
-                    value = nameInput,
-                    onValueChange = { nameInput = it },
-                    label = { Text("Название папки") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = nameInput,
+                        onValueChange = { nameInput = it },
+                        label = { Text("Название папки") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (allowedParents.isNotEmpty() || folder.parentId != null) {
+                        RufoxSectionLabel(text = "Расположение", muted = true)
+                        RufoxSegmentedGroup {
+                            val total = allowedParents.size + 1
+                            RufoxSegmentedRow(
+                                title = "Корень (верхний уровень)",
+                                shape = RufoxShapes.segmented(0, total),
+                                onClick = { parentChoice = null },
+                                trailing = {
+                                    Icon(
+                                        imageVector = if (parentChoice == null) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
+                                        contentDescription = null,
+                                        tint = if (parentChoice == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            )
+                            allowedParents.forEachIndexed { idx, candidate ->
+                                val selected = parentChoice == candidate.id
+                                RufoxSegmentedRow(
+                                    title = folderBreadcrumb(candidate.id),
+                                    shape = RufoxShapes.segmented(idx + 1, total),
+                                    onClick = { parentChoice = candidate.id },
+                                    trailing = {
+                                        Icon(
+                                            imageVector = if (selected) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
+                                            contentDescription = null,
+                                            tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
             },
             dismissButton = {
                 RufoxPillButton(text = "Удалить", primary = false, danger = true) {
-                    onDeleteFolder(folder.id)
-                    if (activeFolderId == folder.id) activeFolderId = null
                     editingFolder = null
+                    confirmingDeleteFolder = folder
                 }
             },
             confirmButton = {
                 RufoxPillButton(text = "Сохранить") {
-                    if (nameInput.isNotBlank()) {
-                        onRenameFolder(folder.id, nameInput.trim())
+                    val clean = nameInput.trim()
+                    if (clean.isNotBlank()) {
+                        if (clean != folder.name) {
+                            onRenameFolder(folder.id, clean)
+                        }
+                        if (parentChoice != folder.parentId) {
+                            onMoveFolderToParent(folder.id, parentChoice)
+                        }
                         editingFolder = null
                     }
+                }
+            }
+        )
+    }
+
+    confirmingDeleteBookmark?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmingDeleteBookmark = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RufoxShapes.Dialog,
+            title = { Text("Удалить закладку?", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Text(
+                    text = "Закладка «${target.title}» будет удалена без возможности восстановления.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            dismissButton = { RufoxPillButton(text = "Отмена", primary = false) { confirmingDeleteBookmark = null } },
+            confirmButton = {
+                RufoxPillButton(text = "Удалить", primary = false, danger = true) {
+                    onDeleteBookmark(target.id)
+                    confirmingDeleteBookmark = null
+                }
+            }
+        )
+    }
+
+    confirmingDeleteFolder?.let { folder ->
+        val (subCount, bmCount) = subtreeCounts(folder.id)
+        AlertDialog(
+            onDismissRequest = { confirmingDeleteFolder = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RufoxShapes.Dialog,
+            title = { Text("Удалить папку «${folder.name}»?", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                val extra = if (subCount > 0 || bmCount > 0) {
+                    "Вложенные элементы (папок: $subCount, закладок: $bmCount) будут перенесены на уровень выше."
+                } else {
+                    "Папка пуста и будет удалена."
+                }
+                Text(
+                    text = extra,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            dismissButton = { RufoxPillButton(text = "Отмена", primary = false) { confirmingDeleteFolder = null } },
+            confirmButton = {
+                RufoxPillButton(text = "Удалить", primary = false, danger = true) {
+                    if (activeFolderId == folder.id) activeFolderId = folder.parentId
+                    onDeleteFolder(folder.id)
+                    confirmingDeleteFolder = null
                 }
             }
         )
@@ -765,13 +1002,16 @@ fun HistoryScreen(
 fun DownloadsScreen(
     downloads: List<RufoxDownloadItem>,
     downloadFolderPath: String,
+    deletePolicy: DownloadDeletePolicy,
     listState: LazyListState = rememberLazyListState(),
     hapticsEnabled: Boolean,
     onOpenDownload: (RufoxDownloadItem) -> Unit,
+    onPauseDownload: (String) -> Unit,
+    onResumeDownload: (RufoxDownloadItem) -> Unit,
     onRetryDownload: (RufoxDownloadItem) -> Unit,
-    onCancelDownload: (String) -> Unit,
-    onDeleteDownload: (RufoxDownloadItem) -> Unit,
-    onClearFinished: () -> Unit,
+    onCancelDownload: (RufoxDownloadItem) -> Unit,
+    onDeleteDownload: (RufoxDownloadItem, deleteFile: Boolean) -> Unit,
+    onClearFinished: (deleteFiles: Boolean) -> Unit,
     onOpenDownloadSettings: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -779,6 +1019,7 @@ fun DownloadsScreen(
     var searchExpanded by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var showClearDialog by remember { mutableStateOf(false) }
+    var pendingDeleteItem by remember { mutableStateOf<RufoxDownloadItem?>(null) }
 
     val filtered = remember(downloads, query) {
         val q = query.trim().lowercase()
@@ -815,6 +1056,10 @@ fun DownloadsScreen(
                             "${formatBytes(item.downloadedBytes)} / ${formatBytes(item.totalBytes)}"
                         item.status == DownloadStatus.IN_PROGRESS ->
                             "Загрузка: ${formatBytes(item.downloadedBytes)}"
+                        item.status == DownloadStatus.PAUSED && item.totalBytes > 0L ->
+                            "На паузе · ${formatBytes(item.downloadedBytes)} / ${formatBytes(item.totalBytes)}"
+                        item.status == DownloadStatus.PAUSED ->
+                            "На паузе · ${formatBytes(item.downloadedBytes)}"
                         item.status == DownloadStatus.COMPLETED ->
                             "${formatBytes(item.downloadedBytes)} · $host"
                         item.status == DownloadStatus.FAILED ->
@@ -845,17 +1090,19 @@ fun DownloadsScreen(
                                         when (item.status) {
                                             DownloadStatus.COMPLETED -> ext.okSoft
                                             DownloadStatus.FAILED -> ext.dangerSoft
+                                            DownloadStatus.PAUSED -> ext.warnSoft
                                             else -> ext.primarySoft
                                         }
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Download,
+                                    imageVector = if (item.status == DownloadStatus.PAUSED) Icons.Rounded.Pause else Icons.Rounded.Download,
                                     contentDescription = null,
                                     tint = when (item.status) {
                                         DownloadStatus.COMPLETED -> ext.ok
                                         DownloadStatus.FAILED -> ext.danger
+                                        DownloadStatus.PAUSED -> ext.warn
                                         else -> MaterialTheme.colorScheme.primary
                                     },
                                     modifier = Modifier.size(19.dp)
@@ -880,16 +1127,62 @@ fun DownloadsScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 when (item.status) {
                                     DownloadStatus.IN_PROGRESS -> {
+                                        if (item.supportsResume) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .clip(CircleShape)
+                                                    .clickable { onPauseDownload(item.id) },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Pause,
+                                                    contentDescription = "Пауза",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
                                         Box(
                                             modifier = Modifier
                                                 .size(32.dp)
                                                 .clip(CircleShape)
-                                                .clickable { onCancelDownload(item.id) },
+                                                .clickable { onCancelDownload(item) },
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.Close,
                                                 contentDescription = "Отменить",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                    DownloadStatus.PAUSED -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .clip(CircleShape)
+                                                .clickable { onResumeDownload(item) },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PlayArrow,
+                                                contentDescription = "Продолжить",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .clip(CircleShape)
+                                                .clickable { pendingDeleteItem = item },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                contentDescription = "Удалить",
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = Modifier.size(18.dp)
                                             )
@@ -914,7 +1207,7 @@ fun DownloadsScreen(
                                             modifier = Modifier
                                                 .size(32.dp)
                                                 .clip(CircleShape)
-                                                .clickable { onDeleteDownload(item) },
+                                                .clickable { pendingDeleteItem = item },
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
@@ -944,7 +1237,7 @@ fun DownloadsScreen(
                                             modifier = Modifier
                                                 .size(32.dp)
                                                 .clip(CircleShape)
-                                                .clickable { onDeleteDownload(item) },
+                                                .clickable { pendingDeleteItem = item },
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
@@ -958,19 +1251,24 @@ fun DownloadsScreen(
                                 }
                             }
                         }
-                        if (item.status == DownloadStatus.IN_PROGRESS) {
+                        if (item.status == DownloadStatus.IN_PROGRESS || item.status == DownloadStatus.PAUSED) {
+                            val barColor = if (item.status == DownloadStatus.PAUSED) {
+                                ext.warn
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            }
                             if (item.totalBytes > 0L) {
                                 val progress = (item.downloadedBytes.toFloat() / item.totalBytes.toFloat()).coerceIn(0f, 1f)
                                 LinearProgressIndicator(
                                     progress = { progress },
                                     modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color = barColor,
                                     trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                                 )
-                            } else {
+                            } else if (item.status == DownloadStatus.IN_PROGRESS) {
                                 LinearProgressIndicator(
                                     modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color = barColor,
                                     trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                                 )
                             }
@@ -1012,7 +1310,7 @@ fun DownloadsScreen(
                     onClick = onOpenDownloadSettings
                 )
             }
-            if (downloads.any { it.status != DownloadStatus.IN_PROGRESS }) {
+            if (downloads.any { it.status != DownloadStatus.IN_PROGRESS && it.status != DownloadStatus.PAUSED }) {
                 RufoxCircleButton(
                     icon = Icons.Rounded.DeleteOutline,
                     contentDescription = "Очистить список загрузок",
@@ -1025,23 +1323,125 @@ fun DownloadsScreen(
         }
     }
 
+    pendingDeleteItem?.let { item ->
+        val isCompletedWithFile = item.status == DownloadStatus.COMPLETED && !item.contentUri.isNullOrBlank()
+        var alsoDeleteFile by remember(item.id, deletePolicy) {
+            mutableStateOf(deletePolicy == DownloadDeletePolicy.HISTORY_AND_FILE)
+        }
+        AlertDialog(
+            onDismissRequest = { pendingDeleteItem = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RufoxShapes.Dialog,
+            title = { Text("Удалить загрузку?", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val info = when {
+                        !isCompletedWithFile -> "Запись «${item.fileName}» будет удалена."
+                        deletePolicy == DownloadDeletePolicy.HISTORY_ONLY ->
+                            "Убрать «${item.fileName}» из истории загрузок? Файл останется на устройстве."
+                        deletePolicy == DownloadDeletePolicy.HISTORY_AND_FILE ->
+                            "Удалить «${item.fileName}» из истории загрузок и из памяти устройства?"
+                        else -> "Выберите, нужно ли удалить файл «${item.fileName}» с устройства."
+                    }
+                    Text(
+                        text = info,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (isCompletedWithFile && deletePolicy == DownloadDeletePolicy.ASK) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { alsoDeleteFile = !alsoDeleteFile }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Checkbox(
+                                checked = alsoDeleteFile,
+                                onCheckedChange = { alsoDeleteFile = it }
+                            )
+                            Text(
+                                text = "Также удалить файл из памяти устройства",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            },
+            dismissButton = { RufoxPillButton(text = "Отмена", primary = false) { pendingDeleteItem = null } },
+            confirmButton = {
+                RufoxPillButton(text = "Удалить", primary = false, danger = true) {
+                    val removeDiskFile = when {
+                        !isCompletedWithFile -> true
+                        deletePolicy == DownloadDeletePolicy.HISTORY_ONLY -> false
+                        deletePolicy == DownloadDeletePolicy.HISTORY_AND_FILE -> true
+                        else -> alsoDeleteFile
+                    }
+                    onDeleteDownload(item, removeDiskFile)
+                    pendingDeleteItem = null
+                }
+            }
+        )
+    }
+
     if (showClearDialog) {
+        var alsoDeleteFiles by remember(deletePolicy) {
+            mutableStateOf(deletePolicy == DownloadDeletePolicy.HISTORY_AND_FILE)
+        }
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             shape = RufoxShapes.Dialog,
             title = { Text("Очистить список загрузок", style = MaterialTheme.typography.titleMedium) },
             text = {
-                Text(
-                    text = "Убрать завершённые загрузки из списка? Файлы в папке Downloads/Rufox останутся на устройстве.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = when (deletePolicy) {
+                            DownloadDeletePolicy.HISTORY_ONLY ->
+                                "Убрать завершённые загрузки из истории? Файлы останутся на устройстве."
+                            DownloadDeletePolicy.HISTORY_AND_FILE ->
+                                "Удалить завершённые загрузки из истории и из памяти устройства?"
+                            DownloadDeletePolicy.ASK ->
+                                "Убрать завершённые загрузки из списка?"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (deletePolicy == DownloadDeletePolicy.ASK) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { alsoDeleteFiles = !alsoDeleteFiles }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Checkbox(
+                                checked = alsoDeleteFiles,
+                                onCheckedChange = { alsoDeleteFiles = it }
+                            )
+                            Text(
+                                text = "Также удалить файлы с устройства",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
             },
             dismissButton = { RufoxPillButton(text = "Отмена", primary = false) { showClearDialog = false } },
             confirmButton = {
                 RufoxPillButton(text = "Очистить", primary = false, danger = true) {
-                    onClearFinished()
+                    val removeFiles = when (deletePolicy) {
+                        DownloadDeletePolicy.HISTORY_ONLY -> false
+                        DownloadDeletePolicy.HISTORY_AND_FILE -> true
+                        DownloadDeletePolicy.ASK -> alsoDeleteFiles
+                    }
+                    onClearFinished(removeFiles)
                     showClearDialog = false
                 }
             }

@@ -43,9 +43,13 @@ object RufoxNotificationHub {
     const val ACTION_CLOSE_PRIVATE_TABS: String = "org.rufox.next.notif.CLOSE_PRIVATE"
     const val ACTION_SITE_NOTIF_CLICK: String = "org.rufox.next.notif.SITE_CLICK"
     const val ACTION_SITE_NOTIF_DISMISS: String = "org.rufox.next.notif.SITE_DISMISS"
+    const val ACTION_DOWNLOAD_PAUSE: String = "org.rufox.next.notif.DOWNLOAD_PAUSE"
+    const val ACTION_DOWNLOAD_RESUME: String = "org.rufox.next.notif.DOWNLOAD_RESUME"
+    const val ACTION_DOWNLOAD_CANCEL: String = "org.rufox.next.notif.DOWNLOAD_CANCEL"
     const val EXTRA_NOTIF_ID: String = "notif_id"
+    const val EXTRA_DOWNLOAD_ID: String = "download_id"
 
-    private const val ID_MEDIA: Int = 1001
+    const val ID_MEDIA: Int = 1001
     private const val ID_PRIVATE: Int = 1002
     private const val ID_DOWNLOAD_BASE: Int = 2000
     private const val ID_SITE_BASE: Int = 15000
@@ -53,13 +57,31 @@ object RufoxNotificationHub {
     private val activeWebNotifications = ConcurrentHashMap<Int, WebNotification>()
 
     @Volatile
+    var latestMediaState: MediaPlaybackState = MediaPlaybackState()
+
+    @Volatile
     var onMediaToggle: (() -> Unit)? = null
+
+    @Volatile
+    var onMediaPlay: (() -> Unit)? = null
+
+    @Volatile
+    var onMediaPause: (() -> Unit)? = null
 
     @Volatile
     var onMediaStop: (() -> Unit)? = null
 
     @Volatile
     var onCloseAllPrivateTabs: (() -> Unit)? = null
+
+    @Volatile
+    var onDownloadPause: ((String) -> Unit)? = null
+
+    @Volatile
+    var onDownloadResume: ((String) -> Unit)? = null
+
+    @Volatile
+    var onDownloadCancel: ((String) -> Unit)? = null
 
     fun ensureChannels(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -186,7 +208,7 @@ object RufoxNotificationHub {
                 )
 
                 val builder = NotificationCompat.Builder(appContext, CHANNEL_SITES)
-                    .setSmallIcon(R.drawable.ic_shortcut_tab)
+                    .setSmallIcon(R.drawable.ic_notif_site)
                     .setContentTitle(title)
                     .setContentText(body)
                     .setSubText(host)
@@ -215,54 +237,8 @@ object RufoxNotificationHub {
     }
 
     fun updateMediaNotification(context: Context, state: MediaPlaybackState) {
-        val nm = NotificationManagerCompat.from(context)
-        if (!state.isActive) {
-            nm.cancel(ID_MEDIA)
-            return
-        }
-        if (!hasNotificationPermission(context)) return
-
-        val openIntent = Intent(context, MainActivity::class.java).apply {
-            action = MainActivity.ACTION_OPEN_BROWSER
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val openPi = PendingIntent.getActivity(
-            context,
-            ID_MEDIA,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val togglePi = PendingIntent.getBroadcast(
-            context,
-            ID_MEDIA + 1,
-            Intent(context, RufoxNotificationReceiver::class.java).apply { action = ACTION_MEDIA_TOGGLE },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val stopPi = PendingIntent.getBroadcast(
-            context,
-            ID_MEDIA + 2,
-            Intent(context, RufoxNotificationReceiver::class.java).apply { action = ACTION_MEDIA_STOP },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val title = state.title.ifBlank { "Воспроизведение медиа" }
-        val subtitle = state.artist.ifBlank { if (state.isPlaying) "Воспроизводится" else "На паузе" }
-        val toggleLabel = if (state.isPlaying) "Пауза" else "Продолжить"
-
-        val notif = NotificationCompat.Builder(context, CHANNEL_MEDIA)
-            .setSmallIcon(R.drawable.ic_shortcut_tab)
-            .setContentTitle(title)
-            .setContentText(subtitle)
-            .setOngoing(state.isPlaying)
-            .setOnlyAlertOnce(true)
-            .setSilent(true)
-            .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
-            .setContentIntent(openPi)
-            .addAction(0, toggleLabel, togglePi)
-            .addAction(0, "Стоп", stopPi)
-            .build()
-
-        runCatching { nm.notify(ID_MEDIA, notif) }
+        latestMediaState = state
+        RufoxMediaPlaybackService.sync(context.applicationContext, state)
     }
 
     fun updatePrivateTabsNotification(context: Context, privateTabCount: Int) {
@@ -286,7 +262,7 @@ object RufoxNotificationHub {
             "Открыто приватных вкладок: $privateTabCount"
         }
         val notif = NotificationCompat.Builder(context, CHANNEL_PRIVATE)
-            .setSmallIcon(R.drawable.ic_shortcut_private)
+            .setSmallIcon(R.drawable.ic_notif_private)
             .setContentTitle(title)
             .setContentText("Нажмите, чтобы закрыть все приватные вкладки")
             .setOngoing(true)
@@ -331,8 +307,26 @@ object RufoxNotificationHub {
                 } else {
                     "${formatBytesShort(item.downloadedBytes)} / ${formatBytesShort(item.totalBytes)} ($progressPct%)"
                 }
-                val notif = NotificationCompat.Builder(context, CHANNEL_DOWNLOADS_PROGRESS)
-                    .setSmallIcon(R.drawable.ic_shortcut_tab)
+                val pausePi = PendingIntent.getBroadcast(
+                    context,
+                    id + 30_000,
+                    Intent(context, RufoxNotificationReceiver::class.java).apply {
+                        action = ACTION_DOWNLOAD_PAUSE
+                        putExtra(EXTRA_DOWNLOAD_ID, item.id)
+                    },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val cancelPi = PendingIntent.getBroadcast(
+                    context,
+                    id + 40_000,
+                    Intent(context, RufoxNotificationReceiver::class.java).apply {
+                        action = ACTION_DOWNLOAD_CANCEL
+                        putExtra(EXTRA_DOWNLOAD_ID, item.id)
+                    },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val builder = NotificationCompat.Builder(context, CHANNEL_DOWNLOADS_PROGRESS)
+                    .setSmallIcon(R.drawable.ic_notif_download)
                     .setContentTitle(item.fileName)
                     .setContentText(text)
                     .setProgress(100, progressPct, indeterminate)
@@ -340,6 +334,53 @@ object RufoxNotificationHub {
                     .setOnlyAlertOnce(true)
                     .setSilent(true)
                     .setContentIntent(openDownloadsPi)
+                if (item.supportsResume) {
+                    builder.addAction(R.drawable.ic_notif_pause, "Пауза", pausePi)
+                }
+                builder.addAction(0, "Отмена", cancelPi)
+                runCatching { nm.notify(id, builder.build()) }
+            }
+            DownloadStatus.PAUSED -> {
+                val indeterminate = item.totalBytes <= 0L
+                val progressPct = if (indeterminate) {
+                    0
+                } else {
+                    ((item.downloadedBytes * 100L) / item.totalBytes).toInt().coerceIn(0, 100)
+                }
+                val text = if (indeterminate) {
+                    "На паузе · ${formatBytesShort(item.downloadedBytes)}"
+                } else {
+                    "На паузе · ${formatBytesShort(item.downloadedBytes)} / ${formatBytesShort(item.totalBytes)} ($progressPct%)"
+                }
+                val resumePi = PendingIntent.getBroadcast(
+                    context,
+                    id + 35_000,
+                    Intent(context, RufoxNotificationReceiver::class.java).apply {
+                        action = ACTION_DOWNLOAD_RESUME
+                        putExtra(EXTRA_DOWNLOAD_ID, item.id)
+                    },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val cancelPi = PendingIntent.getBroadcast(
+                    context,
+                    id + 40_000,
+                    Intent(context, RufoxNotificationReceiver::class.java).apply {
+                        action = ACTION_DOWNLOAD_CANCEL
+                        putExtra(EXTRA_DOWNLOAD_ID, item.id)
+                    },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val notif = NotificationCompat.Builder(context, CHANNEL_DOWNLOADS_PROGRESS)
+                    .setSmallIcon(R.drawable.ic_notif_download_pause)
+                    .setContentTitle(item.fileName)
+                    .setContentText(text)
+                    .setProgress(100, progressPct, false)
+                    .setOngoing(false)
+                    .setOnlyAlertOnce(true)
+                    .setSilent(true)
+                    .setContentIntent(openDownloadsPi)
+                    .addAction(R.drawable.ic_notif_play, "Продолжить", resumePi)
+                    .addAction(0, "Отмена", cancelPi)
                     .build()
                 runCatching { nm.notify(id, notif) }
             }
@@ -360,7 +401,7 @@ object RufoxNotificationHub {
                     openDownloadsPi
                 }
                 val notif = NotificationCompat.Builder(context, CHANNEL_DOWNLOADS_DONE)
-                    .setSmallIcon(R.drawable.ic_shortcut_tab)
+                    .setSmallIcon(R.drawable.ic_notif_download_done)
                     .setContentTitle(item.fileName)
                     .setContentText("Загрузка завершена · ${formatBytesShort(item.downloadedBytes)}")
                     .setAutoCancel(true)
@@ -370,7 +411,7 @@ object RufoxNotificationHub {
             }
             DownloadStatus.FAILED -> {
                 val notif = NotificationCompat.Builder(context, CHANNEL_DOWNLOADS_DONE)
-                    .setSmallIcon(R.drawable.ic_shortcut_tab)
+                    .setSmallIcon(R.drawable.ic_notif_download_failed)
                     .setContentTitle(item.fileName)
                     .setContentText("Ошибка загрузки")
                     .setAutoCancel(true)
@@ -417,6 +458,18 @@ class RufoxNotificationReceiver : BroadcastReceiver() {
             RufoxNotificationHub.ACTION_MEDIA_TOGGLE -> RufoxNotificationHub.onMediaToggle?.invoke()
             RufoxNotificationHub.ACTION_MEDIA_STOP -> RufoxNotificationHub.onMediaStop?.invoke()
             RufoxNotificationHub.ACTION_CLOSE_PRIVATE_TABS -> RufoxNotificationHub.onCloseAllPrivateTabs?.invoke()
+            RufoxNotificationHub.ACTION_DOWNLOAD_PAUSE -> {
+                val id = intent.getStringExtra(RufoxNotificationHub.EXTRA_DOWNLOAD_ID)
+                if (!id.isNullOrBlank()) RufoxNotificationHub.onDownloadPause?.invoke(id)
+            }
+            RufoxNotificationHub.ACTION_DOWNLOAD_RESUME -> {
+                val id = intent.getStringExtra(RufoxNotificationHub.EXTRA_DOWNLOAD_ID)
+                if (!id.isNullOrBlank()) RufoxNotificationHub.onDownloadResume?.invoke(id)
+            }
+            RufoxNotificationHub.ACTION_DOWNLOAD_CANCEL -> {
+                val id = intent.getStringExtra(RufoxNotificationHub.EXTRA_DOWNLOAD_ID)
+                if (!id.isNullOrBlank()) RufoxNotificationHub.onDownloadCancel?.invoke(id)
+            }
             RufoxNotificationHub.ACTION_SITE_NOTIF_CLICK -> {
                 val id = intent.getIntExtra(RufoxNotificationHub.EXTRA_NOTIF_ID, -1)
                 if (id > 0) RufoxNotificationHub.handleWebNotificationClick(context, id)

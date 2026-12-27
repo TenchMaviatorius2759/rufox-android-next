@@ -239,7 +239,7 @@ object RufoxBackupCrypto {
                     if (type == "folder") {
                         val newFid = UUID.randomUUID().toString()
                         val fname = title.ifEmpty { "Папка" }
-                        bookmarkFolders.add(BookmarkFolder(id = newFid, name = fname))
+                        bookmarkFolders.add(BookmarkFolder(id = newFid, name = fname, parentId = folderId))
                         walk(node.optJSONArray("children"), newFid, fname)
                     } else {
                         val url = node.optString("url").trim()
@@ -327,16 +327,20 @@ object RufoxBackupCrypto {
         existingContainers: List<RufoxContainer> = emptyList(),
         existingHistory: List<RufoxHistoryItem> = emptyList()
     ): ImportPreviewStats {
-        val existingBookmarkUrls = existingBookmarks.map { it.url }.toSet()
-        val existingBmFolderNames = existingBookmarkFolders.map { it.name.lowercase() }.toSet()
         val existingFolderNames = existingFolders.map { it.name.lowercase() }.toSet()
         val existingShortcutUrls = existingShortcuts.map { it.url }.toSet()
         val existingContainerIds = existingContainers.map { it.id }.toSet()
         val existingHistoryKeys = existingHistory.map { it.url to it.contextId }.toSet()
 
-        val newBm = incoming.bookmarks.count { it.url !in existingBookmarkUrls }
-        val dupBm = incoming.bookmarks.size - newBm
-        val newBmFolders = incoming.bookmarkFolders.count { it.name.lowercase() !in existingBmFolderNames }
+        val mergedBookmarksPreview = RufoxBookmarkHtmlCodec.mergeImportedTree(
+            existingFolders = existingBookmarkFolders,
+            existingBookmarks = existingBookmarks,
+            importedFolders = incoming.bookmarkFolders,
+            importedBookmarks = incoming.bookmarks
+        )
+        val newBm = mergedBookmarksPreview.addedBookmarks
+        val dupBm = (incoming.bookmarks.size - newBm).coerceAtLeast(0)
+        val newBmFolders = mergedBookmarksPreview.addedFolders
         val newFolders = incoming.homeFolders.count { it.name.lowercase() !in existingFolderNames }
         val newSc = incoming.homeShortcuts.count { it.url !in existingShortcutUrls }
         val dupSc = incoming.homeShortcuts.size - newSc

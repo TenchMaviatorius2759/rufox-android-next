@@ -35,7 +35,12 @@ interface RufoxExtensionTabBridge {
 }
 
 object RufoxWebExtensionManager {
-    private val builtInExtensionIds: Set<String> = setOf("darkreader@rufox", "cookies@rufox")
+    private val builtInExtensionIds: Set<String> = setOf(
+        "darkreader@rufox",
+        "chromedark@rufox",
+        "bgmedia@rufox",
+        "cookies@rufox"
+    )
     private val extensions = ConcurrentHashMap<String, WebExtension>()
     private val defaultBrowserActions = ConcurrentHashMap<String, WebExtension.Action>()
     private val defaultPageActions = ConcurrentHashMap<String, WebExtension.Action>()

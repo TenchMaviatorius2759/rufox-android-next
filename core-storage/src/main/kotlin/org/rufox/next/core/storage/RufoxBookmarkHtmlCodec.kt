@@ -10,17 +10,57 @@ data class ImportedBookmarksData(
     val bookmarks: List<RufoxBookmark>
 )
 
+data class MergedBookmarksResult(
+    val folders: List<BookmarkFolder>,
+    val bookmarks: List<RufoxBookmark>,
+    val addedFolders: Int,
+    val addedBookmarks: Int
+)
+
 object RufoxBookmarkHtmlCodec {
-    private val anchorRegex = Regex(
-        "<a\\b[^>]*\\bhref\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>(.*?)</a>",
+    private val tokenRegex = Regex(
+        "(<h3\\b[^>]*>.*?</h3>)|(<dl\\b[^>]*>)|(</dl\\s*>)|(<a\\b[^>]*>.*?</a>)|(<dt\\b[^>]*>)",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
     )
-    private val folderHeaderRegex = Regex(
-        "<h3\\b[^>]*>(.*?)</h3>",
+    private val headerInnerRegex = Regex(
+        "<h3\\b([^>]*)>(.*?)</h3>",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
     )
-    private val closeDlRegex = Regex("</dl\\s*>", RegexOption.IGNORE_CASE)
+    private val anchorInnerRegex = Regex(
+        "<a\\b([^>]*)>(.*?)</a>",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+    )
+    private val hrefAttrRegex = Regex(
+        "\\bhref\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))",
+        RegexOption.IGNORE_CASE
+    )
+    private val addDateAttrRegex = Regex(
+        "\\badd_date\\s*=\\s*[\"']?(\\d+)[\"']?",
+        RegexOption.IGNORE_CASE
+    )
+    private val toolbarAttrRegex = Regex(
+        "\\bpersonal_toolbar_folder\\s*=\\s*[\"']?true[\"']?",
+        RegexOption.IGNORE_CASE
+    )
     private val tagStripRegex = Regex("<[^>]+>")
+    private val whitespaceRegex = Regex("\\s+")
+
+    private val rootWrapperNames = setOf(
+        "bookmarks",
+        "закладки",
+        "bookmarks bar",
+        "bookmarks toolbar",
+        "bookmarks menu",
+        "other bookmarks",
+        "mobile bookmarks",
+        "unsorted bookmarks",
+        "панель закладок",
+        "меню закладок",
+        "другие закладки",
+        "мобильные закладки",
+        "несортированные закладки",
+        "закладки rufox"
+    )
 
     fun exportToHtml(
         folders: List<BookmarkFolder>,
@@ -33,10 +73,13 @@ object RufoxBookmarkHtmlCodec {
         sb.appendLine("<H1>Закладки Rufox</H1>")
         sb.appendLine("<DL><p>")
 
-        val rootBookmarks = bookmarks.filter { it.folderId == null }
-        rootBookmarks.forEach { bm ->
+        val folderIds = folders.map { it.id }.toSet()
+        val visited = mutableSetOf<String>()
+
+        fun appendBookmark(bm: RufoxBookmark, indent: String) {
             val ts = if (bm.createdAt > 0L) bm.createdAt / 1000L else System.currentTimeMillis() / 1000L
-            sb.append("    <DT><A HREF=\"")
+            sb.append(indent)
+            sb.append("<DT><A HREF=\"")
             sb.append(escapeHtml(bm.url))
             sb.append("\" ADD_DATE=\"")
             sb.append(ts)
@@ -45,23 +88,44 @@ object RufoxBookmarkHtmlCodec {
             sb.appendLine("</A>")
         }
 
-        folders.forEach { folder ->
-            val children = bookmarks.filter { it.folderId == folder.id }
-            sb.append("    <DT><H3>")
-            sb.append(escapeHtml(folder.name))
-            sb.appendLine("</H3>")
-            sb.appendLine("    <DL><p>")
-            children.forEach { bm ->
-                val ts = if (bm.createdAt > 0L) bm.createdAt / 1000L else System.currentTimeMillis() / 1000L
-                sb.append("        <DT><A HREF=\"")
-                sb.append(escapeHtml(bm.url))
-                sb.append("\" ADD_DATE=\"")
-                sb.append(ts)
-                sb.append("\">")
-                sb.append(escapeHtml(bm.title.ifBlank { bm.url }))
-                sb.appendLine("</A>")
+        fun appendLevel(parentId: String?, depth: Int) {
+            val indent = "    ".repeat(depth)
+            val levelBookmarks = if (parentId == null) {
+                bookmarks.filter { it.folderId == null || it.folderId !in folderIds }
+            } else {
+                bookmarks.filter { it.folderId == parentId }
             }
-            sb.appendLine("    </DL><p>")
+            levelBookmarks.forEach { appendBookmark(it, indent) }
+
+            val levelFolders = if (parentId == null) {
+                folders.filter { it.parentId == null || it.parentId !in folderIds }
+            } else {
+                folders.filter { it.parentId == parentId }
+            }
+            levelFolders.forEach { folder ->
+                if (!visited.add(folder.id)) return@forEach
+                sb.append(indent)
+                sb.append("<DT><H3>")
+                sb.append(escapeHtml(folder.name))
+                sb.appendLine("</H3>")
+                sb.append(indent)
+                sb.appendLine("<DL><p>")
+                appendLevel(folder.id, depth + 1)
+                sb.append(indent)
+                sb.appendLine("</DL><p>")
+            }
+        }
+
+        appendLevel(null, 1)
+        folders.filterNot { it.id in visited }.forEach { orphan ->
+            if (visited.add(orphan.id)) {
+                sb.append("    <DT><H3>")
+                sb.append(escapeHtml(orphan.name))
+                sb.appendLine("</H3>")
+                sb.appendLine("    <DL><p>")
+                appendLevel(orphan.id, 2)
+                sb.appendLine("    </DL><p>")
+            }
         }
 
         sb.appendLine("</DL><p>")
@@ -69,64 +133,190 @@ object RufoxBookmarkHtmlCodec {
     }
 
     fun importFromHtml(rawHtml: String): ImportedBookmarksData {
-        val foldersByLower = LinkedHashMap<String, BookmarkFolder>()
+        val foldersByKey = LinkedHashMap<Pair<String?, String>, BookmarkFolder>()
         val bookmarks = mutableListOf<RufoxBookmark>()
-        val seenUrls = mutableSetOf<String>()
+        val seenByFolderUrl = mutableSetOf<Pair<String?, String>>()
         val folderStack = ArrayDeque<String?>()
         var pendingFolderId: String? = null
+        var hasPendingFolder = false
         val now = System.currentTimeMillis()
 
-        val lines = rawHtml.lines()
-        for (rawLine in lines) {
-            val line = rawLine.trim()
-            if (line.isEmpty()) continue
+        for (match in tokenRegex.findAll(rawHtml)) {
+            val h3Group = match.groups[1]?.value
+            val dlOpenGroup = match.groups[2]?.value
+            val dlCloseGroup = match.groups[3]?.value
+            val anchorGroup = match.groups[4]?.value
+            val dtGroup = match.groups[5]?.value
 
-            val headerMatch = folderHeaderRegex.find(line)
-            if (headerMatch != null) {
-                val rawName = unescapeHtml(tagStripRegex.replace(headerMatch.groupValues[1], "")).trim()
-                val ignoredRoots = setOf("bookmarks", "закладки", "bookmarks bar", "bookmarks menu", "панель закладок", "меню закладок", "закладки rufox")
-                if (rawName.isNotEmpty() && rawName.lowercase() !in ignoredRoots) {
-                    val key = rawName.lowercase()
-                    val folder = foldersByLower.getOrPut(key) {
-                        BookmarkFolder(id = UUID.randomUUID().toString(), name = rawName)
-                    }
-                    pendingFolderId = folder.id
-                } else {
-                    pendingFolderId = null
-                }
-            }
-
-            if (line.contains("<dl", ignoreCase = true)) {
-                folderStack.addLast(pendingFolderId)
-                pendingFolderId = null
-            }
-
-            val anchorMatch = anchorRegex.find(line)
-            if (anchorMatch != null) {
-                val href = unescapeHtml(anchorMatch.groupValues[1]).trim()
-                val title = unescapeHtml(tagStripRegex.replace(anchorMatch.groupValues[2], "")).trim()
-                if (RufoxUrlResolver.isSafeNavigableUrl(href) && seenUrls.add(href)) {
-                    val activeFolderId = folderStack.lastOrNull { it != null }
-                    bookmarks.add(
-                        RufoxBookmark(
-                            id = UUID.randomUUID().toString(),
-                            title = title.ifBlank { RufoxUrlResolver.extractHost(href).ifBlank { href } },
-                            url = href,
-                            folderId = activeFolderId,
-                            createdAt = now
+            when {
+                h3Group != null -> {
+                    val hm = headerInnerRegex.find(h3Group)
+                    val attrs = hm?.groupValues?.getOrNull(1).orEmpty()
+                    val rawTitle = hm?.groupValues?.getOrNull(2).orEmpty()
+                    val cleanName = whitespaceRegex.replace(unescapeHtml(tagStripRegex.replace(rawTitle, "")), " ").trim()
+                    val currentParentId = folderStack.lastOrNull()
+                    val isRootWrapper = currentParentId == null && (
+                        toolbarAttrRegex.containsMatchIn(attrs) ||
+                            cleanName.lowercase() in rootWrapperNames
                         )
-                    )
+                    if (cleanName.isNotEmpty() && !isRootWrapper) {
+                        val key = currentParentId to cleanName.lowercase()
+                        val folder = foldersByKey.getOrPut(key) {
+                            BookmarkFolder(
+                                id = UUID.randomUUID().toString(),
+                                name = cleanName,
+                                parentId = currentParentId
+                            )
+                        }
+                        pendingFolderId = folder.id
+                        hasPendingFolder = true
+                    } else {
+                        pendingFolderId = currentParentId
+                        hasPendingFolder = true
+                    }
                 }
-            }
 
-            if (closeDlRegex.containsMatchIn(line) && folderStack.isNotEmpty()) {
-                folderStack.removeLast()
+                dlOpenGroup != null -> {
+                    if (hasPendingFolder) {
+                        folderStack.addLast(pendingFolderId)
+                        pendingFolderId = null
+                        hasPendingFolder = false
+                    } else {
+                        folderStack.addLast(folderStack.lastOrNull())
+                    }
+                }
+
+                dlCloseGroup != null -> {
+                    pendingFolderId = null
+                    hasPendingFolder = false
+                    if (folderStack.isNotEmpty()) {
+                        folderStack.removeLast()
+                    }
+                }
+
+                anchorGroup != null -> {
+                    pendingFolderId = null
+                    hasPendingFolder = false
+                    val am = anchorInnerRegex.find(anchorGroup)
+                    val attrs = am?.groupValues?.getOrNull(1).orEmpty()
+                    val innerText = am?.groupValues?.getOrNull(2).orEmpty()
+                    val hrefMatch = hrefAttrRegex.find(attrs)
+                    val rawHref = hrefMatch?.let { m ->
+                        m.groupValues[1].ifEmpty { m.groupValues[2].ifEmpty { m.groupValues[3] } }
+                    }.orEmpty()
+                    val href = unescapeHtml(rawHref).trim()
+                    val title = whitespaceRegex.replace(unescapeHtml(tagStripRegex.replace(innerText, "")), " ").trim()
+                    val activeFolderId = folderStack.lastOrNull()
+                    if (RufoxUrlResolver.isSafeNavigableUrl(href) && seenByFolderUrl.add(activeFolderId to href)) {
+                        val parsedDate = addDateAttrRegex.find(attrs)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                        val createdAt = when {
+                            parsedDate == null || parsedDate <= 0L -> now
+                            parsedDate > 100_000_000_000L -> parsedDate
+                            else -> parsedDate * 1000L
+                        }
+                        bookmarks.add(
+                            RufoxBookmark(
+                                id = UUID.randomUUID().toString(),
+                                title = title.ifBlank { RufoxUrlResolver.extractHost(href).ifBlank { href } },
+                                url = href,
+                                folderId = activeFolderId,
+                                createdAt = createdAt
+                            )
+                        )
+                    }
+                }
+
+                dtGroup != null -> {
+                    if (hasPendingFolder) {
+                        pendingFolderId = null
+                        hasPendingFolder = false
+                    }
+                }
             }
         }
 
         return ImportedBookmarksData(
-            folders = foldersByLower.values.toList(),
+            folders = foldersByKey.values.toList(),
             bookmarks = bookmarks
+        )
+    }
+
+    fun mergeImportedTree(
+        existingFolders: List<BookmarkFolder>,
+        existingBookmarks: List<RufoxBookmark>,
+        importedFolders: List<BookmarkFolder>,
+        importedBookmarks: List<RufoxBookmark>
+    ): MergedBookmarksResult {
+        val resultFolders = existingFolders.toMutableList()
+        val folderKeyToId = LinkedHashMap<Pair<String?, String>, String>()
+        existingFolders.forEach { f ->
+            folderKeyToId[f.parentId to f.name.lowercase()] = f.id
+        }
+
+        val idMap = LinkedHashMap<String, String>()
+        val remaining = importedFolders.toMutableList()
+        var addedFolders = 0
+
+        while (remaining.isNotEmpty()) {
+            val iter = remaining.iterator()
+            var progressed = false
+            while (iter.hasNext()) {
+                val f = iter.next()
+                val rawParent = f.parentId
+                val parentResolved = rawParent == null || rawParent in idMap || existingFolders.any { it.id == rawParent }
+                if (!parentResolved) continue
+                val mappedParent = rawParent?.let { idMap[it] ?: it }
+                val key = mappedParent to f.name.lowercase()
+                val existingId = folderKeyToId[key]
+                if (existingId != null) {
+                    idMap[f.id] = existingId
+                } else {
+                    val newFolder = f.copy(parentId = mappedParent)
+                    resultFolders.add(newFolder)
+                    folderKeyToId[key] = newFolder.id
+                    idMap[f.id] = newFolder.id
+                    addedFolders += 1
+                }
+                iter.remove()
+                progressed = true
+            }
+            if (!progressed) {
+                remaining.forEach { orphan ->
+                    val key = (null as String?) to orphan.name.lowercase()
+                    val existingId = folderKeyToId[key]
+                    if (existingId != null) {
+                        idMap[orphan.id] = existingId
+                    } else {
+                        val newFolder = orphan.copy(parentId = null)
+                        resultFolders.add(newFolder)
+                        folderKeyToId[key] = newFolder.id
+                        idMap[orphan.id] = newFolder.id
+                        addedFolders += 1
+                    }
+                }
+                remaining.clear()
+            }
+        }
+
+        val validFolderIds = resultFolders.map { it.id }.toSet()
+        val seenBookmarks = existingBookmarks.map { it.folderId to it.url }.toMutableSet()
+        val resultBookmarks = existingBookmarks.toMutableList()
+        var addedBookmarks = 0
+
+        importedBookmarks.forEach { bm ->
+            if (!RufoxUrlResolver.isSafeNavigableUrl(bm.url)) return@forEach
+            val mappedFolder = bm.folderId?.let { idMap[it] ?: it }?.takeIf { it in validFolderIds }
+            if (seenBookmarks.add(mappedFolder to bm.url)) {
+                resultBookmarks.add(bm.copy(folderId = mappedFolder))
+                addedBookmarks += 1
+            }
+        }
+
+        return MergedBookmarksResult(
+            folders = resultFolders,
+            bookmarks = resultBookmarks,
+            addedFolders = addedFolders,
+            addedBookmarks = addedBookmarks
         )
     }
 

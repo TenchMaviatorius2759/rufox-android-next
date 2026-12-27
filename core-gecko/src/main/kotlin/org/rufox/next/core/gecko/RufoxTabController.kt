@@ -51,10 +51,14 @@ data class PendingDownloadRequest(
 data class BrowserEngineState(
     val tabs: List<RufoxTab> = emptyList(),
     val groups: List<RufoxTabGroup> = emptyList(),
-    val activeTabId: String? = null
+    val activeTabId: String? = null,
+    val fullscreenTabId: String? = null
 ) {
     val activeTab: RufoxTab?
         get() = tabs.firstOrNull { it.id == activeTabId }
+
+    val isInFullscreen: Boolean
+        get() = fullscreenTabId != null && fullscreenTabId == activeTabId
 
     val normalTabCount: Int
         get() = TabPartitionLogic.countableNormalTabs(tabs).size
@@ -236,11 +240,53 @@ class RufoxTabController(
 
     fun selectTab(tabId: String) {
         if (_state.value.tabs.none { it.id == tabId }) return
+        val prevFullscreen = _state.value.fullscreenTabId
+        if (prevFullscreen != null && prevFullscreen != tabId) {
+            sessions[prevFullscreen]?.exitFullScreen()
+        }
         getSession(tabId)
-        _state.update { it.copy(activeTabId = tabId) }
+        _state.update {
+            it.copy(
+                activeTabId = tabId,
+                fullscreenTabId = if (it.fullscreenTabId == tabId) it.fullscreenTabId else null
+            )
+        }
         updateSessionActivity(tabId)
         persistCurrent()
     }
+
+    fun exitFullScreen(): Boolean {
+        val fsId = _state.value.fullscreenTabId ?: return false
+        sessions[fsId]?.exitFullScreen()
+        _state.update { it.copy(fullscreenTabId = null) }
+        if (currentMediaState.isMediaFullscreen) {
+            currentMediaState = currentMediaState.copy(isMediaFullscreen = false)
+            onMediaPlaybackChanged(currentMediaState)
+        }
+        return true
+    }
+
+    fun onPipModeChanged(enabled: Boolean) {
+        val activeId = _state.value.activeTabId ?: return
+        sessions[activeId]?.compositorController?.onPipModeChanged(enabled)
+    }
+
+    fun syncMediaSettings(backgroundMediaPlayback: Boolean) {
+        val suspend = !backgroundMediaPlayback
+        sessions.values.forEach { session ->
+            runCatching { session.settings.setSuspendMediaWhenInactive(suspend) }
+        }
+    }
+
+    fun pauseActiveMedia() {
+        activeMediaSession?.pause()
+    }
+
+    fun playActiveMedia() {
+        activeMediaSession?.play()
+    }
+
+    fun currentMediaPlaybackState(): MediaPlaybackState = currentMediaState
 
     fun loadInActiveOrNew(
         rawInput: String,
@@ -451,7 +497,8 @@ class RufoxTabController(
         _state.value = cur.copy(
             tabs = remaining,
             groups = prunedGroups,
-            activeTabId = nextActiveId
+            activeTabId = nextActiveId,
+            fullscreenTabId = if (cur.fullscreenTabId == tabId) null else cur.fullscreenTabId
         )
         updateSessionActivity(nextActiveId)
         persistCurrent()
@@ -958,6 +1005,7 @@ class RufoxTabController(
         val settingsBuilder = GeckoSessionSettings.Builder()
             .usePrivateMode(tab.isPrivate)
             .useTrackingProtection(isTrackingEnabledForUrl(tab.url))
+            .suspendMediaWhenInactive(!settingsProvider().backgroundMediaPlayback)
             .userAgentMode(
                 if (tab.isDesktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
                 else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
@@ -1038,6 +1086,31 @@ class RufoxTabController(
                     onMediaPlaybackChanged(currentMediaState)
                 }
             }
+
+            override fun onFullscreen(
+                session: GeckoSession,
+                mediaSession: MediaSession,
+                enabled: Boolean,
+                meta: MediaSession.ElementMetadata?
+            ) {
+                if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId || enabled) {
+                    if (enabled) {
+                        activeMediaSession = mediaSession
+                    }
+                    val width = meta?.width ?: currentMediaState.videoWidth
+                    val height = meta?.height ?: currentMediaState.videoHeight
+                    val hasVideo = if (meta != null) meta.videoTrackCount > 0 || (meta.width > 0L && meta.height > 0L) else currentMediaState.hasVideo
+                    currentMediaState = currentMediaState.copy(
+                        tabId = tabId,
+                        isActive = currentMediaState.isActive || enabled,
+                        isMediaFullscreen = enabled,
+                        videoWidth = if (enabled) width else 0L,
+                        videoHeight = if (enabled) height else 0L,
+                        hasVideo = hasVideo
+                    )
+                    onMediaPlaybackChanged(currentMediaState)
+                }
+            }
         }
 
         attachPromptDelegate(session)
@@ -1081,6 +1154,23 @@ class RufoxTabController(
         }
 
         session.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
+                _state.update { cur ->
+                    val nextFs = if (fullScreen) {
+                        tabId
+                    } else if (cur.fullscreenTabId == tabId) {
+                        null
+                    } else {
+                        cur.fullscreenTabId
+                    }
+                    cur.copy(fullscreenTabId = nextFs)
+                }
+                if (!fullScreen && currentMediaState.tabId == tabId && currentMediaState.isMediaFullscreen) {
+                    currentMediaState = currentMediaState.copy(isMediaFullscreen = false)
+                    onMediaPlaybackChanged(currentMediaState)
+                }
+            }
+
             override fun onTitleChange(session: GeckoSession, title: String?) {
                 if (!title.isNullOrBlank()) {
                     updateTab(tabId) { it.copy(title = title) }

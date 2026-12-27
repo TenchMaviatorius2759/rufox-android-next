@@ -168,6 +168,45 @@ class RufoxPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun mergeImportedBookmarks(
+        importedFolders: List<BookmarkFolder>,
+        importedBookmarks: List<RufoxBookmark>
+    ): Pair<Int, Int> {
+        var addedFolders = 0
+        var addedBookmarks = 0
+        context.rufoxDataStore.edit { prefs ->
+            val curFolders = decodeOrDefault<List<BookmarkFolder>>(prefs, keyBookmarkFolders, emptyList())
+            val curBookmarks = decodeOrDefault<List<RufoxBookmark>>(prefs, keyBookmarks, emptyList())
+            val merged = RufoxBookmarkHtmlCodec.mergeImportedTree(
+                existingFolders = curFolders,
+                existingBookmarks = curBookmarks,
+                importedFolders = importedFolders,
+                importedBookmarks = importedBookmarks
+            )
+            addedFolders = merged.addedFolders
+            addedBookmarks = merged.addedBookmarks
+            prefs[keyBookmarkFolders] = json.encodeToString(merged.folders)
+            prefs[keyBookmarks] = json.encodeToString(merged.bookmarks)
+        }
+        return addedFolders to addedBookmarks
+    }
+
+    suspend fun deleteBookmarkFolder(folderId: String) {
+        context.rufoxDataStore.edit { prefs ->
+            val curFolders = decodeOrDefault<List<BookmarkFolder>>(prefs, keyBookmarkFolders, emptyList())
+            val curBookmarks = decodeOrDefault<List<RufoxBookmark>>(prefs, keyBookmarks, emptyList())
+            val parentId = curFolders.firstOrNull { it.id == folderId }?.parentId
+            val nextFolders = curFolders
+                .filterNot { it.id == folderId }
+                .map { if (it.parentId == folderId) it.copy(parentId = parentId) else it }
+            val nextBookmarks = curBookmarks.map {
+                if (it.folderId == folderId) it.copy(folderId = parentId) else it
+            }
+            prefs[keyBookmarkFolders] = json.encodeToString(nextFolders)
+            prefs[keyBookmarks] = json.encodeToString(nextBookmarks)
+        }
+    }
+
     suspend fun addHistoryEntry(item: RufoxHistoryItem) {
         if (item.url.isBlank() || item.url.startsWith("about:")) return
         context.rufoxDataStore.edit { prefs ->
@@ -209,7 +248,9 @@ class RufoxPreferencesRepository(private val context: Context) {
     suspend fun clearFinishedDownloads() {
         context.rufoxDataStore.edit { prefs ->
             val current = decodeOrDefault<List<RufoxDownloadItem>>(prefs, keyDownloads, emptyList())
-            prefs[keyDownloads] = json.encodeToString(current.filter { it.status == DownloadStatus.IN_PROGRESS })
+            prefs[keyDownloads] = json.encodeToString(
+                current.filter { it.status == DownloadStatus.IN_PROGRESS || it.status == DownloadStatus.PAUSED }
+            )
         }
     }
 
@@ -258,14 +299,15 @@ class RufoxPreferencesRepository(private val context: Context) {
             }
             if (selection.includeBookmarks) {
                 val existingBmFolders = decodeOrDefault<List<BookmarkFolder>>(prefs, keyBookmarkFolders, emptyList())
-                val bmFolderNames = existingBmFolders.map { it.name.lowercase() }.toMutableSet()
-                val mergedBmFolders = existingBmFolders + payload.bookmarkFolders.filter { bmFolderNames.add(it.name.lowercase()) }
-                prefs[keyBookmarkFolders] = json.encodeToString(mergedBmFolders)
-
                 val existingBookmarks = decodeOrDefault<List<RufoxBookmark>>(prefs, keyBookmarks, emptyList())
-                val bookmarkUrls = existingBookmarks.map { it.url }.toMutableSet()
-                val mergedBookmarks = existingBookmarks + payload.bookmarks.filter { bookmarkUrls.add(it.url) }
-                prefs[keyBookmarks] = json.encodeToString(mergedBookmarks)
+                val merged = RufoxBookmarkHtmlCodec.mergeImportedTree(
+                    existingFolders = existingBmFolders,
+                    existingBookmarks = existingBookmarks,
+                    importedFolders = payload.bookmarkFolders,
+                    importedBookmarks = payload.bookmarks
+                )
+                prefs[keyBookmarkFolders] = json.encodeToString(merged.folders)
+                prefs[keyBookmarks] = json.encodeToString(merged.bookmarks)
             }
             if (selection.includeHistory && payload.history.isNotEmpty()) {
                 val existingHistory = decodeOrDefault<List<RufoxHistoryItem>>(prefs, keyHistory, emptyList())

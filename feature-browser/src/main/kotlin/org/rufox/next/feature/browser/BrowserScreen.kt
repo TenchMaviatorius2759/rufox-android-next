@@ -95,6 +95,8 @@ fun BrowserScreen(
     tabCount: Int,
     swipeEnabled: Boolean,
     hapticsEnabled: Boolean,
+    isFullscreen: Boolean = false,
+    isInPipMode: Boolean = false,
     findBarOpen: Boolean,
     findQuery: String,
     findMatchText: String,
@@ -117,74 +119,80 @@ fun BrowserScreen(
         containers.firstOrNull { it.id == activeTab?.contextId }
     }
 
+    val hideChrome = isFullscreen || isInPipMode
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface)
+            .background(if (hideChrome) Color.Black else MaterialTheme.colorScheme.surface)
     ) {
-        Spacer(modifier = Modifier.statusBarsPadding())
+        if (!hideChrome) {
+            Spacer(modifier = Modifier.statusBarsPadding())
+        }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             RufoxGeckoSurface(session = activeSession)
         }
 
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLowest,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            AnimatedContent(
-                targetState = findBarOpen,
-                transitionSpec = {
-                    if (targetState) {
-                        (slideInVertically(RufoxMotion.effectsSpec(180)) { it / 2 } + fadeIn(RufoxMotion.effectsSpec(160))) togetherWith
-                            fadeOut(RufoxMotion.effectsSpec(100))
+        if (!hideChrome) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                AnimatedContent(
+                    targetState = findBarOpen,
+                    transitionSpec = {
+                        if (targetState) {
+                            (slideInVertically(RufoxMotion.effectsSpec(180)) { it / 2 } + fadeIn(RufoxMotion.effectsSpec(160))) togetherWith
+                                fadeOut(RufoxMotion.effectsSpec(100))
+                        } else {
+                            fadeIn(RufoxMotion.effectsSpec(160)) togetherWith
+                                (slideOutVertically(RufoxMotion.effectsSpec(130)) { it / 2 } + fadeOut(RufoxMotion.effectsSpec(110)))
+                        }.using(SizeTransform(clip = false))
+                    },
+                    label = "rufoxBrowserFindBar"
+                ) { showFind ->
+                    if (showFind) {
+                        BrowserFindBar(
+                            query = findQuery,
+                            matchText = findMatchText,
+                            hapticsEnabled = hapticsEnabled,
+                            onQueryChange = onFindQueryChange,
+                            onPrev = onFindPrev,
+                            onNext = onFindNext,
+                            onClose = onCloseFindBar
+                        )
                     } else {
-                        fadeIn(RufoxMotion.effectsSpec(160)) togetherWith
-                            (slideOutVertically(RufoxMotion.effectsSpec(130)) { it / 2 } + fadeOut(RufoxMotion.effectsSpec(110)))
-                    }.using(SizeTransform(clip = false))
-                },
-                label = "rufoxBrowserFindBar"
-            ) { showFind ->
-                if (showFind) {
-                    BrowserFindBar(
-                        query = findQuery,
-                        matchText = findMatchText,
-                        hapticsEnabled = hapticsEnabled,
-                        onQueryChange = onFindQueryChange,
-                        onPrev = onFindPrev,
-                        onNext = onFindNext,
-                        onClose = onCloseFindBar
-                    )
-                } else {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        UrlCapsuleWithOutlineProgress(
-                            tab = activeTab,
-                            container = activeContainer,
-                            swipeEnabled = swipeEnabled,
-                            hapticsEnabled = hapticsEnabled,
-                            onOpenSideDrawer = onOpenSideDrawer,
-                            onOpenSiteInfo = onOpenSiteInfo,
-                            onOpenAddressEdit = onOpenAddressEdit,
-                            onReloadOrStop = onReloadOrStop,
-                            onSwipeTab = onSwipeTab
-                        )
-                        BrowserNavRow(
-                            canGoBack = activeTab?.canGoBack ?: false,
-                            canGoForward = activeTab?.canGoForward ?: false,
-                            tabCount = tabCount,
-                            hapticsEnabled = hapticsEnabled,
-                            onGoBack = onGoBack,
-                            onGoForward = onGoForward,
-                            onOpenNewTab = onOpenNewTab,
-                            onOpenTabs = onOpenTabs,
-                            onOpenMenu = onOpenMenu
-                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .navigationBarsPadding()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            UrlCapsuleWithOutlineProgress(
+                                tab = activeTab,
+                                container = activeContainer,
+                                swipeEnabled = swipeEnabled,
+                                hapticsEnabled = hapticsEnabled,
+                                onOpenSideDrawer = onOpenSideDrawer,
+                                onOpenSiteInfo = onOpenSiteInfo,
+                                onOpenAddressEdit = onOpenAddressEdit,
+                                onReloadOrStop = onReloadOrStop,
+                                onSwipeTab = onSwipeTab
+                            )
+                            BrowserNavRow(
+                                canGoBack = activeTab?.canGoBack ?: false,
+                                canGoForward = activeTab?.canGoForward ?: false,
+                                tabCount = tabCount,
+                                hapticsEnabled = hapticsEnabled,
+                                onGoBack = onGoBack,
+                                onGoForward = onGoForward,
+                                onOpenNewTab = onOpenNewTab,
+                                onOpenTabs = onOpenTabs,
+                                onOpenMenu = onOpenMenu
+                            )
+                        }
                     }
                 }
             }
