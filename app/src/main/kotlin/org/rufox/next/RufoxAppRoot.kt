@@ -34,7 +34,7 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -42,8 +42,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
@@ -122,6 +124,7 @@ import org.rufox.next.core.model.RufoxDefaults
 import org.rufox.next.core.model.RufoxHistoryItem
 import org.rufox.next.core.model.RufoxUrlResolver
 import org.rufox.next.core.model.SearchEngineConfig
+import org.rufox.next.core.model.StartupDestination
 import org.rufox.next.core.model.TabPartitionLogic
 import org.rufox.next.core.model.TabsPage
 import org.rufox.next.core.model.TabsViewMode
@@ -226,6 +229,7 @@ fun RufoxAppRoot(
     val scrollStates = remember { mutableMapOf<SettingsDestination, LazyListState>() }
 
     var restoredRouteApplied by remember { mutableStateOf(false) }
+    var browserShownOnce by remember { mutableStateOf(false) }
     var homeIsPrivate by remember { mutableStateOf(false) }
     var homeContainerId by remember { mutableStateOf<String?>(null) }
     var activeTabsPage by remember { mutableStateOf(TabsPage.NORMAL) }
@@ -394,7 +398,7 @@ fun RufoxAppRoot(
         if (!restoredRouteApplied && stored.isLoaded) {
             if (launchAction != null || pendingExternalUrl != null) {
                 restoredRouteApplied = true
-            } else if (stored.savedSession.tabs.isEmpty()) {
+            } else if (stored.settings.startupDestination == StartupDestination.HOME || stored.savedSession.tabs.isEmpty()) {
                 restoredRouteApplied = true
             } else if (engineState.activeTabId != null) {
                 restoredRouteApplied = true
@@ -448,6 +452,7 @@ fun RufoxAppRoot(
 
     LaunchedEffect(currentRoute) {
         when (currentRoute) {
+            AppRoute.Browser -> browserShownOnce = true
             AppRoute.Settings(SettingsDestination.EXTENSIONS),
             AppRoute.Settings(SettingsDestination.EXTENSION_DETAIL) -> refreshExtensions()
             AppRoute.Settings(SettingsDestination.COOKIES),
@@ -889,7 +894,9 @@ fun RufoxAppRoot(
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.surface)
         ) {
-            if (activeTab != null) {
+            val shouldMountBrowser = activeTab != null &&
+                (currentRoute == AppRoute.Browser || browserShownOnce || engineState.isInFullscreen)
+            if (shouldMountBrowser && activeTab != null) {
                 BrowserScreen(
                     activeTab = activeTab,
                     activeSession = tabController.getSession(activeTab.id),
@@ -2610,6 +2617,14 @@ fun RufoxAppRoot(
     }
 }
 
+private data class AddressSuggestionItem(
+    val title: String,
+    val url: String,
+    val isBookmark: Boolean,
+    val score: Int,
+    val timestamp: Long
+)
+
 @Composable
 private fun AddressInputOverlay(
     initialText: String,
@@ -2624,6 +2639,7 @@ private fun AddressInputOverlay(
 ) {
     val ext = LocalRufoxColors.current
     var text by remember(initialText) { mutableStateOf(initialText) }
+    var userEdited by remember(initialText) { mutableStateOf(false) }
     var enginePickerExpanded by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
 
@@ -2631,12 +2647,55 @@ private fun AddressInputOverlay(
         focusRequester.requestFocus()
     }
 
-    val suggestions = remember(text, bookmarks, history) {
-        val q = text.trim().lowercase()
-        val combined = bookmarks.map { it.title to it.url } + history.map { it.title to it.url }
-        combined.distinctBy { it.second }
-            .filter { q.isEmpty() || it.first.lowercase().contains(q) || it.second.lowercase().contains(q) }
-            .take(8)
+    val suggestions = remember(text, userEdited, initialText, bookmarks, history) {
+        val q = text.trim().lowercase(Locale.ROOT)
+        if (q.isEmpty() || (!userEdited && initialText.isNotBlank() && text == initialText)) {
+            emptyList()
+        } else {
+            val tokens = q.split(Regex("\\s+")).filter { it.isNotBlank() }
+            val byUrl = LinkedHashMap<String, AddressSuggestionItem>()
+
+            fun consider(title: String, url: String, isBookmark: Boolean, timestamp: Long) {
+                val titleLower = title.lowercase(Locale.ROOT)
+                val urlLower = url.lowercase(Locale.ROOT)
+                val hostLower = RufoxUrlResolver.extractHost(url).lowercase(Locale.ROOT)
+                val cleanHost = hostLower.removePrefix("www.")
+                if (tokens.any { token -> !titleLower.contains(token) && !urlLower.contains(token) && !hostLower.contains(token) }) {
+                    return
+                }
+                val score = when {
+                    cleanHost.startsWith(q) || hostLower.startsWith(q) -> 0
+                    titleLower.startsWith(q) -> 1
+                    cleanHost.contains(q) || titleLower.split(' ', '-', '_', '.', '/').any { it.startsWith(q) } -> 2
+                    else -> 3
+                }
+                val existing = byUrl[url]
+                if (existing == null ||
+                    score < existing.score ||
+                    (score == existing.score && isBookmark && !existing.isBookmark) ||
+                    (score == existing.score && isBookmark == existing.isBookmark && timestamp > existing.timestamp)
+                ) {
+                    byUrl[url] = AddressSuggestionItem(
+                        title = title.ifBlank { cleanHost.ifBlank { url } },
+                        url = url,
+                        isBookmark = isBookmark,
+                        score = score,
+                        timestamp = timestamp
+                    )
+                }
+            }
+
+            bookmarks.forEach { consider(it.title, it.url, isBookmark = true, timestamp = it.createdAt) }
+            history.forEach { consider(it.title, it.url, isBookmark = false, timestamp = it.visitedAt) }
+
+            byUrl.values
+                .sortedWith(
+                    compareBy<AddressSuggestionItem> { it.score }
+                        .thenByDescending { it.isBookmark }
+                        .thenByDescending { it.timestamp }
+                )
+                .take(8)
+        }
     }
 
     Surface(
@@ -2695,12 +2754,30 @@ private fun AddressInputOverlay(
                         }
                     }
                 } else {
-                    items(suggestions, key = { it.second }) { (title, url) ->
+                    itemsIndexed(suggestions, key = { _, item -> item.url }) { idx, item ->
                         RufoxSegmentedRow(
-                            title = title,
-                            subtitle = url,
+                            title = item.title,
+                            subtitle = item.url,
+                            shape = RufoxShapes.segmented(idx, suggestions.size),
                             hapticsEnabled = hapticsEnabled,
-                            onClick = { onSubmit(url) }
+                            leadingContent = {
+                                RufoxFaviconIcon(
+                                    url = item.url,
+                                    fallbackText = item.title.take(2),
+                                    fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    size = 24.dp,
+                                    cornerRadius = 7.dp
+                                )
+                            },
+                            trailing = {
+                                Icon(
+                                    imageVector = if (item.isBookmark) Icons.Rounded.Bookmark else Icons.Rounded.History,
+                                    contentDescription = if (item.isBookmark) "Закладка" else "История",
+                                    tint = if (item.isBookmark) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = { onSubmit(item.url) }
                         )
                     }
                 }
@@ -2766,6 +2843,7 @@ private fun AddressInputOverlay(
                                 value = text,
                                 onValueChange = {
                                     text = it
+                                    userEdited = it.isNotEmpty()
                                     enginePickerExpanded = false
                                 },
                                 singleLine = true,
@@ -2787,7 +2865,10 @@ private fun AddressInputOverlay(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = "Очистить",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.clickable { text = "" }
+                                modifier = Modifier.clickable {
+                                    text = ""
+                                    userEdited = false
+                                }
                             )
                         }
                     }

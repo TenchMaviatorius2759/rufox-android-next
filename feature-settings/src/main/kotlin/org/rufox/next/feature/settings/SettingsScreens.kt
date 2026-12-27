@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Language
@@ -104,6 +105,7 @@ import org.rufox.next.core.model.PermissionPolicy
 import org.rufox.next.core.model.RufoxContainer
 import org.rufox.next.core.model.RufoxContainerSpec
 import org.rufox.next.core.model.SearchEngineConfig
+import org.rufox.next.core.model.StartupDestination
 import org.rufox.next.core.model.ThemeMode
 import org.rufox.next.core.model.TrackingProtectionLevel
 import org.rufox.next.core.model.TranslatorProvider
@@ -163,6 +165,7 @@ fun SettingsHubScreen(
         SearchableSettingEntry("Оформление браузера и сайтов", "Внешний вид", Icons.Rounded.Palette) { onNavigate(SettingsDestination.THEME_AND_SITES) },
         SearchableSettingEntry("Поиск", "Внешний вид", Icons.Rounded.Search) { onNavigate(SettingsDestination.SEARCH) },
         SearchableSettingEntry("Языки и переводчик", "Внешний вид", Icons.Rounded.Translate) { onNavigate(SettingsDestination.TRANSLATOR) },
+        SearchableSettingEntry("При запуске браузера", "Внешний вид", Icons.Rounded.Home) { onNavigate(SettingsDestination.APPEARANCE_SECTION) },
         SearchableSettingEntry("Тактильная отдача", "Внешний вид", Icons.Rounded.Tune) { onNavigate(SettingsDestination.APPEARANCE_SECTION) },
         SearchableSettingEntry("Сворачивать панель при прокрутке", "Внешний вид", Icons.Rounded.Tune) { onNavigate(SettingsDestination.APPEARANCE_SECTION) },
         SearchableSettingEntry("Провести в сторону по панели", "Внешний вид", Icons.Rounded.Tune) { onNavigate(SettingsDestination.APPEARANCE_SECTION) },
@@ -294,6 +297,8 @@ fun AppearanceSectionScreen(
     onUpdateSettings: ((BrowserSettings) -> BrowserSettings) -> Unit,
     onBack: () -> Unit
 ) {
+    var showStartupDialog by remember { mutableStateOf(false) }
+
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         RufoxTopTitle(title = "Внешний вид")
 
@@ -306,7 +311,7 @@ fun AppearanceSectionScreen(
                 RufoxSegmentedGroup {
                     RufoxSegmentedRow(
                         title = "Оформление браузера и сайтов",
-                        shape = RufoxShapes.segmented(0, 3),
+                        shape = RufoxShapes.segmented(0, 4),
                         icon = Icons.Rounded.Palette,
                         showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
@@ -314,7 +319,7 @@ fun AppearanceSectionScreen(
                     )
                     RufoxSegmentedRow(
                         title = "Поиск",
-                        shape = RufoxShapes.segmented(1, 3),
+                        shape = RufoxShapes.segmented(1, 4),
                         icon = Icons.Rounded.Search,
                         showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
@@ -322,11 +327,20 @@ fun AppearanceSectionScreen(
                     )
                     RufoxSegmentedRow(
                         title = "Языки и переводчик",
-                        shape = RufoxShapes.segmented(2, 3),
+                        shape = RufoxShapes.segmented(2, 4),
                         icon = Icons.Rounded.Translate,
                         showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { onNavigate(SettingsDestination.TRANSLATOR) }
+                    )
+                    RufoxSegmentedRow(
+                        title = "При запуске браузера",
+                        subtitle = settings.startupDestination.label,
+                        shape = RufoxShapes.segmented(3, 4),
+                        icon = Icons.Rounded.Home,
+                        showChevron = true,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onClick = { showStartupDialog = true }
                     )
                 }
 
@@ -359,6 +373,43 @@ fun AppearanceSectionScreen(
         }
 
         RufoxBottomDock(onBack = onBack, hapticsEnabled = settings.hapticsEnabled)
+    }
+
+    if (showStartupDialog) {
+        AlertDialog(
+            onDismissRequest = { showStartupDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RufoxShapes.Dialog,
+            title = { Text("При запуске браузера", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                RufoxSegmentedGroup {
+                    val options = StartupDestination.entries
+                    options.forEachIndexed { idx, option ->
+                        val selected = settings.startupDestination == option
+                        RufoxSegmentedRow(
+                            title = option.label,
+                            subtitle = option.description,
+                            shape = RufoxShapes.segmented(idx, options.size),
+                            hapticsEnabled = settings.hapticsEnabled,
+                            onClick = {
+                                onUpdateSettings { it.copy(startupDestination = option) }
+                                showStartupDialog = false
+                            },
+                            trailing = {
+                                Icon(
+                                    imageVector = if (selected) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
+                                    contentDescription = null,
+                                    tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                RufoxPillButton(text = "Закрыть", primary = false) { showStartupDialog = false }
+            }
+        )
     }
 }
 

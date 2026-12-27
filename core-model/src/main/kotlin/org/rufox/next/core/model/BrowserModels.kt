@@ -22,6 +22,12 @@ enum class TabsViewMode {
 }
 
 @Serializable
+enum class StartupDestination(val label: String, val description: String) {
+    LAST_TAB("Последняя вкладка", "Открывать вкладку, на которой вы остановились перед выходом"),
+    HOME("Домашняя страница", "Всегда открывать домашнюю страницу, сохраняя открытые вкладки")
+}
+
+@Serializable
 enum class TabsPage {
     NORMAL,
     INCOGNITO,
@@ -335,6 +341,7 @@ data class BrowserSettings(
     val backgroundMediaPlayback: Boolean = true,
     val pictureInPictureEnabled: Boolean = true,
     val tabsViewMode: TabsViewMode = TabsViewMode.LIST,
+    val startupDestination: StartupDestination = StartupDestination.LAST_TAB,
     val bookmarkSortOrder: BookmarkSortOrder = BookmarkSortOrder.POSITIONAL,
     val search: SearchSettings = SearchSettings(),
     val translator: TranslatorConfig = TranslatorConfig(),
