@@ -51,6 +51,7 @@ class RufoxTabController(
         val created = createAndAttachSession(tab)
         sessions[tabId] = created
         created.open(runtime)
+        created.setActive(tabId == _state.value.activeTabId)
         if (tab.url.isNotBlank() && tab.url != "about:blank") {
             created.loadUri(tab.url)
         }

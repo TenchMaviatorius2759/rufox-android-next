@@ -1003,13 +1003,14 @@ fun SitePermissionsScreen(
         RufoxBottomDock(onBack = onBack, hapticsEnabled = settings.hapticsEnabled)
     }
 
-    if (pickingTitle != null && pickingOnSelect != null) {
-        val apply = pickingOnSelect!!
+    val activePickingTitle = pickingTitle
+    val activePickingSelect = pickingOnSelect
+    if (activePickingTitle != null && activePickingSelect != null) {
         AlertDialog(
             onDismissRequest = { pickingTitle = null },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             shape = RufoxShapes.Dialog,
-            title = { Text(pickingTitle.orEmpty(), style = MaterialTheme.typography.titleMedium) },
+            title = { Text(activePickingTitle, style = MaterialTheme.typography.titleMedium) },
             text = {
                 RufoxSegmentedGroup {
                     PermissionPolicy.entries.forEachIndexed { idx, policy ->
@@ -1018,7 +1019,7 @@ fun SitePermissionsScreen(
                             title = policy.label,
                             shape = RufoxShapes.segmented(idx, PermissionPolicy.entries.size),
                             onClick = {
-                                apply(policy)
+                                activePickingSelect(policy)
                                 pickingTitle = null
                             },
                             trailing = {

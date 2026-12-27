@@ -178,9 +178,11 @@ fun RufoxAppRoot(
 
     LaunchedEffect(stored.isLoaded, engineState.activeTabId) {
         if (!restoredRouteApplied && stored.isLoaded) {
-            restoredRouteApplied = true
-            if (engineState.activeTabId != null && launchAction == null && pendingExternalUrl == null) {
-                if (backStack.lastOrNull() != AppRoute.Browser) {
+            if (stored.savedSession.tabs.isEmpty()) {
+                restoredRouteApplied = true
+            } else if (engineState.activeTabId != null) {
+                restoredRouteApplied = true
+                if (launchAction == null && pendingExternalUrl == null && backStack.lastOrNull() != AppRoute.Browser) {
                     backStack.add(AppRoute.Browser)
                 }
             }
@@ -796,8 +798,8 @@ fun RufoxAppRoot(
                 isBookmarked = isBookmarked,
                 hapticsEnabled = stored.settings.hapticsEnabled,
                 onDismiss = { menuOpen = false },
-                onCopyUrl = ::copyToClipboard,
-                onShareUrl = ::shareText,
+                onCopyUrl = { copyToClipboard(it) },
+                onShareUrl = { shareText(it) },
                 onToggleBookmark = {
                     val tab = activeTab ?: return@RufoxMenuBottomSheet
                     scope.launch {
@@ -850,8 +852,8 @@ fun RufoxAppRoot(
                 onOpenNewTab = { url -> openUrlInContext(url, isPrivate = false, contextId = null) },
                 onOpenPrivateTab = { url -> openUrlInContext(url, isPrivate = true, contextId = null) },
                 onOpenInContainer = { url -> containerPickerUrl = url },
-                onCopyUrl = ::copyToClipboard,
-                onShareUrl = ::shareText
+                onCopyUrl = { copyToClipboard(it) },
+                onShareUrl = { shareText(it) }
             )
         }
 

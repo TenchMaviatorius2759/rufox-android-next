@@ -292,14 +292,16 @@ fun RufoxContextMenuSheet(
                 )
             }
 
+            val linkUri = data.linkUri
+            val srcUri = data.srcUri
             val rows = buildList<Triple<String, ImageVector, () -> Unit>> {
-                if (data.linkUri != null) {
-                    add(Triple("Открыть в новой вкладке", Icons.Rounded.OpenInNew) { onOpenNewTab(data.linkUri) })
-                    add(Triple("Открыть в Инкогнито", Icons.Rounded.Security) { onOpenPrivateTab(data.linkUri) })
-                    add(Triple("Открыть в контейнере", Icons.Rounded.GridView) { onOpenInContainer(data.linkUri) })
+                if (linkUri != null) {
+                    add(Triple("Открыть в новой вкладке", Icons.Rounded.OpenInNew) { onOpenNewTab(linkUri) })
+                    add(Triple("Открыть в Инкогнито", Icons.Rounded.Security) { onOpenPrivateTab(linkUri) })
+                    add(Triple("Открыть в контейнере", Icons.Rounded.GridView) { onOpenInContainer(linkUri) })
                 }
-                if (data.srcUri != null && data.isImage) {
-                    add(Triple("Открыть изображение", Icons.Rounded.Image) { onOpenNewTab(data.srcUri) })
+                if (srcUri != null && data.isImage) {
+                    add(Triple("Открыть изображение", Icons.Rounded.Image) { onOpenNewTab(srcUri) })
                 }
                 add(Triple("Копировать адрес", Icons.Rounded.ContentCopy) { onCopyUrl(primaryUrl) })
                 add(Triple("Поделиться", Icons.Rounded.Share) { onShareUrl(primaryUrl) })
