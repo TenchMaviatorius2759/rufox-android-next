@@ -76,6 +76,7 @@ import org.rufox.next.core.design.RufoxSegmentedGroup
 import org.rufox.next.core.design.RufoxSegmentedRow
 import org.rufox.next.core.design.RufoxShapes
 import org.rufox.next.core.design.RufoxSwitchRow
+import org.rufox.next.core.design.RufoxTabCountIcon
 import org.rufox.next.core.design.rufoxPressScale
 import org.rufox.next.core.model.BrowserSettings
 import org.rufox.next.core.model.HomeFolder
@@ -479,18 +480,10 @@ fun HomeScreen(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .border(1.8.dp, MaterialTheme.colorScheme.onSurface, RoundedCornerShape(7.dp)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = tabCount.coerceAtMost(99).toString(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
+                        RufoxTabCountIcon(
+                            count = tabCount,
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
                     }
 
                     RufoxCircleButton(

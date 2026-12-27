@@ -2,6 +2,7 @@ package org.rufox.next.feature.browser
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -18,12 +20,12 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DesktopWindows
-import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
@@ -49,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.rufox.next.core.design.LocalRufoxColors
 import org.rufox.next.core.design.RufoxHaptics
+import org.rufox.next.core.design.RufoxIcons
 import org.rufox.next.core.design.RufoxSegmentedGroup
 import org.rufox.next.core.design.RufoxSegmentedRow
 import org.rufox.next.core.design.RufoxShapes
@@ -56,6 +59,7 @@ import org.rufox.next.core.design.RufoxStatusPill
 import org.rufox.next.core.design.RufoxSwitchRow
 import org.rufox.next.core.design.StatusTone
 import org.rufox.next.core.model.ContextMenuData
+import org.rufox.next.core.model.InstalledExtensionInfo
 import org.rufox.next.core.model.RufoxTab
 import org.rufox.next.core.model.RufoxUrlResolver
 
@@ -64,6 +68,7 @@ import org.rufox.next.core.model.RufoxUrlResolver
 fun RufoxMenuBottomSheet(
     activeTab: RufoxTab?,
     isBookmarked: Boolean,
+    activeExtensions: List<InstalledExtensionInfo>,
     hapticsEnabled: Boolean,
     onDismiss: () -> Unit,
     onCopyUrl: (String) -> Unit,
@@ -74,6 +79,8 @@ fun RufoxMenuBottomSheet(
     onFindInPage: () -> Unit,
     onOpenBookmarks: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenDownloads: () -> Unit,
+    onOpenExtensionAction: (InstalledExtensionInfo) -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
@@ -213,6 +220,63 @@ fun RufoxMenuBottomSheet(
                 )
             }
 
+            val enabledExts = remember(activeExtensions) { activeExtensions.filter { it.enabled } }
+            if (enabledExts.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    enabledExts.forEach { extInfo ->
+                        val badge = extInfo.badgeText
+                        Row(
+                            modifier = Modifier
+                                .height(42.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceContainer)
+                                .clickable {
+                                    RufoxHaptics.tap(view, hapticsEnabled)
+                                    onDismiss()
+                                    onOpenExtensionAction(extInfo)
+                                }
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Extension,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = extInfo.name,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (!badge.isNullOrBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(ext.primarySoft)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = badge,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -234,6 +298,16 @@ fun RufoxMenuBottomSheet(
                         RufoxHaptics.tap(view, hapticsEnabled)
                         onDismiss()
                         onOpenHistory()
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                LibraryCard(
+                    icon = Icons.Rounded.Download,
+                    title = "Загрузки",
+                    onClick = {
+                        RufoxHaptics.tap(view, hapticsEnabled)
+                        onDismiss()
+                        onOpenDownloads()
                     },
                     modifier = Modifier.weight(1f)
                 )
@@ -312,8 +386,8 @@ fun RufoxContextMenuSheet(
             val rows = buildList<Triple<String, ImageVector, () -> Unit>> {
                 if (linkUri != null) {
                     add(Triple("Открыть в новой вкладке", Icons.Rounded.OpenInNew) { onOpenNewTab(linkUri) })
-                    add(Triple("Открыть в Инкогнито", Icons.Rounded.Security) { onOpenPrivateTab(linkUri) })
-                    add(Triple("Открыть в контейнере", Icons.Rounded.GridView) { onOpenInContainer(linkUri) })
+                    add(Triple("Открыть в Инкогнито", RufoxIcons.IncognitoMask) { onOpenPrivateTab(linkUri) })
+                    add(Triple("Открыть в контейнере", RufoxIcons.Container) { onOpenInContainer(linkUri) })
                 }
                 if (srcUri != null && data.isImage) {
                     add(Triple("Открыть изображение", Icons.Rounded.Image) { onOpenNewTab(srcUri) })
@@ -494,27 +568,28 @@ private fun LibraryCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Row(
+    Column(
         modifier = modifier
-            .height(54.dp)
+            .height(64.dp)
             .clip(RufoxShapes.Tile)
             .background(MaterialTheme.colorScheme.surfaceContainer)
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(19.dp)
+            modifier = Modifier.size(20.dp)
         )
         Text(
             text = title,
-            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

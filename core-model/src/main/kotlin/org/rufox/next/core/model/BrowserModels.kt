@@ -31,6 +31,16 @@ enum class TrackingProtectionLevel {
 }
 
 @Serializable
+data class CustomTrackingConfig(
+    val blockAds: Boolean = false,
+    val blockAnalytics: Boolean = true,
+    val blockSocial: Boolean = true,
+    val blockContent: Boolean = false,
+    val blockCryptominers: Boolean = true,
+    val blockFingerprinters: Boolean = true
+)
+
+@Serializable
 enum class DnsMode {
     OFF,
     AUTO,
@@ -56,6 +66,14 @@ enum class AutoplayPolicy(val label: String) {
     BLOCK_AUDIO("Блокировать звук"),
     BLOCK_ALL("Блокировать всё"),
     ALLOW("Разрешить")
+}
+
+@Serializable
+enum class DownloadStatus {
+    IN_PROGRESS,
+    COMPLETED,
+    FAILED,
+    CANCELLED
 }
 
 @Serializable
@@ -101,7 +119,7 @@ data class SearchSettings(
 
 @Serializable
 data class DnsConfig(
-    val mode: DnsMode = DnsMode.AUTO,
+    val mode: DnsMode = DnsMode.OFF,
     val customName: String = "Quad9",
     val customUri: String = "https://dns.quad9.net/dns-query"
 )
@@ -194,10 +212,17 @@ data class HomeFolder(
 )
 
 @Serializable
+data class BookmarkFolder(
+    val id: String,
+    val name: String
+)
+
+@Serializable
 data class RufoxBookmark(
     val id: String,
     val title: String,
     val url: String,
+    val folderId: String? = null,
     val folderName: String = "",
     val createdAt: Long = 0L
 )
@@ -211,6 +236,26 @@ data class RufoxHistoryItem(
 )
 
 @Serializable
+data class RufoxDownloadItem(
+    val id: String,
+    val fileName: String,
+    val url: String,
+    val mimeType: String = "application/octet-stream",
+    val totalBytes: Long = -1L,
+    val downloadedBytes: Long = 0L,
+    val status: DownloadStatus = DownloadStatus.IN_PROGRESS,
+    val contentUri: String? = null,
+    val createdAt: Long = 0L
+)
+
+@Serializable
+data class ExtensionMetaRecord(
+    val id: String,
+    val installSource: String = "addons.mozilla.org",
+    val installedAtMillis: Long = 0L
+)
+
+@Serializable
 data class MinistryCertConfig(
     val zoneRuEnabled: Boolean = true,
     val zoneRfEnabled: Boolean = true,
@@ -220,8 +265,10 @@ data class MinistryCertConfig(
 
 @Serializable
 data class BrowserSettings(
+    val settingsSchemaVersion: Int = 2,
     val themeMode: ThemeMode = ThemeMode.DARK,
     val darkSitesEnabled: Boolean = true,
+    val darkSitesExceptions: List<String> = emptyList(),
     val tabsViewMode: TabsViewMode = TabsViewMode.LIST,
     val search: SearchSettings = SearchSettings(),
     val translator: TranslatorConfig = TranslatorConfig(),
@@ -232,6 +279,7 @@ data class BrowserSettings(
     val swipeToolbarToSwitchTabs: Boolean = true,
     val httpsOnly: Boolean = true,
     val trackingLevel: TrackingProtectionLevel = TrackingProtectionLevel.STANDARD,
+    val customTracking: CustomTrackingConfig = CustomTrackingConfig(),
     val trackingProtectionExceptions: List<String> = emptyList(),
     val stripTrackingParams: Boolean = true,
     val blockIncognitoScreenshots: Boolean = true,
@@ -243,20 +291,34 @@ data class BrowserSettings(
 )
 
 @Serializable
+data class BackupExportSelection(
+    val includeSettings: Boolean = true,
+    val includeContainers: Boolean = true,
+    val includeHome: Boolean = true,
+    val includeBookmarks: Boolean = true,
+    val includeHistory: Boolean = false
+)
+
+@Serializable
 data class RufoxBackupPayload(
-    val schemaVersion: Int = 2,
+    val schemaVersion: Int = 3,
     val exportedAtMillis: Long,
     val settings: BrowserSettings? = null,
     val containers: List<RufoxContainer> = emptyList(),
     val homeFolders: List<HomeFolder> = emptyList(),
     val homeShortcuts: List<HomeShortcut> = emptyList(),
-    val bookmarks: List<RufoxBookmark> = emptyList()
+    val bookmarkFolders: List<BookmarkFolder> = emptyList(),
+    val bookmarks: List<RufoxBookmark> = emptyList(),
+    val history: List<RufoxHistoryItem> = emptyList()
 )
 
 data class ImportPreviewStats(
     val newBookmarks: Int,
+    val newBookmarkFolders: Int = 0,
     val newFolders: Int,
     val newShortcuts: Int,
+    val newContainers: Int = 0,
+    val newHistory: Int = 0,
     val duplicatesSkipped: Int,
     val includesSettings: Boolean
 )
@@ -274,7 +336,21 @@ data class InstalledExtensionInfo(
     val id: String,
     val name: String,
     val version: String,
-    val enabled: Boolean = true
+    val enabled: Boolean = true,
+    val description: String = "",
+    val creatorName: String = "",
+    val creatorUrl: String? = null,
+    val homepageUrl: String? = null,
+    val optionsPageUrl: String? = null,
+    val downloadUrl: String? = null,
+    val updateDate: String? = null,
+    val permissions: List<String> = emptyList(),
+    val origins: List<String> = emptyList(),
+    val allowedInPrivateBrowsing: Boolean = false,
+    val installSource: String = "",
+    val installedAtMillis: Long = 0L,
+    val badgeText: String? = null,
+    val hasAction: Boolean = false
 )
 
 data class PendingExtensionInstallPrompt(
@@ -282,5 +358,54 @@ data class PendingExtensionInstallPrompt(
     val name: String,
     val version: String,
     val permissions: List<String>,
+    val downloadUrl: String? = null,
     val onRespond: (allow: Boolean, allowPrivate: Boolean) -> Unit
+)
+
+data class RufoxCookieItem(
+    val name: String,
+    val value: String,
+    val domain: String,
+    val path: String,
+    val secure: Boolean,
+    val httpOnly: Boolean,
+    val sameSite: String,
+    val session: Boolean,
+    val expirationDate: Double,
+    val storeId: String,
+    val firstPartyDomain: String = "",
+    val partitionTopLevelSite: String = ""
+)
+
+data class DomainCookieGroup(
+    val host: String,
+    val cookies: List<RufoxCookieItem>
+)
+
+enum class GeckoPrefKind {
+    BOOL,
+    INT_CHOICE
+}
+
+data class GeckoPrefChoice(
+    val value: Int,
+    val label: String
+)
+
+data class GeckoPrefSpec(
+    val key: String,
+    val section: String,
+    val title: String,
+    val summary: String,
+    val kind: GeckoPrefKind,
+    val defaultBool: Boolean = false,
+    val defaultInt: Int = 0,
+    val choices: List<GeckoPrefChoice> = emptyList()
+)
+
+data class GeckoPrefState(
+    val spec: GeckoPrefSpec,
+    val boolValue: Boolean = spec.defaultBool,
+    val intValue: Int = spec.defaultInt,
+    val isModified: Boolean = false
 )

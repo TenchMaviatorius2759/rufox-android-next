@@ -145,6 +145,7 @@ fun RufoxSegmentedRow(
     subtitle: String? = null,
     shape: Shape = RufoxShapes.Card,
     icon: ImageVector? = null,
+    leadingContent: (@Composable () -> Unit)? = null,
     iconTint: Color = MaterialTheme.colorScheme.primary,
     iconBackground: Color = LocalRufoxColors.current.primarySoft,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
@@ -179,7 +180,17 @@ fun RufoxSegmentedRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (icon != null) {
+        if (leadingContent != null) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(iconBackground),
+                contentAlignment = Alignment.Center
+            ) {
+                leadingContent()
+            }
+        } else if (icon != null) {
             Box(
                 modifier = Modifier
                     .size(36.dp)
@@ -467,7 +478,7 @@ fun RufoxPillButton(
     val bg = when {
         danger -> ext.dangerSoft
         primary -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.surfaceContainer
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
     val fg = when {
         danger -> ext.danger

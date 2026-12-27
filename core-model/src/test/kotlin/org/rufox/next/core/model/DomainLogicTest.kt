@@ -67,5 +67,11 @@ class DomainLogicTest {
             "rufox-container-bank",
             RufoxUrlResolver.findAutoContainerId("https://online.sberbank.ru", RufoxDefaults.containers)
         )
+        assertEquals(DnsMode.OFF, BrowserSettings().dns.mode)
+        assertEquals(TrackingProtectionLevel.STANDARD, BrowserSettings().trackingLevel)
+        assertTrue(RufoxUrlResolver.isSafeExtensionPageUrl("moz-extension://1234/options.html"))
+        assertFalse(RufoxUrlResolver.isSafeNavigableUrl("moz-extension://1234/options.html"))
+        assertTrue(RufoxGeckoPrefsCatalog.specs.size >= 15)
+        assertTrue(RufoxGeckoPrefsCatalog.telemetryKeys.isNotEmpty())
     }
 }

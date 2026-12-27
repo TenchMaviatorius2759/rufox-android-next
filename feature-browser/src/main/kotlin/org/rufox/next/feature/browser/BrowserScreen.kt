@@ -5,7 +5,6 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -74,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import org.mozilla.geckoview.GeckoSession
 import org.rufox.next.core.design.LocalRufoxColors
 import org.rufox.next.core.design.RufoxHaptics
+import org.rufox.next.core.design.RufoxTabCountIcon
 import org.rufox.next.core.gecko.RufoxGeckoSurface
 import org.rufox.next.core.model.RufoxContainer
 import org.rufox.next.core.model.RufoxTab
@@ -572,18 +572,10 @@ private fun BrowserNavRow(
                 },
             contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .size(22.dp)
-                    .border(1.8.dp, MaterialTheme.colorScheme.onSurface, RoundedCornerShape(7.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = tabCount.coerceAtMost(99).toString(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
+            RufoxTabCountIcon(
+                count = tabCount,
+                tint = MaterialTheme.colorScheme.onSurface
+            )
         }
 
         Box(

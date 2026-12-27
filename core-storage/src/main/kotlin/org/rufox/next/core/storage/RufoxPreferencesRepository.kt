@@ -9,7 +9,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import org.rufox.next.core.model.BackupExportSelection
+import org.rufox.next.core.model.BookmarkFolder
 import org.rufox.next.core.model.BrowserSettings
+import org.rufox.next.core.model.DnsMode
+import org.rufox.next.core.model.DownloadStatus
+import org.rufox.next.core.model.ExtensionMetaRecord
 import org.rufox.next.core.model.HomeFolder
 import org.rufox.next.core.model.HomeShortcut
 import org.rufox.next.core.model.PersistedSessionState
@@ -17,7 +22,9 @@ import org.rufox.next.core.model.RufoxBackupPayload
 import org.rufox.next.core.model.RufoxBookmark
 import org.rufox.next.core.model.RufoxContainer
 import org.rufox.next.core.model.RufoxDefaults
+import org.rufox.next.core.model.RufoxDownloadItem
 import org.rufox.next.core.model.RufoxHistoryItem
+import org.rufox.next.core.model.TrackingProtectionLevel
 
 private val Context.rufoxDataStore by preferencesDataStore(name = "rufox_next_store")
 
@@ -26,8 +33,11 @@ data class StoredBrowserData(
     val containers: List<RufoxContainer> = RufoxDefaults.containers,
     val homeFolders: List<HomeFolder> = RufoxDefaults.homeFolders,
     val homeShortcuts: List<HomeShortcut> = RufoxDefaults.homeShortcuts,
+    val bookmarkFolders: List<BookmarkFolder> = emptyList(),
     val bookmarks: List<RufoxBookmark> = emptyList(),
     val history: List<RufoxHistoryItem> = emptyList(),
+    val downloads: List<RufoxDownloadItem> = emptyList(),
+    val extensionMeta: List<ExtensionMetaRecord> = emptyList(),
     val savedSession: PersistedSessionState = PersistedSessionState(),
     val isLoaded: Boolean = false
 )
@@ -42,20 +52,57 @@ class RufoxPreferencesRepository(private val context: Context) {
     private val keyContainers = stringPreferencesKey("containers_json")
     private val keyFolders = stringPreferencesKey("home_folders_json")
     private val keyShortcuts = stringPreferencesKey("home_shortcuts_json")
+    private val keyBookmarkFolders = stringPreferencesKey("bookmark_folders_json")
     private val keyBookmarks = stringPreferencesKey("bookmarks_json")
     private val keyHistory = stringPreferencesKey("history_json")
+    private val keyDownloads = stringPreferencesKey("downloads_json")
+    private val keyExtensionMeta = stringPreferencesKey("extension_meta_json")
     private val keySession = stringPreferencesKey("session_json")
 
     val data: Flow<StoredBrowserData> = context.rufoxDataStore.data.map { prefs ->
+        val rawSettings = decodeOrDefault<BrowserSettings>(prefs, keySettings, BrowserSettings())
+        val migrated = migrateSettings(rawSettings)
         StoredBrowserData(
-            settings = decodeOrDefault<BrowserSettings>(prefs, keySettings, BrowserSettings()),
+            settings = migrated,
             containers = decodeOrDefault<List<RufoxContainer>>(prefs, keyContainers, RufoxDefaults.containers),
             homeFolders = decodeOrDefault<List<HomeFolder>>(prefs, keyFolders, RufoxDefaults.homeFolders),
             homeShortcuts = decodeOrDefault<List<HomeShortcut>>(prefs, keyShortcuts, RufoxDefaults.homeShortcuts),
+            bookmarkFolders = decodeOrDefault<List<BookmarkFolder>>(prefs, keyBookmarkFolders, emptyList()),
             bookmarks = decodeOrDefault<List<RufoxBookmark>>(prefs, keyBookmarks, emptyList()),
             history = decodeOrDefault<List<RufoxHistoryItem>>(prefs, keyHistory, emptyList()),
+            downloads = decodeOrDefault<List<RufoxDownloadItem>>(prefs, keyDownloads, emptyList()),
+            extensionMeta = decodeOrDefault<List<ExtensionMetaRecord>>(prefs, keyExtensionMeta, emptyList()),
             savedSession = decodeOrDefault<PersistedSessionState>(prefs, keySession, PersistedSessionState()),
             isLoaded = true
+        )
+    }
+
+    suspend fun ensureSchemaMigrated() {
+        context.rufoxDataStore.edit { prefs ->
+            val raw = prefs[keySettings] ?: return@edit
+            val decoded = runCatching { json.decodeFromString<BrowserSettings>(raw) }.getOrNull() ?: return@edit
+            if (decoded.settingsSchemaVersion < 2) {
+                prefs[keySettings] = json.encodeToString(migrateSettings(decoded))
+            }
+        }
+    }
+
+    private fun migrateSettings(settings: BrowserSettings): BrowserSettings {
+        if (settings.settingsSchemaVersion >= 2) return settings
+        val fixedDns = if (settings.dns.mode == DnsMode.AUTO) {
+            settings.dns.copy(mode = DnsMode.OFF)
+        } else {
+            settings.dns
+        }
+        val fixedTracking = if (settings.trackingLevel == TrackingProtectionLevel.STRICT) {
+            TrackingProtectionLevel.STANDARD
+        } else {
+            settings.trackingLevel
+        }
+        return settings.copy(
+            settingsSchemaVersion = 2,
+            dns = fixedDns,
+            trackingLevel = fixedTracking
         )
     }
 
@@ -77,8 +124,8 @@ class RufoxPreferencesRepository(private val context: Context) {
 
     suspend fun updateSettings(transform: (BrowserSettings) -> BrowserSettings) {
         context.rufoxDataStore.edit { prefs ->
-            val current = decodeOrDefault<BrowserSettings>(prefs, keySettings, BrowserSettings())
-            prefs[keySettings] = json.encodeToString(transform(current))
+            val current = migrateSettings(decodeOrDefault<BrowserSettings>(prefs, keySettings, BrowserSettings()))
+            prefs[keySettings] = json.encodeToString(transform(current).copy(settingsSchemaVersion = 2))
         }
     }
 
@@ -108,6 +155,18 @@ class RufoxPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun updateBookmarksAndFolders(
+        transformFolders: (List<BookmarkFolder>) -> List<BookmarkFolder>,
+        transformBookmarks: (List<RufoxBookmark>) -> List<RufoxBookmark>
+    ) {
+        context.rufoxDataStore.edit { prefs ->
+            val curFolders = decodeOrDefault<List<BookmarkFolder>>(prefs, keyBookmarkFolders, emptyList())
+            val curBookmarks = decodeOrDefault<List<RufoxBookmark>>(prefs, keyBookmarks, emptyList())
+            prefs[keyBookmarkFolders] = json.encodeToString(transformFolders(curFolders))
+            prefs[keyBookmarks] = json.encodeToString(transformBookmarks(curBookmarks))
+        }
+    }
+
     suspend fun addHistoryEntry(item: RufoxHistoryItem) {
         if (item.url.isBlank() || item.url.startsWith("about:")) return
         context.rufoxDataStore.edit { prefs ->
@@ -130,26 +189,88 @@ class RufoxPreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun applyBackupImport(payload: RufoxBackupPayload) {
+    suspend fun upsertDownload(item: RufoxDownloadItem) {
         context.rufoxDataStore.edit { prefs ->
-            payload.settings?.let { prefs[keySettings] = json.encodeToString(it) }
-            if (payload.containers.isNotEmpty()) {
-                prefs[keyContainers] = json.encodeToString(payload.containers)
+            val current = decodeOrDefault<List<RufoxDownloadItem>>(prefs, keyDownloads, emptyList())
+            val filtered = current.filterNot { it.id == item.id }
+            val updated = (listOf(item) + filtered).take(200)
+            prefs[keyDownloads] = json.encodeToString(updated)
+        }
+    }
+
+    suspend fun removeDownload(id: String) {
+        context.rufoxDataStore.edit { prefs ->
+            val current = decodeOrDefault<List<RufoxDownloadItem>>(prefs, keyDownloads, emptyList())
+            prefs[keyDownloads] = json.encodeToString(current.filterNot { it.id == id })
+        }
+    }
+
+    suspend fun clearFinishedDownloads() {
+        context.rufoxDataStore.edit { prefs ->
+            val current = decodeOrDefault<List<RufoxDownloadItem>>(prefs, keyDownloads, emptyList())
+            prefs[keyDownloads] = json.encodeToString(current.filter { it.status == DownloadStatus.IN_PROGRESS })
+        }
+    }
+
+    suspend fun recordExtensionMeta(record: ExtensionMetaRecord) {
+        context.rufoxDataStore.edit { prefs ->
+            val current = decodeOrDefault<List<ExtensionMetaRecord>>(prefs, keyExtensionMeta, emptyList())
+            val updated = listOf(record) + current.filterNot { it.id == record.id }
+            prefs[keyExtensionMeta] = json.encodeToString(updated)
+        }
+    }
+
+    suspend fun removeExtensionMeta(extensionId: String) {
+        context.rufoxDataStore.edit { prefs ->
+            val current = decodeOrDefault<List<ExtensionMetaRecord>>(prefs, keyExtensionMeta, emptyList())
+            prefs[keyExtensionMeta] = json.encodeToString(current.filterNot { it.id == extensionId })
+        }
+    }
+
+    suspend fun applyBackupImport(
+        payload: RufoxBackupPayload,
+        selection: BackupExportSelection = BackupExportSelection(includeHistory = payload.history.isNotEmpty())
+    ) {
+        context.rufoxDataStore.edit { prefs ->
+            if (selection.includeSettings) {
+                payload.settings?.let { prefs[keySettings] = json.encodeToString(migrateSettings(it)) }
             }
-            val existingFolders = decodeOrDefault<List<HomeFolder>>(prefs, keyFolders, RufoxDefaults.homeFolders)
-            val folderNames = existingFolders.map { it.name.lowercase() }.toMutableSet()
-            val mergedFolders = existingFolders + payload.homeFolders.filter { folderNames.add(it.name.lowercase()) }
-            prefs[keyFolders] = json.encodeToString(mergedFolders)
+            if (selection.includeContainers && payload.containers.isNotEmpty()) {
+                val existingContainers = decodeOrDefault<List<RufoxContainer>>(prefs, keyContainers, RufoxDefaults.containers)
+                val existingIds = existingContainers.map { it.id }.toMutableSet()
+                val mergedContainers = existingContainers + payload.containers.filter { existingIds.add(it.id) }
+                prefs[keyContainers] = json.encodeToString(mergedContainers)
+            }
+            if (selection.includeHome) {
+                val existingFolders = decodeOrDefault<List<HomeFolder>>(prefs, keyFolders, RufoxDefaults.homeFolders)
+                val folderNames = existingFolders.map { it.name.lowercase() }.toMutableSet()
+                val mergedFolders = existingFolders + payload.homeFolders.filter { folderNames.add(it.name.lowercase()) }
+                prefs[keyFolders] = json.encodeToString(mergedFolders)
 
-            val existingShortcuts = decodeOrDefault<List<HomeShortcut>>(prefs, keyShortcuts, RufoxDefaults.homeShortcuts)
-            val shortcutUrls = existingShortcuts.map { it.url }.toMutableSet()
-            val mergedShortcuts = existingShortcuts + payload.homeShortcuts.filter { shortcutUrls.add(it.url) }
-            prefs[keyShortcuts] = json.encodeToString(mergedShortcuts)
+                val existingShortcuts = decodeOrDefault<List<HomeShortcut>>(prefs, keyShortcuts, RufoxDefaults.homeShortcuts)
+                val shortcutUrls = existingShortcuts.map { it.url }.toMutableSet()
+                val mergedShortcuts = existingShortcuts + payload.homeShortcuts.filter { shortcutUrls.add(it.url) }
+                prefs[keyShortcuts] = json.encodeToString(mergedShortcuts)
+            }
+            if (selection.includeBookmarks) {
+                val existingBmFolders = decodeOrDefault<List<BookmarkFolder>>(prefs, keyBookmarkFolders, emptyList())
+                val bmFolderNames = existingBmFolders.map { it.name.lowercase() }.toMutableSet()
+                val mergedBmFolders = existingBmFolders + payload.bookmarkFolders.filter { bmFolderNames.add(it.name.lowercase()) }
+                prefs[keyBookmarkFolders] = json.encodeToString(mergedBmFolders)
 
-            val existingBookmarks = decodeOrDefault<List<RufoxBookmark>>(prefs, keyBookmarks, emptyList())
-            val bookmarkUrls = existingBookmarks.map { it.url }.toMutableSet()
-            val mergedBookmarks = existingBookmarks + payload.bookmarks.filter { bookmarkUrls.add(it.url) }
-            prefs[keyBookmarks] = json.encodeToString(mergedBookmarks)
+                val existingBookmarks = decodeOrDefault<List<RufoxBookmark>>(prefs, keyBookmarks, emptyList())
+                val bookmarkUrls = existingBookmarks.map { it.url }.toMutableSet()
+                val mergedBookmarks = existingBookmarks + payload.bookmarks.filter { bookmarkUrls.add(it.url) }
+                prefs[keyBookmarks] = json.encodeToString(mergedBookmarks)
+            }
+            if (selection.includeHistory && payload.history.isNotEmpty()) {
+                val existingHistory = decodeOrDefault<List<RufoxHistoryItem>>(prefs, keyHistory, emptyList())
+                val seen = existingHistory.map { it.url to it.contextId }.toMutableSet()
+                val mergedHistory = (existingHistory + payload.history.filter { seen.add(it.url to it.contextId) })
+                    .sortedByDescending { it.visitedAt }
+                    .take(500)
+                prefs[keyHistory] = json.encodeToString(mergedHistory)
+            }
         }
     }
 

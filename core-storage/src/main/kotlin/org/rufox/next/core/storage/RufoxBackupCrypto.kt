@@ -3,11 +3,14 @@ package org.rufox.next.core.storage
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import org.rufox.next.core.model.BookmarkFolder
 import org.rufox.next.core.model.HomeFolder
 import org.rufox.next.core.model.HomeShortcut
 import org.rufox.next.core.model.ImportPreviewStats
 import org.rufox.next.core.model.RufoxBackupPayload
 import org.rufox.next.core.model.RufoxBookmark
+import org.rufox.next.core.model.RufoxContainer
+import org.rufox.next.core.model.RufoxHistoryItem
 import org.rufox.next.core.model.RufoxUrlResolver
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
@@ -101,21 +104,36 @@ object RufoxBackupCrypto {
         incoming: RufoxBackupPayload,
         existingBookmarks: List<RufoxBookmark>,
         existingFolders: List<HomeFolder>,
-        existingShortcuts: List<HomeShortcut>
+        existingShortcuts: List<HomeShortcut>,
+        existingBookmarkFolders: List<BookmarkFolder> = emptyList(),
+        existingContainers: List<RufoxContainer> = emptyList(),
+        existingHistory: List<RufoxHistoryItem> = emptyList()
     ): ImportPreviewStats {
         val existingBookmarkUrls = existingBookmarks.map { it.url }.toSet()
+        val existingBmFolderNames = existingBookmarkFolders.map { it.name.lowercase() }.toSet()
         val existingFolderNames = existingFolders.map { it.name.lowercase() }.toSet()
         val existingShortcutUrls = existingShortcuts.map { it.url }.toSet()
+        val existingContainerIds = existingContainers.map { it.id }.toSet()
+        val existingHistoryKeys = existingHistory.map { it.url to it.contextId }.toSet()
+
         val newBm = incoming.bookmarks.count { it.url !in existingBookmarkUrls }
         val dupBm = incoming.bookmarks.size - newBm
+        val newBmFolders = incoming.bookmarkFolders.count { it.name.lowercase() !in existingBmFolderNames }
         val newFolders = incoming.homeFolders.count { it.name.lowercase() !in existingFolderNames }
         val newSc = incoming.homeShortcuts.count { it.url !in existingShortcutUrls }
         val dupSc = incoming.homeShortcuts.size - newSc
+        val newContainers = incoming.containers.count { it.id !in existingContainerIds }
+        val newHistory = incoming.history.count { (it.url to it.contextId) !in existingHistoryKeys }
+        val dupHistory = incoming.history.size - newHistory
+
         return ImportPreviewStats(
             newBookmarks = newBm,
+            newBookmarkFolders = newBmFolders,
             newFolders = newFolders,
             newShortcuts = newSc,
-            duplicatesSkipped = dupBm + dupSc,
+            newContainers = newContainers,
+            newHistory = newHistory,
+            duplicatesSkipped = dupBm + dupSc + dupHistory,
             includesSettings = incoming.settings != null
         )
     }
@@ -123,7 +141,8 @@ object RufoxBackupCrypto {
     private fun sanitizePayload(payload: RufoxBackupPayload): RufoxBackupPayload {
         return payload.copy(
             bookmarks = payload.bookmarks.filter { RufoxUrlResolver.isSafeNavigableUrl(it.url) },
-            homeShortcuts = payload.homeShortcuts.filter { RufoxUrlResolver.isSafeNavigableUrl(it.url) }
+            homeShortcuts = payload.homeShortcuts.filter { RufoxUrlResolver.isSafeNavigableUrl(it.url) },
+            history = payload.history.filter { RufoxUrlResolver.isSafeNavigableUrl(it.url) }
         )
     }
 

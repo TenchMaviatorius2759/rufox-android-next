@@ -9,11 +9,16 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
+import org.rufox.next.core.gecko.PendingDownloadRequest
+import org.rufox.next.core.gecko.RufoxCookieBridge
+import org.rufox.next.core.gecko.RufoxDarkModeBridge
+import org.rufox.next.core.gecko.RufoxGeckoPrefsBridge
 import org.rufox.next.core.gecko.RufoxGeckoRuntime
 import org.rufox.next.core.gecko.RufoxTabController
 import org.rufox.next.core.model.BrowserSettings
@@ -21,11 +26,13 @@ import org.rufox.next.core.model.ContextMenuData
 import org.rufox.next.core.model.PendingExtensionInstallPrompt
 import org.rufox.next.core.model.RufoxHistoryItem
 import org.rufox.next.core.model.ThemeMode
+import org.rufox.next.core.storage.RufoxDownloadManager
 import org.rufox.next.core.storage.RufoxPreferencesRepository
 import org.rufox.next.core.storage.StoredBrowserData
 
 class MainActivity : ComponentActivity() {
     private lateinit var repository: RufoxPreferencesRepository
+    private lateinit var downloadManager: RufoxDownloadManager
     private lateinit var tabController: RufoxTabController
 
     @Volatile
@@ -35,6 +42,9 @@ class MainActivity : ComponentActivity() {
     private var launchAction by mutableStateOf<String?>(null)
     private var pendingContextMenu by mutableStateOf<ContextMenuData?>(null)
     private var pendingExtensionPrompt by mutableStateOf<PendingExtensionInstallPrompt?>(null)
+    private var pendingDownload by mutableStateOf<PendingDownloadRequest?>(null)
+    private var extensionsRevision by mutableIntStateOf(0)
+    private var popupRouteRequest by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -42,6 +52,7 @@ class MainActivity : ComponentActivity() {
         window.decorView.setBackgroundColor(Color.parseColor("#15141A"))
 
         repository = RufoxPreferencesRepository(applicationContext)
+        downloadManager = RufoxDownloadManager(applicationContext, repository, lifecycleScope)
         val runtime = RufoxGeckoRuntime.getOrCreate(applicationContext, BrowserSettings())
         RufoxGeckoRuntime.registerExtensionPromptDelegate(runtime) { prompt ->
             pendingExtensionPrompt = prompt
@@ -64,10 +75,35 @@ class MainActivity : ComponentActivity() {
             onContextMenu = { data ->
                 pendingContextMenu = data
             },
+            onExternalDownload = { req ->
+                val cfg = currentSettings.downloads
+                if (cfg.externalManager) {
+                    runCatching { req.body?.close() }
+                    downloadManager.handoffExternalManager(req.url, req.mimeType)
+                } else if (cfg.askBeforeDownload) {
+                    runCatching { pendingDownload?.body?.close() }
+                    pendingDownload = req
+                } else {
+                    downloadManager.enqueueStreamDownload(
+                        url = req.url,
+                        fileName = req.fileName,
+                        mimeType = req.mimeType,
+                        totalBytes = req.totalBytes,
+                        body = req.body
+                    )
+                }
+            },
             onPersistSession = { session ->
                 lifecycleScope.launch {
                     repository.saveSession(session)
                 }
+            }
+        )
+        RufoxGeckoRuntime.setExtensionActionCallbacks(
+            onBadgeUpdated = { extensionsRevision += 1 },
+            onCreatePopupSession = { title ->
+                popupRouteRequest += 1
+                tabController.createUnopenedExtensionPopupTab(title)
             }
         )
 
@@ -76,6 +112,12 @@ class MainActivity : ComponentActivity() {
         setContent {
             val stored by repository.data.collectAsStateWithLifecycle(initialValue = StoredBrowserData())
             val engineState by tabController.state.collectAsStateWithLifecycle()
+
+            LaunchedEffect(Unit) {
+                repository.ensureSchemaMigrated()
+                RufoxGeckoPrefsBridge.enforceZeroTelemetry()
+                RufoxCookieBridge.ensureInstalled(runtime)
+            }
 
             LaunchedEffect(stored.settings) {
                 currentSettings = stored.settings
@@ -86,6 +128,7 @@ class MainActivity : ComponentActivity() {
                 }
                 window.decorView.setBackgroundColor(Color.parseColor(bgHex))
                 RufoxGeckoRuntime.applyRuntimeSettings(runtime, stored.settings)
+                RufoxDarkModeBridge.syncSettings(runtime, stored.settings)
                 tabController.applyTrackingForActiveTab(reload = false)
             }
 
@@ -100,15 +143,25 @@ class MainActivity : ComponentActivity() {
                 stored = stored,
                 engineState = engineState,
                 repository = repository,
+                downloadManager = downloadManager,
                 tabController = tabController,
                 pendingExternalUrl = pendingExternalUrl,
                 launchAction = launchAction,
                 contextMenuData = pendingContextMenu,
                 extensionPrompt = pendingExtensionPrompt,
+                pendingDownload = pendingDownload,
+                extensionsRevision = extensionsRevision,
+                popupRouteRequest = popupRouteRequest,
                 onClearExternalUrl = { pendingExternalUrl = null },
                 onClearLaunchAction = { launchAction = null },
                 onClearContextMenu = { pendingContextMenu = null },
                 onClearExtensionPrompt = { pendingExtensionPrompt = null },
+                onClearPendingDownload = { closeStream ->
+                    if (closeStream) {
+                        runCatching { pendingDownload?.body?.close() }
+                    }
+                    pendingDownload = null
+                },
                 onUpdateSecureScreen = { secure ->
                     if (secure) {
                         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -134,6 +187,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        runCatching { pendingDownload?.body?.close() }
         if (isFinishing && ::tabController.isInitialized) {
             tabController.releaseAll()
         }

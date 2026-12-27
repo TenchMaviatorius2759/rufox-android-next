@@ -4,11 +4,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.rufox.next.core.model.BookmarkFolder
 import org.rufox.next.core.model.BrowserSettings
 import org.rufox.next.core.model.HomeFolder
 import org.rufox.next.core.model.HomeShortcut
 import org.rufox.next.core.model.RufoxBackupPayload
 import org.rufox.next.core.model.RufoxBookmark
+import org.rufox.next.core.model.RufoxHistoryItem
 
 class RufoxBackupCryptoTest {
     @Test
@@ -74,5 +76,28 @@ class RufoxBackupCryptoTest {
         assertEquals("https://github.com", restored.bookmarks[0].url)
         assertEquals(1, restored.homeShortcuts.size)
         assertEquals("https://habr.com", restored.homeShortcuts[0].url)
+    }
+
+    @Test
+    fun importPreviewCountsBookmarkFoldersAndHistory() {
+        val incoming = RufoxBackupPayload(
+            exportedAtMillis = 1L,
+            bookmarkFolders = listOf(BookmarkFolder("bf1", "Dev")),
+            history = listOf(
+                RufoxHistoryItem("https://github.com", "GitHub", 100L),
+                RufoxHistoryItem("javascript:alert(1)", "Bad", 200L)
+            )
+        )
+        val raw = RufoxBackupCrypto.exportToJson(incoming, null)
+        val restored = RufoxBackupCrypto.importFromJson(raw, null)
+        assertEquals(1, restored.history.size)
+        val stats = RufoxBackupCrypto.computeImportPreview(
+            incoming = restored,
+            existingBookmarks = emptyList(),
+            existingFolders = emptyList(),
+            existingShortcuts = emptyList()
+        )
+        assertEquals(1, stats.newBookmarkFolders)
+        assertEquals(1, stats.newHistory)
     }
 }

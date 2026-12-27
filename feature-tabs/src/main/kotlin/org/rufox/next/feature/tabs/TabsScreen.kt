@@ -34,9 +34,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -59,7 +57,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -73,11 +70,13 @@ import org.rufox.next.core.design.LocalRufoxColors
 import org.rufox.next.core.design.RufoxCircleButton
 import org.rufox.next.core.design.RufoxFaviconIcon
 import org.rufox.next.core.design.RufoxHaptics
+import org.rufox.next.core.design.RufoxIcons
 import org.rufox.next.core.design.RufoxMotion
 import org.rufox.next.core.design.RufoxPillButton
 import org.rufox.next.core.design.RufoxSegmentedGroup
 import org.rufox.next.core.design.RufoxSegmentedRow
 import org.rufox.next.core.design.RufoxShapes
+import org.rufox.next.core.design.RufoxTabCountIcon
 import org.rufox.next.core.model.RufoxContainer
 import org.rufox.next.core.model.RufoxTab
 import org.rufox.next.core.model.RufoxTabGroup
@@ -218,45 +217,76 @@ fun TabsScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(56.dp)
+                    .height(52.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.surfaceContainerLowest)
                     .padding(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                PageSwitcherSegment(
-                    icon = Icons.Rounded.Language,
-                    count = normalTabs.size,
-                    label = "Обычные",
+                PageSwitcherPill(
                     selected = activePage == TabsPage.NORMAL,
                     onClick = {
                         RufoxHaptics.tap(view, hapticsEnabled)
                         onSelectPage(TabsPage.NORMAL)
                     },
                     modifier = Modifier.weight(1f)
-                )
-                PageSwitcherSegment(
-                    icon = Icons.Rounded.Security,
-                    count = incognitoTabs.size,
-                    label = "Инкогнито",
+                ) { fg ->
+                    RufoxTabCountIcon(count = normalTabs.size, tint = fg, size = 21.dp)
+                }
+                PageSwitcherPill(
                     selected = activePage == TabsPage.INCOGNITO,
                     onClick = {
                         RufoxHaptics.tap(view, hapticsEnabled)
                         onSelectPage(TabsPage.INCOGNITO)
                     },
                     modifier = Modifier.weight(1f)
-                )
-                PageSwitcherSegment(
-                    icon = Icons.Rounded.GridView,
-                    count = containerTabs.size,
-                    label = "Контейнеры",
+                ) { fg ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = RufoxIcons.IncognitoMask,
+                            contentDescription = "Инкогнито",
+                            tint = fg,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        if (incognitoTabs.isNotEmpty()) {
+                            Text(
+                                text = incognitoTabs.size.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = fg
+                            )
+                        }
+                    }
+                }
+                PageSwitcherPill(
                     selected = activePage == TabsPage.CONTAINERS,
                     onClick = {
                         RufoxHaptics.tap(view, hapticsEnabled)
                         onSelectPage(TabsPage.CONTAINERS)
                     },
                     modifier = Modifier.weight(1f)
-                )
+                ) { fg ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = RufoxIcons.Container,
+                            contentDescription = "Контейнеры",
+                            tint = fg,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        if (containerTabs.isNotEmpty()) {
+                            Text(
+                                text = containerTabs.size.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = fg
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -457,6 +487,7 @@ fun SideTabDrawerOverlay(
                                 )
                             }
 
+                            val normalCount = remember(tabs) { tabs.count { !it.isPrivate && it.contextId == null } }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -466,28 +497,36 @@ fun SideTabDrawerOverlay(
                                     .padding(3.dp),
                                 horizontalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
-                                listOf(
-                                    TabsPage.NORMAL to Icons.Rounded.Language,
-                                    TabsPage.INCOGNITO to Icons.Rounded.Security,
-                                    TabsPage.CONTAINERS to Icons.Rounded.GridView
-                                ).forEach { (page, icon) ->
-                                    val selected = drawerPage == page
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight()
-                                            .clip(CircleShape)
-                                            .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
-                                            .clickable { drawerPage = page },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = icon,
-                                            contentDescription = null,
-                                            tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
+                                PageSwitcherPill(
+                                    selected = drawerPage == TabsPage.NORMAL,
+                                    onClick = { drawerPage = TabsPage.NORMAL },
+                                    modifier = Modifier.weight(1f)
+                                ) { fg ->
+                                    RufoxTabCountIcon(count = normalCount, tint = fg, size = 19.dp)
+                                }
+                                PageSwitcherPill(
+                                    selected = drawerPage == TabsPage.INCOGNITO,
+                                    onClick = { drawerPage = TabsPage.INCOGNITO },
+                                    modifier = Modifier.weight(1f)
+                                ) { fg ->
+                                    Icon(
+                                        imageVector = RufoxIcons.IncognitoMask,
+                                        contentDescription = "Инкогнито",
+                                        tint = fg,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                PageSwitcherPill(
+                                    selected = drawerPage == TabsPage.CONTAINERS,
+                                    onClick = { drawerPage = TabsPage.CONTAINERS },
+                                    modifier = Modifier.weight(1f)
+                                ) { fg ->
+                                    Icon(
+                                        imageVector = RufoxIcons.Container,
+                                        contentDescription = "Контейнеры",
+                                        tint = fg,
+                                        modifier = Modifier.size(19.dp)
+                                    )
                                 }
                             }
                         }
@@ -1152,46 +1191,21 @@ private fun TabGridCard(
 }
 
 @Composable
-private fun PageSwitcherSegment(
-    icon: ImageVector,
-    count: Int,
-    label: String,
+private fun PageSwitcherPill(
     selected: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    content: @Composable (tint: Color) -> Unit
 ) {
-    Column(
+    val fg = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+    Box(
         modifier = modifier
             .fillMaxHeight()
             .clip(CircleShape)
             .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(14.dp)
-            )
-            Text(
-                text = count.toString(),
-                style = MaterialTheme.typography.labelSmall,
-                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        content(fg)
     }
 }

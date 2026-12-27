@@ -9,6 +9,7 @@ import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.WebResponse
 import org.rufox.next.core.model.AutoplayPolicy
 import org.rufox.next.core.model.BrowserSettings
 import org.rufox.next.core.model.ContextMenuData
@@ -25,9 +26,21 @@ import org.rufox.next.core.model.TabPartitionLogic
 import org.rufox.next.core.model.TrackingProtectionLevel
 import org.rufox.next.core.model.TranslatorConfig
 import org.rufox.next.core.model.TranslatorProvider
+import java.io.InputStream
+import java.net.URI
+import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 import java.util.UUID
+
+data class PendingDownloadRequest(
+    val url: String,
+    val fileName: String,
+    val mimeType: String,
+    val totalBytes: Long,
+    val body: InputStream?
+)
 
 data class BrowserEngineState(
     val tabs: List<RufoxTab> = emptyList(),
@@ -46,6 +59,7 @@ class RufoxTabController(
     private val settingsProvider: () -> BrowserSettings,
     private val onHistoryVisit: (url: String, title: String, contextId: String?) -> Unit,
     private val onContextMenu: (ContextMenuData) -> Unit,
+    private val onExternalDownload: (PendingDownloadRequest) -> Unit,
     private val onPersistSession: (PersistedSessionState) -> Unit
 ) {
     private val sessions = LinkedHashMap<String, GeckoSession>()
@@ -62,7 +76,8 @@ class RufoxTabController(
         sessions[tabId] = created
         created.open(runtime)
         created.setActive(tabId == _state.value.activeTabId)
-        if (tab.url.isNotBlank() && tab.url != "about:blank" && RufoxUrlResolver.isSafeNavigableUrl(tab.url)) {
+        val canLoad = RufoxUrlResolver.isSafeNavigableUrl(tab.url) || RufoxUrlResolver.isSafeExtensionPageUrl(tab.url)
+        if (tab.url.isNotBlank() && tab.url != "about:blank" && canLoad) {
             created.loadUri(tab.url)
         }
         return created
@@ -89,9 +104,12 @@ class RufoxTabController(
         contextId: String? = null,
         groupId: String? = null,
         desktopMode: Boolean = false,
-        select: Boolean = true
+        select: Boolean = true,
+        allowExtensionUrl: Boolean = false
     ): RufoxTab {
-        val safeUrl = if (RufoxUrlResolver.isSafeNavigableUrl(url)) url else "about:blank"
+        val safe = RufoxUrlResolver.isSafeNavigableUrl(url) ||
+            (allowExtensionUrl && RufoxUrlResolver.isSafeExtensionPageUrl(url))
+        val safeUrl = if (safe) url else "about:blank"
         val tabId = UUID.randomUUID().toString()
         val tab = RufoxTab(
             id = tabId,
@@ -101,7 +119,7 @@ class RufoxTabController(
             contextId = if (isPrivate) null else contextId,
             groupId = groupId,
             isDesktopMode = desktopMode,
-            isSecure = safeUrl.startsWith("https://"),
+            isSecure = safeUrl.startsWith("https://") || safeUrl.startsWith("moz-extension://"),
             createdAt = System.currentTimeMillis()
         )
         val session = createAndAttachSession(tab)
@@ -121,6 +139,30 @@ class RufoxTabController(
         }
         persistCurrent()
         return tab
+    }
+
+    fun createUnopenedExtensionPopupTab(title: String): GeckoSession {
+        val tabId = UUID.randomUUID().toString()
+        val tab = RufoxTab(
+            id = tabId,
+            url = "about:blank",
+            title = title,
+            isPrivate = false,
+            contextId = null,
+            groupId = null,
+            isDesktopMode = false,
+            isSecure = true,
+            createdAt = System.currentTimeMillis()
+        )
+        val session = createAndAttachSession(tab)
+        sessions[tabId] = session
+        _state.update { cur ->
+            cur.copy(
+                tabs = cur.tabs + tab,
+                activeTabId = tabId
+            )
+        }
+        return session
     }
 
     fun selectTab(tabId: String) {
@@ -420,7 +462,7 @@ class RufoxTabController(
         val cur = _state.value
         onPersistSession(
             PersistedSessionState(
-                tabs = cur.tabs.filterNot { it.isPrivate },
+                tabs = cur.tabs.filter { !it.isPrivate && RufoxUrlResolver.isSafeNavigableUrl(it.url) },
                 groups = cur.groups.filterNot { it.isPrivate },
                 activeTabId = cur.activeTabId
             )
@@ -529,6 +571,37 @@ class RufoxTabController(
         }
     }
 
+    private fun extractDownloadFileName(response: WebResponse): String {
+        val disposition = response.headers.entries
+            .firstOrNull { it.key.equals("content-disposition", ignoreCase = true) }
+            ?.value
+        if (!disposition.isNullOrBlank()) {
+            val utf8Match = Regex("filename\\*=UTF-8''([^;\\s]+)", RegexOption.IGNORE_CASE).find(disposition)
+            if (utf8Match != null) {
+                val decoded = runCatching {
+                    URLDecoder.decode(utf8Match.groupValues[1], StandardCharsets.UTF_8.name())
+                }.getOrNull()
+                if (!decoded.isNullOrBlank()) return decoded
+            }
+            val quotedMatch = Regex("filename=\"([^\"]+)\"", RegexOption.IGNORE_CASE).find(disposition)
+            if (quotedMatch != null && quotedMatch.groupValues[1].isNotBlank()) {
+                return quotedMatch.groupValues[1]
+            }
+            val plainMatch = Regex("filename=([^;\\s]+)", RegexOption.IGNORE_CASE).find(disposition)
+            if (plainMatch != null && plainMatch.groupValues[1].isNotBlank()) {
+                return plainMatch.groupValues[1]
+            }
+        }
+        val pathSegment = runCatching {
+            val path = URI(response.uri).path.orEmpty()
+            URLDecoder.decode(path.substringAfterLast('/'), StandardCharsets.UTF_8.name())
+        }.getOrNull()
+        if (!pathSegment.isNullOrBlank() && pathSegment.contains('.')) {
+            return pathSegment
+        }
+        return "download_${System.currentTimeMillis()}.bin"
+    }
+
     private fun createAndAttachSession(tab: RufoxTab): GeckoSession {
         val settingsBuilder = GeckoSessionSettings.Builder()
             .usePrivateMode(tab.isPrivate)
@@ -564,7 +637,7 @@ class RufoxTabController(
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 updateTab(tabId) { it.copy(isLoading = false, progress = if (success) 100 else 0) }
                 val latest = _state.value.tabs.firstOrNull { it.id == tabId }
-                if (latest != null && !latest.isPrivate && success) {
+                if (latest != null && !latest.isPrivate && success && !latest.url.startsWith("moz-extension://")) {
                     onHistoryVisit(latest.url, latest.title, latest.contextId)
                     persistCurrent()
                 }
@@ -587,6 +660,35 @@ class RufoxTabController(
                 if (!title.isNullOrBlank()) {
                     updateTab(tabId) { it.copy(title = title) }
                 }
+            }
+
+            override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+                val uri = response.uri
+                if (!RufoxUrlResolver.isSafeNavigableUrl(uri)) {
+                    runCatching { response.body?.close() }
+                    return
+                }
+                val mime = response.headers.entries
+                    .firstOrNull { it.key.equals("content-type", ignoreCase = true) }
+                    ?.value
+                    ?.substringBefore(';')
+                    ?.trim()
+                    ?.lowercase(Locale.ROOT)
+                    ?: "application/octet-stream"
+                val contentLength = response.headers.entries
+                    .firstOrNull { it.key.equals("content-length", ignoreCase = true) }
+                    ?.value
+                    ?.toLongOrNull()
+                    ?: -1L
+                onExternalDownload(
+                    PendingDownloadRequest(
+                        url = uri,
+                        fileName = extractDownloadFileName(response),
+                        mimeType = mime,
+                        totalBytes = contentLength,
+                        body = response.body
+                    )
+                )
             }
 
             override fun onContextMenu(

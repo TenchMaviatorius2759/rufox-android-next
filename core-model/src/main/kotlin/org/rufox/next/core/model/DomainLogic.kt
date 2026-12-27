@@ -94,6 +94,11 @@ object RufoxUrlResolver {
         return trimmed in allowedAboutPages
     }
 
+    fun isSafeExtensionPageUrl(url: String): Boolean {
+        val trimmed = url.trim().lowercase(Locale.ROOT)
+        return trimmed.startsWith("moz-extension://")
+    }
+
     fun resolveInput(raw: String, engine: SearchEngineConfig): String {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return "about:blank"
@@ -328,4 +333,174 @@ object TabPartitionLogic {
         val usedIds = tabs.mapNotNull { it.groupId }.toSet()
         return groups.filter { it.id in usedIds }
     }
+}
+
+object RufoxGeckoPrefsCatalog {
+    val telemetryKeys: List<String> = listOf(
+        "datareporting.healthreport.uploadEnabled",
+        "toolkit.telemetry.enabled",
+        "toolkit.telemetry.unified",
+        "app.shield.optoutstudies.enabled"
+    )
+
+    val specs: List<GeckoPrefSpec> = listOf(
+        GeckoPrefSpec(
+            key = "privacy.resistFingerprinting",
+            section = "Приватность",
+            title = "Защита от цифрового отпечатка",
+            summary = "Скрывает разрешение экрана, шрифты и часовой пояс (Resist Fingerprinting)",
+            kind = GeckoPrefKind.BOOL,
+            defaultBool = false
+        ),
+        GeckoPrefSpec(
+            key = "network.http.referer.XOriginPolicy",
+            section = "Приватность",
+            title = "Политика Referer между сайтами",
+            summary = "Ограничивает передачу исходного адреса при переходах",
+            kind = GeckoPrefKind.INT_CHOICE,
+            defaultInt = 0,
+            choices = listOf(
+                GeckoPrefChoice(0, "Всегда отправлять"),
+                GeckoPrefChoice(1, "Только базовый домен"),
+                GeckoPrefChoice(2, "Только свой домен")
+            )
+        ),
+        GeckoPrefSpec(
+            key = "network.http.referer.XOriginTrimmingPolicy",
+            section = "Приватность",
+            title = "Обрезка заголовка Referer",
+            summary = "Срезает путь и параметры в межсайтовых переходах",
+            kind = GeckoPrefKind.INT_CHOICE,
+            defaultInt = 2,
+            choices = listOf(
+                GeckoPrefChoice(0, "Полный URL"),
+                GeckoPrefChoice(1, "Схема, хост и порт"),
+                GeckoPrefChoice(2, "Только схема и хост")
+            )
+        ),
+        GeckoPrefSpec(
+            key = "media.peerconnection.ice.default_address_only",
+            section = "Приватность",
+            title = "WebRTC: скрывать локальный IP",
+            summary = "Запрещает утечку локальных адресов через ICE",
+            kind = GeckoPrefKind.BOOL,
+            defaultBool = true
+        ),
+        GeckoPrefSpec(
+            key = "media.peerconnection.enabled",
+            section = "Приватность",
+            title = "WebRTC (аудио/видео звонки)",
+            summary = "Отключение полностью блокирует WebRTC-соединения",
+            kind = GeckoPrefKind.BOOL,
+            defaultBool = true
+        ),
+        GeckoPrefSpec(
+            key = "beacon.enabled",
+            section = "Приватность",
+            title = "Navigator.sendBeacon",
+            summary = "Фоновая отправка аналитики при закрытии вкладки",
+            kind = GeckoPrefKind.BOOL,
+            defaultBool = false
+        ),
+        GeckoPrefSpec(
+            key = "dom.event.clipboardevents.enabled",
+            section = "Приватность",
+            title = "События буфера обмена на сайтах",
+            summary = "Позволяет страницам перехватывать копирование и вставку",
+            kind = GeckoPrefKind.BOOL,
+            defaultBool = true
+        ),
+        GeckoPrefSpec(
+            key = "network.IDN_show_punycode",
+            section = "Безопасность",
+            title = "Показывать Punycode в адресах",
+            summary = "Защита от подмены доменов похожими символами",
+            kind = GeckoPrefKind.BOOL,
+            defaultBool = false
+        ),
+        GeckoPrefSpec(
+            key = "security.tls.version.min",
+            section = "Безопасность",
+            title = "Минимальная версия TLS",
+            summary = "Минимальный протокол шифрования соединений",
+            kind = GeckoPrefKind.INT_CHOICE,
+            defaultInt = 3,
+            choices = listOf(
+                GeckoPrefChoice(3, "TLS 1.2"),
+                GeckoPrefChoice(4, "Только TLS 1.3")
+            )
+        ),
+        GeckoPrefSpec(
+            key = "dom.security.https_first",
+            section = "Безопасность",
+            title = "Приоритет HTTPS (HTTPS-First)",
+            summary = "Пробует HTTPS первым перед переходом на HTTP",
+            kind = GeckoPrefKind.BOOL,
+            defaultBool = true
+        ),
+        GeckoPrefSpec(
+            key = "webgl.disabled",
+            section = "Безопасность",
+            title = "Отключить WebGL",
+            summary = "Снижает поверхность атак и отпечаток видеочипа",
+            kind = GeckoPrefKind.BOOL,
+            defaultBool = false
+        ),
+        GeckoPrefSpec(
+            key = "javascript.options.wasm",
+            section = "Безопасность",
+            title = "WebAssembly (WASM)",
+            summary = "Выполнение скомпилированного кода на страницах",
+            kind = GeckoPrefKind.BOOL,
+            defaultBool = true
+        ),
+        GeckoPrefSpec(
+            key = "network.prefetch-next",
+            section = "Сеть",
+            title = "Предзагрузка ссылок",
+            summary = "Заранее загружает страницы, помеченные сайтом",
+            kind = GeckoPrefKind.BOOL,
+            defaultBool = false
+        ),
+        GeckoPrefSpec(
+            key = "network.dns.disablePrefetch",
+            section = "Сеть",
+            title = "Отключить DNS-предзагрузку",
+            summary = "Не запрашивает IP для ссылок до нажатия",
+            kind = GeckoPrefKind.BOOL,
+            defaultBool = true
+        ),
+        GeckoPrefSpec(
+            key = "network.http.http3.enable",
+            section = "Сеть",
+            title = "HTTP/3 (QUIC)",
+            summary = "Ускоряет загрузку на нестабильных мобильных сетях",
+            kind = GeckoPrefKind.BOOL,
+            defaultBool = true
+        ),
+        GeckoPrefSpec(
+            key = "browser.cache.disk.enable",
+            section = "Сеть",
+            title = "Дисковый кэш",
+            summary = "Ускоряет повторное открытие посещённых сайтов",
+            kind = GeckoPrefKind.BOOL,
+            defaultBool = true
+        ),
+        GeckoPrefSpec(
+            key = "general.smoothScroll",
+            section = "Страницы",
+            title = "Плавная прокрутка Gecko",
+            summary = "Сглаживание прокрутки веб-страниц",
+            kind = GeckoPrefKind.BOOL,
+            defaultBool = true
+        ),
+        GeckoPrefSpec(
+            key = "pdfjs.disabled",
+            section = "Страницы",
+            title = "Отключить встроенный PDF-просмотрщик",
+            summary = "Скачивать PDF вместо открытия внутри браузера",
+            kind = GeckoPrefKind.BOOL,
+            defaultBool = false
+        )
+    )
 }
