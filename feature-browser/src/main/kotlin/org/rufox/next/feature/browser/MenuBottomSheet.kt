@@ -53,6 +53,7 @@ import org.rufox.next.core.design.RufoxSegmentedGroup
 import org.rufox.next.core.design.RufoxSegmentedRow
 import org.rufox.next.core.design.RufoxShapes
 import org.rufox.next.core.design.RufoxStatusPill
+import org.rufox.next.core.design.RufoxSwitchRow
 import org.rufox.next.core.design.StatusTone
 import org.rufox.next.core.model.ContextMenuData
 import org.rufox.next.core.model.RufoxTab
@@ -344,9 +345,11 @@ fun RufoxContextMenuSheet(
 fun RufoxSiteInfoSheet(
     tab: RufoxTab,
     trackingLabel: String,
+    trackingEnabledOnSite: Boolean,
     ministrySummary: String,
     hapticsEnabled: Boolean,
     onDismiss: () -> Unit,
+    onToggleTrackingForSite: (Boolean) -> Unit,
     onOpenPermissions: () -> Unit,
     onOpenMinistry: () -> Unit
 ) {
@@ -395,10 +398,20 @@ fun RufoxSiteInfoSheet(
             }
 
             RufoxSegmentedGroup {
+                RufoxSwitchRow(
+                    title = "Защита от отслеживания на сайте",
+                    subtitle = if (trackingEnabledOnSite) trackingLabel else "Отключена для $host",
+                    checked = trackingEnabledOnSite,
+                    shape = RufoxShapes.segmented(0, 3),
+                    hapticsEnabled = hapticsEnabled,
+                    onCheckedChange = { enabled ->
+                        onToggleTrackingForSite(enabled)
+                        onDismiss()
+                    }
+                )
                 RufoxSegmentedRow(
-                    title = "Защита от отслеживания",
-                    subtitle = trackingLabel,
-                    shape = RufoxShapes.segmented(0, 2),
+                    title = "Разрешения сайтов",
+                    shape = RufoxShapes.segmented(1, 3),
                     showChevron = true,
                     hapticsEnabled = hapticsEnabled,
                     onClick = {
@@ -409,7 +422,7 @@ fun RufoxSiteInfoSheet(
                 RufoxSegmentedRow(
                     title = "Сертификаты Минцифры",
                     subtitle = ministrySummary,
-                    shape = RufoxShapes.segmented(1, 2),
+                    shape = RufoxShapes.segmented(2, 3),
                     showChevron = true,
                     hapticsEnabled = hapticsEnabled,
                     onClick = {

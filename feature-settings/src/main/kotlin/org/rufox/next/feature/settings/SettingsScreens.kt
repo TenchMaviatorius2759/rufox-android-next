@@ -1141,9 +1141,10 @@ fun TrackingProtectionScreen(
     onBack: () -> Unit
 ) {
     val levels = listOf(
-        TrackingProtectionLevel.STANDARD to "Стандартная",
-        TrackingProtectionLevel.STRICT to "Строгая",
-        TrackingProtectionLevel.CUSTOM to "Персональная"
+        Triple(TrackingProtectionLevel.OFF, "Отключена", "Максимальная совместимость с сайтами"),
+        Triple(TrackingProtectionLevel.STANDARD, "Стандартная", "Изоляция cookie и защита от майнеров/отпечатков без ложных блокировок"),
+        Triple(TrackingProtectionLevel.STRICT, "Строгая", "Блокирует трекеры и рекламу; часть сайтов может просить отключить блокировщик"),
+        Triple(TrackingProtectionLevel.CUSTOM, "Персональная", "Базовая защита от трекеров")
     )
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
@@ -1156,10 +1157,11 @@ fun TrackingProtectionScreen(
             item {
                 RufoxSectionLabel(text = "Уровень ETP")
                 RufoxSegmentedGroup {
-                    levels.forEachIndexed { idx, (level, label) ->
+                    levels.forEachIndexed { idx, (level, label, desc) ->
                         val selected = settings.trackingLevel == level
                         RufoxSegmentedRow(
                             title = label,
+                            subtitle = desc,
                             shape = RufoxShapes.segmented(idx, levels.size),
                             hapticsEnabled = settings.hapticsEnabled,
                             onClick = { onUpdateSettings { it.copy(trackingLevel = level) } },
@@ -1183,6 +1185,41 @@ fun TrackingProtectionScreen(
                         hapticsEnabled = settings.hapticsEnabled,
                         onCheckedChange = { v -> onUpdateSettings { it.copy(stripTrackingParams = v) } }
                     )
+                }
+
+                if (settings.trackingProtectionExceptions.isNotEmpty()) {
+                    RufoxSectionLabel(text = "Исключения сайтов (${settings.trackingProtectionExceptions.size})", muted = true)
+                    RufoxSegmentedGroup {
+                        settings.trackingProtectionExceptions.forEachIndexed { idx, domain ->
+                            RufoxSegmentedRow(
+                                title = domain,
+                                shape = RufoxShapes.segmented(idx, settings.trackingProtectionExceptions.size),
+                                hapticsEnabled = settings.hapticsEnabled,
+                                trailing = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                onUpdateSettings { cur ->
+                                                    cur.copy(
+                                                        trackingProtectionExceptions = cur.trackingProtectionExceptions.filterNot { it == domain }
+                                                    )
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Удалить исключение",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }

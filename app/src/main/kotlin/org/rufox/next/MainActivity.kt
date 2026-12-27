@@ -18,7 +18,6 @@ import org.rufox.next.core.gecko.RufoxTabController
 import org.rufox.next.core.model.BrowserSettings
 import org.rufox.next.core.model.ContextMenuData
 import org.rufox.next.core.model.RufoxHistoryItem
-import org.rufox.next.core.model.SitePermissionsConfig
 import org.rufox.next.core.storage.RufoxPreferencesRepository
 import org.rufox.next.core.storage.StoredBrowserData
 
@@ -27,7 +26,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var tabController: RufoxTabController
 
     @Volatile
-    private var currentPermissions: SitePermissionsConfig = SitePermissionsConfig()
+    private var currentSettings: BrowserSettings = BrowserSettings()
 
     private var pendingExternalUrl by mutableStateOf<String?>(null)
     private var launchAction by mutableStateOf<String?>(null)
@@ -41,7 +40,7 @@ class MainActivity : ComponentActivity() {
         val runtime = RufoxGeckoRuntime.getOrCreate(applicationContext, BrowserSettings())
         tabController = RufoxTabController(
             runtime = runtime,
-            sitePermissionsProvider = { currentPermissions },
+            settingsProvider = { currentSettings },
             onHistoryVisit = { url, title, contextId ->
                 lifecycleScope.launch {
                     repository.addHistoryEntry(
@@ -71,8 +70,9 @@ class MainActivity : ComponentActivity() {
             val engineState by tabController.state.collectAsStateWithLifecycle()
 
             LaunchedEffect(stored.settings) {
-                currentPermissions = stored.settings.sitePermissions
+                currentSettings = stored.settings
                 RufoxGeckoRuntime.applyRuntimeSettings(runtime, stored.settings)
+                tabController.applyTrackingForActiveTab(reload = false)
             }
 
             LaunchedEffect(stored.isLoaded) {

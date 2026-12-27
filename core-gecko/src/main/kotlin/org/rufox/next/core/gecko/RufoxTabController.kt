@@ -10,6 +10,7 @@ import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.rufox.next.core.model.AutoplayPolicy
+import org.rufox.next.core.model.BrowserSettings
 import org.rufox.next.core.model.ContextMenuData
 import org.rufox.next.core.model.MinistryCertPolicy
 import org.rufox.next.core.model.PermissionPolicy
@@ -20,8 +21,8 @@ import org.rufox.next.core.model.RufoxTabGroup
 import org.rufox.next.core.model.RufoxTabGroupName
 import org.rufox.next.core.model.RufoxUrlResolver
 import org.rufox.next.core.model.SearchEngineConfig
-import org.rufox.next.core.model.SitePermissionsConfig
 import org.rufox.next.core.model.TabPartitionLogic
+import org.rufox.next.core.model.TrackingProtectionLevel
 import org.rufox.next.core.model.TranslatorConfig
 import org.rufox.next.core.model.TranslatorProvider
 import java.net.URLEncoder
@@ -42,7 +43,7 @@ data class BrowserEngineState(
 
 class RufoxTabController(
     private val runtime: GeckoRuntime,
-    private val sitePermissionsProvider: () -> SitePermissionsConfig,
+    private val settingsProvider: () -> BrowserSettings,
     private val onHistoryVisit: (url: String, title: String, contextId: String?) -> Unit,
     private val onContextMenu: (ContextMenuData) -> Unit,
     private val onPersistSession: (PersistedSessionState) -> Unit
@@ -168,6 +169,15 @@ class RufoxTabController(
         if (active.isLoading) {
             session.stop()
         } else {
+            session.reload()
+        }
+    }
+
+    fun applyTrackingForActiveTab(reload: Boolean, overrideEnabled: Boolean? = null) {
+        val active = _state.value.activeTab ?: return
+        val session = getSession(active.id) ?: return
+        session.settings.setUseTrackingProtection(overrideEnabled ?: isTrackingEnabledForUrl(active.url))
+        if (reload) {
             session.reload()
         }
     }
@@ -456,8 +466,26 @@ class RufoxTabController(
         return session
     }
 
+    private fun isTrackingEnabledForUrl(url: String): Boolean {
+        val settings = settingsProvider()
+        if (settings.trackingLevel == TrackingProtectionLevel.OFF) return false
+        val host = RufoxUrlResolver.extractHost(url)
+        if (host.isEmpty()) return true
+        return settings.trackingProtectionExceptions.none { rule ->
+            val clean = MinistryCertPolicy.normalizeInput(rule)
+            clean.isNotEmpty() && (host == clean || host.endsWith(".$clean"))
+        }
+    }
+
     private fun resolveContentPermission(perm: GeckoSession.PermissionDelegate.ContentPermission): Int {
-        val cfg = sitePermissionsProvider()
+        if (perm.permission == GeckoSession.PermissionDelegate.PERMISSION_TRACKING) {
+            return if (isTrackingEnabledForUrl(perm.uri)) {
+                GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+            } else {
+                GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+            }
+        }
+        val cfg = settingsProvider().sitePermissions
         val host = RufoxUrlResolver.extractHost(perm.uri)
         val isException = host.isNotEmpty() && cfg.exceptions.any { rule ->
             val clean = MinistryCertPolicy.normalizeInput(rule)
@@ -497,7 +525,7 @@ class RufoxTabController(
     private fun createAndAttachSession(tab: RufoxTab): GeckoSession {
         val settingsBuilder = GeckoSessionSettings.Builder()
             .usePrivateMode(tab.isPrivate)
-            .useTrackingProtection(true)
+            .useTrackingProtection(isTrackingEnabledForUrl(tab.url))
             .userAgentMode(
                 if (tab.isDesktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
                 else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
@@ -608,6 +636,7 @@ class RufoxTabController(
                 session: GeckoSession,
                 request: GeckoSession.NavigationDelegate.LoadRequest
             ): GeckoResult<AllowOrDeny> {
+                session.settings.setUseTrackingProtection(isTrackingEnabledForUrl(request.uri))
                 return GeckoResult.fromValue(AllowOrDeny.ALLOW)
             }
 

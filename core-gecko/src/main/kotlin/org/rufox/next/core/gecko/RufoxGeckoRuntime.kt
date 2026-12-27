@@ -44,16 +44,37 @@ object RufoxGeckoRuntime {
             }
         }
         val cb = rs.contentBlocking
-        val strict = settings.trackingLevel == TrackingProtectionLevel.STRICT
-        cb.setEnhancedTrackingProtectionLevel(
-            if (strict) ContentBlocking.EtpLevel.STRICT else ContentBlocking.EtpLevel.DEFAULT
-        )
-        cb.setAntiTracking(
-            if (strict) ContentBlocking.AntiTracking.STRICT else ContentBlocking.AntiTracking.DEFAULT
-        )
+        applyContentBlocking(cb, settings)
+    }
+
+    private fun applyContentBlocking(cb: ContentBlocking.Settings, settings: BrowserSettings) {
+        when (settings.trackingLevel) {
+            TrackingProtectionLevel.OFF -> {
+                cb.setEnhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.NONE)
+                cb.setAntiTracking(ContentBlocking.AntiTracking.NONE)
+                cb.setStrictSocialTrackingProtection(false)
+            }
+            TrackingProtectionLevel.STANDARD -> {
+                cb.setEnhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.DEFAULT)
+                cb.setAntiTracking(
+                    ContentBlocking.AntiTracking.CRYPTOMINING or ContentBlocking.AntiTracking.FINGERPRINTING
+                )
+                cb.setStrictSocialTrackingProtection(false)
+            }
+            TrackingProtectionLevel.CUSTOM -> {
+                cb.setEnhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.DEFAULT)
+                cb.setAntiTracking(ContentBlocking.AntiTracking.DEFAULT)
+                cb.setStrictSocialTrackingProtection(false)
+            }
+            TrackingProtectionLevel.STRICT -> {
+                cb.setEnhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.STRICT)
+                cb.setAntiTracking(ContentBlocking.AntiTracking.STRICT)
+                cb.setStrictSocialTrackingProtection(true)
+            }
+        }
         cb.setCookieBehavior(toCookieBehavior(settings.sitePermissions.crossSiteCookies))
         cb.setCookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
-        cb.setQueryParameterStrippingEnabled(settings.stripTrackingParams)
+        cb.setQueryParameterStrippingEnabled(settings.stripTrackingParams && settings.trackingLevel != TrackingProtectionLevel.OFF)
         cb.setQueryParameterStrippingPrivateBrowsingEnabled(true)
     }
 
@@ -130,19 +151,36 @@ object RufoxGeckoRuntime {
     }
 
     private fun createRuntime(appContext: Context, settings: BrowserSettings): GeckoRuntime {
-        val strict = settings.trackingLevel == TrackingProtectionLevel.STRICT
+        val (etpLevel, antiTracking, strictSocial) = when (settings.trackingLevel) {
+            TrackingProtectionLevel.OFF -> Triple(
+                ContentBlocking.EtpLevel.NONE,
+                ContentBlocking.AntiTracking.NONE,
+                false
+            )
+            TrackingProtectionLevel.STANDARD -> Triple(
+                ContentBlocking.EtpLevel.DEFAULT,
+                ContentBlocking.AntiTracking.CRYPTOMINING or ContentBlocking.AntiTracking.FINGERPRINTING,
+                false
+            )
+            TrackingProtectionLevel.CUSTOM -> Triple(
+                ContentBlocking.EtpLevel.DEFAULT,
+                ContentBlocking.AntiTracking.DEFAULT,
+                false
+            )
+            TrackingProtectionLevel.STRICT -> Triple(
+                ContentBlocking.EtpLevel.STRICT,
+                ContentBlocking.AntiTracking.STRICT,
+                true
+            )
+        }
         val cbSettings = ContentBlocking.Settings.Builder()
-            .antiTracking(
-                if (strict) ContentBlocking.AntiTracking.STRICT else ContentBlocking.AntiTracking.DEFAULT
-            )
-            .enhancedTrackingProtectionLevel(
-                if (strict) ContentBlocking.EtpLevel.STRICT else ContentBlocking.EtpLevel.DEFAULT
-            )
+            .antiTracking(antiTracking)
+            .enhancedTrackingProtectionLevel(etpLevel)
             .cookieBehavior(toCookieBehavior(settings.sitePermissions.crossSiteCookies))
             .cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
             .cookiePurging(true)
-            .strictSocialTrackingProtection(true)
-            .queryParameterStrippingEnabled(settings.stripTrackingParams)
+            .strictSocialTrackingProtection(strictSocial)
+            .queryParameterStrippingEnabled(settings.stripTrackingParams && settings.trackingLevel != TrackingProtectionLevel.OFF)
             .queryParameterStrippingPrivateBrowsingEnabled(true)
             .safeBrowsing(ContentBlocking.SafeBrowsing.NONE)
             .build()

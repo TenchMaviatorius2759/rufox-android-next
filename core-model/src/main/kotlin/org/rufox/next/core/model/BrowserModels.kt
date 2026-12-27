@@ -24,6 +24,7 @@ enum class TabsPage {
 
 @Serializable
 enum class TrackingProtectionLevel {
+    OFF,
     STANDARD,
     STRICT,
     CUSTOM
@@ -114,7 +115,7 @@ data class SitePermissionsConfig(
     val microphone: PermissionPolicy = PermissionPolicy.ASK,
     val notifications: PermissionPolicy = PermissionPolicy.BLOCK,
     val persistentStorage: PermissionPolicy = PermissionPolicy.ASK,
-    val crossSiteCookies: PermissionPolicy = PermissionPolicy.BLOCK,
+    val crossSiteCookies: PermissionPolicy = PermissionPolicy.ASK,
     val drmContent: PermissionPolicy = PermissionPolicy.ASK,
     val deviceAppsAndServices: PermissionPolicy = PermissionPolicy.ASK,
     val localNetworkDevices: PermissionPolicy = PermissionPolicy.BLOCK,
@@ -230,7 +231,8 @@ data class BrowserSettings(
     val collapseToolbarOnScroll: Boolean = true,
     val swipeToolbarToSwitchTabs: Boolean = true,
     val httpsOnly: Boolean = true,
-    val trackingLevel: TrackingProtectionLevel = TrackingProtectionLevel.STRICT,
+    val trackingLevel: TrackingProtectionLevel = TrackingProtectionLevel.STANDARD,
+    val trackingProtectionExceptions: List<String> = emptyList(),
     val stripTrackingParams: Boolean = true,
     val blockIncognitoScreenshots: Boolean = true,
     val askExternalLinkMode: Boolean = true,

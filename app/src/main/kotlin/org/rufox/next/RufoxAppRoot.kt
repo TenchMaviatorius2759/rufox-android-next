@@ -941,16 +941,48 @@ fun RufoxAppRoot(
 
         if (siteInfoOpen && activeTab != null) {
             val trackingLabel = when (stored.settings.trackingLevel) {
+                TrackingProtectionLevel.OFF -> "Отключена"
                 TrackingProtectionLevel.STANDARD -> "Стандартная"
                 TrackingProtectionLevel.STRICT -> "Строгая"
                 TrackingProtectionLevel.CUSTOM -> "Персональная"
             }
+            val currentHost = RufoxUrlResolver.extractHost(activeTab.url)
+            val isException = currentHost.isNotEmpty() && stored.settings.trackingProtectionExceptions.any {
+                MinistryCertPolicy.normalizeInput(it) == currentHost
+            }
+            val trackingOnSite = stored.settings.trackingLevel != TrackingProtectionLevel.OFF && !isException
             RufoxSiteInfoSheet(
                 tab = activeTab,
                 trackingLabel = trackingLabel,
+                trackingEnabledOnSite = trackingOnSite,
                 ministrySummary = MinistryCertPolicy.summary(stored.settings.ministryCert),
                 hapticsEnabled = stored.settings.hapticsEnabled,
                 onDismiss = { siteInfoOpen = false },
+                onToggleTrackingForSite = { enable ->
+                    if (currentHost.isNotEmpty()) {
+                        scope.launch {
+                            repository.updateSettings { cur ->
+                                val nextExceptions = if (enable) {
+                                    cur.trackingProtectionExceptions.filterNot {
+                                        MinistryCertPolicy.normalizeInput(it) == currentHost
+                                    }
+                                } else {
+                                    (cur.trackingProtectionExceptions + currentHost).distinct()
+                                }
+                                val nextLevel = if (enable && cur.trackingLevel == TrackingProtectionLevel.OFF) {
+                                    TrackingProtectionLevel.STANDARD
+                                } else {
+                                    cur.trackingLevel
+                                }
+                                cur.copy(
+                                    trackingLevel = nextLevel,
+                                    trackingProtectionExceptions = nextExceptions
+                                )
+                            }
+                            tabController.applyTrackingForActiveTab(reload = true, overrideEnabled = enable)
+                        }
+                    }
+                },
                 onOpenPermissions = { navigate(AppRoute.Settings(SettingsDestination.SITE_PERMISSIONS)) },
                 onOpenMinistry = { navigate(AppRoute.Settings(SettingsDestination.MINISTRY)) }
             )
