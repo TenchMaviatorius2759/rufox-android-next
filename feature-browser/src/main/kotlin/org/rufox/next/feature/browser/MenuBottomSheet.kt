@@ -88,6 +88,7 @@ import org.rufox.next.core.model.SitePermissionsConfig
 @Composable
 fun RufoxMenuBottomSheet(
     activeTab: RufoxTab?,
+    isHomeScreen: Boolean = false,
     isBookmarked: Boolean,
     isPageTranslated: Boolean = false,
     activeExtensions: List<InstalledExtensionInfo>,
@@ -135,7 +136,7 @@ fun RufoxMenuBottomSheet(
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (activeTab != null) {
+            if (!isHomeScreen && activeTab != null) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -206,6 +207,7 @@ fun RufoxMenuBottomSheet(
                 }
             }
 
+            if (!isHomeScreen) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -307,6 +309,7 @@ fun RufoxMenuBottomSheet(
                         }
                     }
                 }
+            }
             }
 
             Row(

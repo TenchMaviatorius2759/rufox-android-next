@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
 import android.graphics.drawable.Icon
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
@@ -76,6 +77,18 @@ class RufoxMediaPlaybackService : Service() {
                 override fun onStop() {
                     RufoxNotificationHub.onMediaStop?.invoke()
                 }
+
+                override fun onSeekTo(pos: Long) {
+                    RufoxNotificationHub.onMediaSeekTo?.invoke(pos)
+                }
+
+                override fun onSkipToNext() {
+                    RufoxNotificationHub.onMediaNext?.invoke()
+                }
+
+                override fun onSkipToPrevious() {
+                    RufoxNotificationHub.onMediaPrevious?.invoke()
+                }
             })
             isActive = true
         }
@@ -88,8 +101,9 @@ class RufoxMediaPlaybackService : Service() {
             return START_NOT_STICKY
         }
 
-        updateSystemMediaSession(state)
-        val notification = buildMediaNotification(state)
+        val artwork = RufoxNotificationHub.latestMediaArtwork?.takeIf { !it.isRecycled }
+        updateSystemMediaSession(state, artwork)
+        val notification = buildMediaNotification(state, artwork)
 
         if (state.isPlaying) {
             requestFocusIfNeeded()
@@ -128,28 +142,48 @@ class RufoxMediaPlaybackService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun updateSystemMediaSession(state: MediaPlaybackState) {
+    private fun updateSystemMediaSession(state: MediaPlaybackState, artwork: Bitmap?) {
         val session = mediaSession ?: return
-        val metadata = MediaMetadata.Builder()
+        val metaBuilder = MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, state.title.ifBlank { "Воспроизведение медиа" })
             .putString(MediaMetadata.METADATA_KEY_ARTIST, state.artist.ifBlank { "Rufox" })
-            .build()
-        session.setMetadata(metadata)
+        if (state.album.isNotBlank()) {
+            metaBuilder.putString(MediaMetadata.METADATA_KEY_ALBUM, state.album)
+        }
+        if (state.durationMs > 0L) {
+            metaBuilder.putLong(MediaMetadata.METADATA_KEY_DURATION, state.durationMs)
+        }
+        if (artwork != null && !artwork.isRecycled) {
+            metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ART, artwork)
+            metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, artwork)
+        }
+        session.setMetadata(metaBuilder.build())
 
         val pbState = if (state.isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
-        val actions = PlaybackState.ACTION_PLAY or
+        var actions = PlaybackState.ACTION_PLAY or
             PlaybackState.ACTION_PAUSE or
             PlaybackState.ACTION_PLAY_PAUSE or
             PlaybackState.ACTION_STOP
+        if (state.canSeek || state.durationMs > 0L) {
+            actions = actions or PlaybackState.ACTION_SEEK_TO
+        }
+        if (state.canNextTrack) {
+            actions = actions or PlaybackState.ACTION_SKIP_TO_NEXT
+        }
+        if (state.canPreviousTrack) {
+            actions = actions or PlaybackState.ACTION_SKIP_TO_PREVIOUS
+        }
+        val position = if (state.durationMs > 0L) state.positionMs else PlaybackState.PLAYBACK_POSITION_UNKNOWN
+        val speed = if (state.isPlaying) state.playbackRate.coerceAtLeast(0.25f) else 0f
         session.setPlaybackState(
             PlaybackState.Builder()
                 .setActions(actions)
-                .setState(pbState, PlaybackState.PLAYBACK_POSITION_UNKNOWN, if (state.isPlaying) 1f else 0f)
+                .setState(pbState, position, speed)
                 .build()
         )
     }
 
-    private fun buildMediaNotification(state: MediaPlaybackState): Notification {
+    private fun buildMediaNotification(state: MediaPlaybackState, artwork: Bitmap?): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             action = MainActivity.ACTION_OPEN_BROWSER
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -205,6 +239,10 @@ class RufoxMediaPlaybackService : Service() {
             .setContentIntent(openPi)
             .addAction(toggleAction)
             .addAction(stopAction)
+
+        if (artwork != null && !artwork.isRecycled) {
+            builder.setLargeIcon(artwork)
+        }
 
         mediaSession?.sessionToken?.let { token ->
             builder.setStyle(

@@ -9,7 +9,12 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Rational
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.ViewConfiguration
+import android.view.WindowInsets
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -34,6 +39,7 @@ import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.gecko.PendingDownloadRequest
 import org.rufox.next.core.gecko.RufoxCookieBridge
 import org.rufox.next.core.gecko.RufoxDarkModeBridge
+import org.rufox.next.core.gecko.RufoxEdgeGestureGuard
 import org.rufox.next.core.gecko.RufoxExtensionTabBridge
 import org.rufox.next.core.gecko.RufoxGeckoPrefsBridge
 import org.rufox.next.core.gecko.RufoxGeckoRuntime
@@ -54,6 +60,7 @@ import org.rufox.next.core.storage.RufoxDownloadManager
 import org.rufox.next.core.storage.RufoxPreferencesRepository
 import org.rufox.next.core.storage.StoredBrowserData
 import java.io.File
+import kotlin.math.abs
 
 class MainActivity : ComponentActivity() {
     private lateinit var repository: RufoxPreferencesRepository
@@ -81,6 +88,13 @@ class MainActivity : ComponentActivity() {
     private var isInPipMode by mutableStateOf(false)
     private var latestMediaState by mutableStateOf(MediaPlaybackState())
     private var notifPermissionRequested: Boolean = false
+    private var pendingEdgeDown: MotionEvent? = null
+    private var edgeGestureSwallowing: Boolean = false
+    private var replayingEdgeTouch: Boolean = false
+    private var edgeDownX: Float = 0f
+    private var edgeDownY: Float = 0f
+    private var edgeDownTimeMs: Long = 0L
+    private var cachedTouchSlop: Float = 24f
 
     private val requestNotificationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -89,6 +103,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        cachedTouchSlop = ViewConfiguration.get(this).scaledTouchSlop.toFloat()
         window.decorView.setBackgroundColor(Color.parseColor("#15141A"))
 
         RufoxNotificationHub.ensureChannels(applicationContext)
@@ -139,7 +154,11 @@ class MainActivity : ComponentActivity() {
                 if (mediaState.isActive) {
                     requestPostNotificationsIfNeeded()
                 }
-                RufoxNotificationHub.updateMediaNotification(applicationContext, mediaState)
+                RufoxNotificationHub.updateMediaNotification(
+                    applicationContext,
+                    mediaState,
+                    tabController.currentMediaArtwork()
+                )
             },
             onActiveScrollChanged = { scrollY ->
                 activeScrollY = scrollY
@@ -241,6 +260,15 @@ class MainActivity : ComponentActivity() {
         }
         RufoxNotificationHub.onMediaStop = {
             runOnUiThread { tabController.stopActiveMedia() }
+        }
+        RufoxNotificationHub.onMediaSeekTo = { posMs ->
+            runOnUiThread { tabController.seekActiveMediaTo(posMs) }
+        }
+        RufoxNotificationHub.onMediaNext = {
+            runOnUiThread { tabController.nextActiveMediaTrack() }
+        }
+        RufoxNotificationHub.onMediaPrevious = {
+            runOnUiThread { tabController.previousActiveMediaTrack() }
         }
         RufoxNotificationHub.onCloseAllPrivateTabs = {
             runOnUiThread { tabController.closeAllPrivateTabs() }
@@ -511,11 +539,134 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (replayingEdgeTouch || !ev.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) {
+            return super.dispatchTouchEvent(ev)
+        }
+        if (RufoxEdgeGestureGuard.shouldBlockTouchNow()) {
+            clearPendingEdgeTouch()
+            return true
+        }
+        val (leftInset, rightInset) = currentSystemGestureHorizontalInsets()
+        if (leftInset <= 0 && rightInset <= 0) {
+            clearPendingEdgeTouch()
+            return super.dispatchTouchEvent(ev)
+        }
+        val viewWidth = window.decorView.width
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                clearPendingEdgeTouch()
+                val x = ev.x
+                val inSystemEdge = viewWidth > 0 && (x <= leftInset || x >= viewWidth - rightInset)
+                if (inSystemEdge) {
+                    pendingEdgeDown = MotionEvent.obtain(ev)
+                    edgeDownX = x
+                    edgeDownY = ev.y
+                    edgeDownTimeMs = SystemClock.uptimeMillis()
+                    edgeGestureSwallowing = false
+                    return true
+                }
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                val pending = pendingEdgeDown
+                if (pending != null) {
+                    pendingEdgeDown = null
+                    edgeGestureSwallowing = false
+                    return replayBufferedEdgeEvent(pending, ev)
+                }
+                if (edgeGestureSwallowing) return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val pending = pendingEdgeDown
+                if (pending != null) {
+                    val dx = abs(ev.x - edgeDownX)
+                    val dy = abs(ev.y - edgeDownY)
+                    if (dy > cachedTouchSlop && dy > dx * 1.25f) {
+                        pendingEdgeDown = null
+                        edgeGestureSwallowing = false
+                        return replayBufferedEdgeEvent(pending, ev)
+                    }
+                    if (dx > cachedTouchSlop) {
+                        pending.recycle()
+                        pendingEdgeDown = null
+                        edgeGestureSwallowing = true
+                    }
+                    return true
+                }
+                if (edgeGestureSwallowing) return true
+            }
+            MotionEvent.ACTION_UP -> {
+                val pending = pendingEdgeDown
+                if (pending != null) {
+                    pendingEdgeDown = null
+                    edgeGestureSwallowing = false
+                    val elapsed = SystemClock.uptimeMillis() - edgeDownTimeMs
+                    val dx = abs(ev.x - edgeDownX)
+                    val dy = abs(ev.y - edgeDownY)
+                    return if (elapsed < 340L && dx <= cachedTouchSlop && dy <= cachedTouchSlop) {
+                        replayBufferedEdgeEvent(pending, ev)
+                    } else {
+                        pending.recycle()
+                        true
+                    }
+                }
+                if (edgeGestureSwallowing) {
+                    edgeGestureSwallowing = false
+                    return true
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                if (pendingEdgeDown != null || edgeGestureSwallowing) {
+                    clearPendingEdgeTouch()
+                    return true
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun currentSystemGestureHorizontalInsets(): Pair<Int, Int> {
+        val rootInsets = window.decorView.rootWindowInsets ?: return 0 to 0
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val g = rootInsets.getInsets(WindowInsets.Type.systemGestures())
+            g.left to g.right
+        } else {
+            @Suppress("DEPRECATION")
+            val g = rootInsets.systemGestureInsets
+            g.left to g.right
+        }
+    }
+
+    private fun replayBufferedEdgeEvent(downEvent: MotionEvent, followUp: MotionEvent): Boolean {
+        replayingEdgeTouch = true
+        return try {
+            super.dispatchTouchEvent(downEvent)
+            super.dispatchTouchEvent(followUp)
+        } finally {
+            replayingEdgeTouch = false
+            downEvent.recycle()
+        }
+    }
+
+    private fun clearPendingEdgeTouch() {
+        pendingEdgeDown?.recycle()
+        pendingEdgeDown = null
+        edgeGestureSwallowing = false
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) {
+            clearPendingEdgeTouch()
+        }
+    }
+
     override fun onDestroy() {
+        clearPendingEdgeTouch()
         disposePendingDownload(pendingDownload)
         if (isFinishing) {
             RufoxWebExtensionManager.closePopup()
-            RufoxNotificationHub.updateMediaNotification(applicationContext, MediaPlaybackState())
+            RufoxNotificationHub.updateMediaNotification(applicationContext, MediaPlaybackState(), null)
             RufoxNotificationHub.updatePrivateTabsNotification(applicationContext, 0)
             if (::tabController.isInitialized) {
                 tabController.releaseAll()

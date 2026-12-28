@@ -576,12 +576,20 @@ data class MediaPlaybackState(
     val tabId: String = "",
     val title: String = "",
     val artist: String = "",
+    val album: String = "",
+    val artworkRevision: Int = 0,
     val isPlaying: Boolean = false,
     val isActive: Boolean = false,
     val isMediaFullscreen: Boolean = false,
     val videoWidth: Long = 0L,
     val videoHeight: Long = 0L,
-    val hasVideo: Boolean = false
+    val hasVideo: Boolean = false,
+    val durationMs: Long = 0L,
+    val positionMs: Long = 0L,
+    val playbackRate: Float = 1f,
+    val canSeek: Boolean = false,
+    val canNextTrack: Boolean = false,
+    val canPreviousTrack: Boolean = false
 ) {
     val isPortraitVideo: Boolean?
         get() = if (videoWidth > 0L && videoHeight > 0L) videoHeight > videoWidth else null

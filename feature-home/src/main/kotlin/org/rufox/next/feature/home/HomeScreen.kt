@@ -256,7 +256,7 @@ fun HomeScreen(
                     val modeTint = if (isPrivate) {
                         MaterialTheme.colorScheme.primary
                     } else {
-                        Color(activeContainer?.colorArgb ?: 0xFF8AB4F8.toInt())
+                        Color(activeContainer?.colorArgb ?: 0xFF8AB4F8L)
                     }
                     val modeBg = if (isPrivate) {
                         ext.primarySoft

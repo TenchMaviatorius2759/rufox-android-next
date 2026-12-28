@@ -47,6 +47,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Check
@@ -87,10 +88,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -116,6 +119,7 @@ import org.rufox.next.core.gecko.ActiveExtensionPopup
 import org.rufox.next.core.gecko.BrowserEngineState
 import org.rufox.next.core.gecko.PendingDownloadRequest
 import org.rufox.next.core.gecko.RufoxCookieBridge
+import org.rufox.next.core.gecko.RufoxEdgeGestureGuard
 import org.rufox.next.core.gecko.RufoxGeckoPrefsBridge
 import org.rufox.next.core.gecko.RufoxGeckoRuntime
 import org.rufox.next.core.gecko.RufoxPageTranslator
@@ -945,8 +949,10 @@ fun RufoxAppRoot(
 
     PredictiveBackHandler(enabled = canPredictiveBackSettings) { backFlow ->
         var crossed = false
+        RufoxEdgeGestureGuard.markBackGestureActive(true)
         try {
             backFlow.collect { event ->
+                RufoxEdgeGestureGuard.recordBackGestureEvent()
                 predictiveEdge = event.swipeEdge
                 predictiveActive = true
                 val p = event.progress.coerceIn(0f, 1f)
@@ -968,6 +974,8 @@ fun RufoxAppRoot(
         } catch (_: CancellationException) {
             predictiveProgress.animateTo(0f, tween(220, easing = RufoxMotion.settingsPushEasing))
             predictiveActive = false
+        } finally {
+            RufoxEdgeGestureGuard.markBackGestureActive(false)
         }
     }
 
@@ -2112,6 +2120,7 @@ fun RufoxAppRoot(
             val isBookmarked = activeTab != null && stored.bookmarks.any { it.url == activeTab.url }
             RufoxMenuBottomSheet(
                 activeTab = activeTab,
+                isHomeScreen = currentRoute == AppRoute.Home,
                 isBookmarked = isBookmarked,
                 isPageTranslated = isPageTranslated,
                 activeExtensions = installedExtensions,
@@ -3302,8 +3311,17 @@ private fun AddressInputOverlay(
     onSubmit: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val view = LocalView.current
     val ext = LocalRufoxColors.current
-    var text by remember(initialText) { mutableStateOf(initialText) }
+    var textFieldValue by remember(initialText) {
+        mutableStateOf(
+            TextFieldValue(
+                text = initialText,
+                selection = if (initialText.isNotEmpty()) TextRange(0, initialText.length) else TextRange.Zero
+            )
+        )
+    }
+    val text = textFieldValue.text
     var userEdited by remember(initialText) { mutableStateOf(false) }
     var enginePickerExpanded by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
@@ -3449,7 +3467,7 @@ private fun AddressInputOverlay(
             }
 
             Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -3466,7 +3484,7 @@ private fun AddressInputOverlay(
                             .height(48.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.surfaceContainer)
-                            .padding(start = 6.dp, end = 12.dp),
+                            .padding(start = 6.dp, end = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -3505,11 +3523,14 @@ private fun AddressInputOverlay(
                                 )
                             }
                             BasicTextField(
-                                value = text,
-                                onValueChange = {
-                                    text = it
-                                    userEdited = it.isNotEmpty()
-                                    enginePickerExpanded = false
+                                value = textFieldValue,
+                                onValueChange = { next ->
+                                    val changedText = next.text != textFieldValue.text
+                                    textFieldValue = next
+                                    if (changedText) {
+                                        userEdited = next.text.isNotEmpty()
+                                        enginePickerExpanded = false
+                                    }
                                 },
                                 singleLine = true,
                                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
@@ -3526,15 +3547,24 @@ private fun AddressInputOverlay(
                             )
                         }
                         if (text.isNotEmpty()) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Очистить",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.clickable {
-                                    text = ""
-                                    userEdited = false
-                                }
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        RufoxHaptics.tap(view, hapticsEnabled)
+                                        textFieldValue = TextFieldValue("")
+                                        userEdited = false
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Backspace,
+                                    contentDescription = "Очистить строку",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                     RufoxCircleButton(

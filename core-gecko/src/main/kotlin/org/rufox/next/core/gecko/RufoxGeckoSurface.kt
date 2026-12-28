@@ -37,6 +37,12 @@ object RufoxEdgeGestureGuard {
     private var lastCancelMs: Long = 0L
 
     @Volatile
+    private var backGestureActive: Boolean = false
+
+    @Volatile
+    private var lastBackGestureEndMs: Long = 0L
+
+    @Volatile
     private var edgeDownActive: Boolean = false
 
     @Volatile
@@ -85,11 +91,33 @@ object RufoxEdgeGestureGuard {
         }
     }
 
+    fun markBackGestureActive(active: Boolean) {
+        val now = SystemClock.uptimeMillis()
+        backGestureActive = active
+        lastCancelMs = now
+        if (!active) {
+            lastBackGestureEndMs = now
+        }
+    }
+
+    fun recordBackGestureEvent() {
+        val now = SystemClock.uptimeMillis()
+        backGestureActive = true
+        lastCancelMs = now
+        lastEdgeTouchMs = now
+    }
+
+    fun shouldBlockTouchNow(): Boolean {
+        if (backGestureActive) return true
+        return SystemClock.uptimeMillis() - lastBackGestureEndMs < 220L
+    }
+
     fun shouldSuppressContextMenu(screenX: Int): Boolean {
         val now = SystemClock.uptimeMillis()
-        if (edgeDownActive) return true
+        if (edgeDownActive || backGestureActive) return true
         if (now - lastEdgeTouchMs < 950L) return true
-        if (now - lastCancelMs < 750L) return true
+        if (now - lastCancelMs < 950L) return true
+        if (now - lastBackGestureEndMs < 950L) return true
         val width = lastViewWidthPx
         if (width > 0 && screenX > 0) {
             if (screenX <= lastLeftEdgePx || screenX >= width - lastRightEdgePx) {
@@ -101,9 +129,10 @@ object RufoxEdgeGestureGuard {
 
     fun shouldSuppressSelection(screenRect: RectF?): Boolean {
         val now = SystemClock.uptimeMillis()
-        if (edgeDownActive) return true
+        if (edgeDownActive || backGestureActive) return true
         if (now - lastEdgeTouchMs < 950L) return true
-        if (now - lastCancelMs < 750L) return true
+        if (now - lastCancelMs < 950L) return true
+        if (now - lastBackGestureEndMs < 1100L) return true
         val width = lastViewWidthPx
         if (width > 0 && screenRect != null) {
             val cx = screenRect.centerX()

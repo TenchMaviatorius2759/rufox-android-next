@@ -1149,10 +1149,7 @@ private fun TabsCollectionList(
                         if (insertTarget != null && !insertTarget.second) {
                             InsertIndicatorBar()
                         }
-                        AnimatedVisibility(
-                            visible = tab.id !in closingTabIds,
-                            exit = RufoxMotion.tabCollapseExit()
-                        ) {
+                        CollapsingTabSlot(visible = tab.id !in closingTabIds) {
                             TabRowItem(
                                 tab = tab,
                                 active = tab.id == activeTabId,
@@ -1177,10 +1174,7 @@ private fun TabsCollectionList(
                 ) {
                     pair.forEach { tab ->
                         Box(modifier = Modifier.weight(1f)) {
-                            AnimatedVisibility(
-                                visible = tab.id !in closingTabIds,
-                                exit = RufoxMotion.tabCollapseExit()
-                            ) {
+                            CollapsingTabSlot(visible = tab.id !in closingTabIds) {
                                 TabGridCard(
                                     tab = tab,
                                     active = tab.id == activeTabId,
@@ -1199,6 +1193,19 @@ private fun TabsCollectionList(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CollapsingTabSlot(
+    visible: Boolean,
+    content: @Composable () -> Unit
+) {
+    AnimatedVisibility(
+        visible = visible,
+        exit = RufoxMotion.tabCollapseExit()
+    ) {
+        content()
     }
 }
 
@@ -1430,10 +1437,7 @@ private fun TabGroupBlock(
                                 if (insertTarget != null && !insertTarget.second) {
                                     InsertIndicatorBar()
                                 }
-                                AnimatedVisibility(
-                                    visible = tab.id !in closingTabIds,
-                                    exit = RufoxMotion.tabCollapseExit()
-                                ) {
+                                CollapsingTabSlot(visible = tab.id !in closingTabIds) {
                                     TabRowItem(
                                         tab = tab,
                                         active = tab.id == activeTabId,
@@ -1460,10 +1464,7 @@ private fun TabGroupBlock(
                         ) {
                             pair.forEach { tab ->
                                 Box(modifier = Modifier.weight(1f)) {
-                                    AnimatedVisibility(
-                                        visible = tab.id !in closingTabIds,
-                                        exit = RufoxMotion.tabCollapseExit()
-                                    ) {
+                                    CollapsingTabSlot(visible = tab.id !in closingTabIds) {
                                         TabGridCard(
                                             tab = tab,
                                             active = tab.id == activeTabId,

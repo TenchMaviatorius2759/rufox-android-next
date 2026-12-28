@@ -1,6 +1,7 @@
 package org.rufox.next.core.gecko
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -102,6 +103,9 @@ class RufoxTabController(
     private var restored = false
     private var activeMediaSession: MediaSession? = null
     private var currentMediaState: MediaPlaybackState = MediaPlaybackState()
+    @Volatile
+    private var currentMediaArtwork: Bitmap? = null
+    private var mediaArtworkRequestId: Long = 0L
     @Volatile
     private var clearColorArgb: Int = 0xFF15141A.toInt()
 
@@ -665,9 +669,7 @@ class RufoxTabController(
         val cur = _state.value
         val target = cur.tabs.firstOrNull { it.id == tabId } ?: return false
         if (currentMediaState.tabId == tabId) {
-            activeMediaSession = null
-            currentMediaState = MediaPlaybackState()
-            onMediaPlaybackChanged(currentMediaState)
+            clearActiveMediaState()
         }
         sessions.remove(tabId)?.close()
         committedUrls.remove(tabId)
@@ -784,9 +786,7 @@ class RufoxTabController(
         val privateIds = cur.tabs.filter { it.isPrivate }.map { it.id }.toSet()
         if (privateIds.isEmpty()) return
         if (currentMediaState.tabId in privateIds) {
-            activeMediaSession = null
-            currentMediaState = MediaPlaybackState()
-            onMediaPlaybackChanged(currentMediaState)
+            clearActiveMediaState()
         }
         privateIds.forEach { id ->
             sessions.remove(id)?.close()
@@ -804,6 +804,8 @@ class RufoxTabController(
         persistCurrent()
     }
 
+    fun currentMediaArtwork(): Bitmap? = currentMediaArtwork
+
     fun toggleActiveMediaPlayPause() {
         val media = activeMediaSession ?: return
         if (currentMediaState.isPlaying) {
@@ -813,12 +815,72 @@ class RufoxTabController(
         }
     }
 
+    fun seekActiveMediaTo(positionMs: Long) {
+        val media = activeMediaSession ?: return
+        val sec = (positionMs.coerceAtLeast(0L)) / 1000.0
+        runCatching { media.seekTo(sec, false) }
+    }
+
+    fun nextActiveMediaTrack() {
+        runCatching { activeMediaSession?.nextTrack() }
+    }
+
+    fun previousActiveMediaTrack() {
+        runCatching { activeMediaSession?.previousTrack() }
+    }
+
     fun stopActiveMedia() {
         val media = activeMediaSession
+        clearActiveMediaState()
+        media?.stop()
+    }
+
+    private fun clearActiveMediaState() {
         activeMediaSession = null
+        mediaArtworkRequestId += 1L
+        currentMediaArtwork = null
         currentMediaState = MediaPlaybackState()
         onMediaPlaybackChanged(currentMediaState)
-        media?.stop()
+    }
+
+    private fun toSoftwareBitmap(src: Bitmap): Bitmap {
+        return if (src.config == Bitmap.Config.HARDWARE) {
+            src.copy(Bitmap.Config.ARGB_8888, false) ?: src
+        } else {
+            src
+        }
+    }
+
+    private fun loadMediaArtwork(
+        tabId: String,
+        mediaSession: MediaSession,
+        meta: MediaSession.Metadata,
+        sizePx: Int,
+        requestId: Long
+    ) {
+        val art = meta.artwork ?: return
+        runCatching {
+            art.getBitmap(sizePx).accept(
+                { rawBmp ->
+                    if (requestId != mediaArtworkRequestId) return@accept
+                    if (activeMediaSession !== mediaSession && currentMediaState.tabId != tabId) return@accept
+                    if (rawBmp != null && !rawBmp.isRecycled) {
+                        currentMediaArtwork = toSoftwareBitmap(rawBmp)
+                        currentMediaState = currentMediaState.copy(
+                            artworkRevision = currentMediaState.artworkRevision + 1
+                        )
+                        onMediaPlaybackChanged(currentMediaState)
+                    } else if (sizePx > 256) {
+                        loadMediaArtwork(tabId, mediaSession, meta, 256, requestId)
+                    }
+                },
+                {
+                    if (requestId == mediaArtworkRequestId && sizePx > 256) {
+                        loadMediaArtwork(tabId, mediaSession, meta, 256, requestId)
+                    }
+                }
+            )
+        }
     }
 
     fun persistNow() {
@@ -827,6 +889,9 @@ class RufoxTabController(
 
     fun releaseAll() {
         persistCurrent()
+        activeMediaSession = null
+        mediaArtworkRequestId += 1L
+        currentMediaArtwork = null
         sessions.keys.toList().forEach { id ->
             RufoxWebExtensionManager.detachSession(id)
         }
@@ -1189,7 +1254,12 @@ class RufoxTabController(
 
         session.mediaSessionDelegate = object : MediaSession.Delegate {
             override fun onActivated(session: GeckoSession, mediaSession: MediaSession) {
+                val switchedTab = currentMediaState.tabId != tabId
                 activeMediaSession = mediaSession
+                if (switchedTab) {
+                    mediaArtworkRequestId += 1L
+                    currentMediaArtwork = null
+                }
                 val currentTab = _state.value.tabs.firstOrNull { it.id == tabId }
                 val tabTitle = currentTab?.title ?: "Медиа"
                 val host = currentTab?.let { RufoxUrlResolver.extractHost(it.url) }.orEmpty()
@@ -1205,9 +1275,7 @@ class RufoxTabController(
 
             override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) {
                 if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
-                    activeMediaSession = null
-                    currentMediaState = MediaPlaybackState()
-                    onMediaPlaybackChanged(currentMediaState)
+                    clearActiveMediaState()
                 }
             }
 
@@ -1222,11 +1290,55 @@ class RufoxTabController(
                     val metaArtist = meta.artist?.takeIf { it.isNotBlank() }
                         ?: currentTab?.let { RufoxUrlResolver.extractHost(it.url) }
                         ?: currentMediaState.artist
+                    val metaAlbum = meta.album?.takeIf { it.isNotBlank() }.orEmpty()
+                    val trackChanged = metaTitle != currentMediaState.title || currentMediaState.tabId != tabId
+                    if (trackChanged && meta.artwork == null) {
+                        mediaArtworkRequestId += 1L
+                        currentMediaArtwork = null
+                    }
                     currentMediaState = currentMediaState.copy(
                         tabId = tabId,
                         title = metaTitle,
                         artist = metaArtist,
+                        album = metaAlbum,
                         isActive = true
+                    )
+                    onMediaPlaybackChanged(currentMediaState)
+                    if (meta.artwork != null) {
+                        val reqId = ++mediaArtworkRequestId
+                        loadMediaArtwork(tabId, mediaSession, meta, 512, reqId)
+                    }
+                }
+            }
+
+            override fun onFeatures(
+                session: GeckoSession,
+                mediaSession: MediaSession,
+                features: Long
+            ) {
+                if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
+                    currentMediaState = currentMediaState.copy(
+                        canSeek = (features and MediaSession.Feature.SEEK_TO) != 0L,
+                        canNextTrack = (features and MediaSession.Feature.NEXT_TRACK) != 0L,
+                        canPreviousTrack = (features and MediaSession.Feature.PREVIOUS_TRACK) != 0L
+                    )
+                    onMediaPlaybackChanged(currentMediaState)
+                }
+            }
+
+            override fun onPositionState(
+                session: GeckoSession,
+                mediaSession: MediaSession,
+                state: MediaSession.PositionState
+            ) {
+                if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
+                    val durMs = if (state.duration.isFinite() && state.duration > 0.0) (state.duration * 1000.0).toLong() else 0L
+                    val posMs = if (state.position.isFinite() && state.position >= 0.0) (state.position * 1000.0).toLong() else 0L
+                    val rate = if (state.playbackRate.isFinite() && state.playbackRate > 0.0) state.playbackRate.toFloat() else 1f
+                    currentMediaState = currentMediaState.copy(
+                        durationMs = durMs,
+                        positionMs = posMs,
+                        playbackRate = rate
                     )
                     onMediaPlaybackChanged(currentMediaState)
                 }
@@ -1247,9 +1359,7 @@ class RufoxTabController(
 
             override fun onStop(session: GeckoSession, mediaSession: MediaSession) {
                 if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
-                    activeMediaSession = null
-                    currentMediaState = MediaPlaybackState()
-                    onMediaPlaybackChanged(currentMediaState)
+                    clearActiveMediaState()
                 }
             }
 

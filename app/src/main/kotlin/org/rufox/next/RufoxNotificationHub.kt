@@ -9,6 +9,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -60,6 +61,9 @@ object RufoxNotificationHub {
     var latestMediaState: MediaPlaybackState = MediaPlaybackState()
 
     @Volatile
+    var latestMediaArtwork: Bitmap? = null
+
+    @Volatile
     var onMediaToggle: (() -> Unit)? = null
 
     @Volatile
@@ -70,6 +74,15 @@ object RufoxNotificationHub {
 
     @Volatile
     var onMediaStop: (() -> Unit)? = null
+
+    @Volatile
+    var onMediaSeekTo: ((Long) -> Unit)? = null
+
+    @Volatile
+    var onMediaNext: (() -> Unit)? = null
+
+    @Volatile
+    var onMediaPrevious: (() -> Unit)? = null
 
     @Volatile
     var onCloseAllPrivateTabs: (() -> Unit)? = null
@@ -236,8 +249,9 @@ object RufoxNotificationHub {
         }
     }
 
-    fun updateMediaNotification(context: Context, state: MediaPlaybackState) {
+    fun updateMediaNotification(context: Context, state: MediaPlaybackState, artwork: Bitmap? = null) {
         latestMediaState = state
+        latestMediaArtwork = if (state.isActive) artwork else null
         RufoxMediaPlaybackService.sync(context.applicationContext, state)
     }
 
