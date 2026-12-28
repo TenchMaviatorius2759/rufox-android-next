@@ -373,29 +373,20 @@ fun BrowserScreen(
                 }
             }
 
-            AnimatedVisibility(
+            BrowserFindBarOverlay(
                 visible = !hideChrome && findBarOpen,
-                enter = slideInVertically(RufoxMotion.emphasizedSpec(220)) { it / 2 } + fadeIn(RufoxMotion.effectsSpec(160)),
-                exit = slideOutVertically(RufoxMotion.effectsSpec(140)) { it / 2 } + fadeOut(RufoxMotion.effectsSpec(110)),
+                surfaceColor = toolbarSurfaceColor,
+                query = findQuery,
+                matchText = findMatchText,
+                hapticsEnabled = hapticsEnabled,
+                onQueryChange = onFindQueryChange,
+                onPrev = onFindPrev,
+                onNext = onFindNext,
+                onClose = onCloseFindBar,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-            ) {
-                Surface(
-                    color = toolbarSurfaceColor,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    BrowserFindBar(
-                        query = findQuery,
-                        matchText = findMatchText,
-                        hapticsEnabled = hapticsEnabled,
-                        onQueryChange = onFindQueryChange,
-                        onPrev = onFindPrev,
-                        onNext = onFindNext,
-                        onClose = onCloseFindBar
-                    )
-                }
-            }
+            )
         }
 
         if (!hideChrome && !dynamicOverlayMode && !hideBottomToolbarForIme && !findBarOpen) {
@@ -414,6 +405,42 @@ fun BrowserScreen(
             ) {
                 renderToolbarContent()
             }
+        }
+    }
+}
+
+@Composable
+private fun BrowserFindBarOverlay(
+    visible: Boolean,
+    surfaceColor: Color,
+    query: String,
+    matchText: String,
+    hapticsEnabled: Boolean,
+    onQueryChange: (String) -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = slideInVertically(RufoxMotion.emphasizedSpec(220)) { it / 2 } + fadeIn(RufoxMotion.effectsSpec(160)),
+        exit = slideOutVertically(RufoxMotion.effectsSpec(140)) { it / 2 } + fadeOut(RufoxMotion.effectsSpec(110)),
+        modifier = modifier
+    ) {
+        Surface(
+            color = surfaceColor,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            BrowserFindBar(
+                query = query,
+                matchText = matchText,
+                hapticsEnabled = hapticsEnabled,
+                onQueryChange = onQueryChange,
+                onPrev = onPrev,
+                onNext = onNext,
+                onClose = onClose
+            )
         }
     }
 }
