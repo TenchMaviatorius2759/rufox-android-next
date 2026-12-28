@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
@@ -49,6 +51,7 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
@@ -58,14 +61,17 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -93,8 +99,11 @@ import org.rufox.next.core.design.RufoxSectionLabel
 import org.rufox.next.core.design.RufoxSegmentedGroup
 import org.rufox.next.core.design.RufoxSegmentedRow
 import org.rufox.next.core.design.RufoxShapes
+import org.rufox.next.core.design.RufoxStatusPill
+import org.rufox.next.core.design.RufoxSwitch
 import org.rufox.next.core.design.RufoxSwitchRow
 import org.rufox.next.core.design.RufoxTopTitle
+import org.rufox.next.core.design.StatusTone
 import org.rufox.next.core.model.AutoplayPolicy
 import org.rufox.next.core.model.BrowserSettings
 import org.rufox.next.core.model.ContainerTabDetails
@@ -111,7 +120,9 @@ import org.rufox.next.core.model.SearchEngineConfig
 import org.rufox.next.core.model.StartupDestination
 import org.rufox.next.core.model.ThemeMode
 import org.rufox.next.core.model.TrackingProtectionLevel
+import org.rufox.next.core.model.TranslationModelInfo
 import org.rufox.next.core.model.TranslatorProvider
+import java.util.Locale
 import java.util.UUID
 
 enum class SettingsDestination {
@@ -168,7 +179,7 @@ fun SettingsHubScreen(
         SearchableSettingEntry("Оформление браузера и сайтов", "Внешний вид", Icons.Rounded.Palette) { onNavigate(SettingsDestination.THEME_AND_SITES) },
         SearchableSettingEntry("Поиск", "Внешний вид", Icons.Rounded.Search) { onNavigate(SettingsDestination.SEARCH) },
         SearchableSettingEntry("Языки и переводчик", "Внешний вид", Icons.Rounded.Translate) { onNavigate(SettingsDestination.TRANSLATOR) },
-        SearchableSettingEntry("При запуске браузера", "Внешний вид", Icons.Rounded.Home) { onNavigate(SettingsDestination.APPEARANCE_SECTION) },
+        SearchableSettingEntry("Начальный экран", "Внешний вид", Icons.Rounded.Home) { onNavigate(SettingsDestination.APPEARANCE_SECTION) },
         SearchableSettingEntry("Тактильная отдача", "Внешний вид", Icons.Rounded.Tune) { onNavigate(SettingsDestination.APPEARANCE_SECTION) },
         SearchableSettingEntry("Сворачивать панель при прокрутке", "Внешний вид", Icons.Rounded.Tune) { onNavigate(SettingsDestination.APPEARANCE_SECTION) },
         SearchableSettingEntry("Провести в сторону по панели", "Внешний вид", Icons.Rounded.Tune) { onNavigate(SettingsDestination.APPEARANCE_SECTION) },
@@ -344,7 +355,7 @@ fun AppearanceSectionScreen(
                         onClick = { onNavigate(SettingsDestination.TRANSLATOR) }
                     )
                     RufoxSegmentedRow(
-                        title = "При запуске браузера",
+                        title = "Начальный экран",
                         subtitle = settings.startupDestination.label,
                         shape = RufoxShapes.segmented(3, 4),
                         icon = Icons.Rounded.Home,
@@ -390,7 +401,7 @@ fun AppearanceSectionScreen(
             onDismissRequest = { showStartupDialog = false },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             shape = RufoxShapes.Dialog,
-            title = { Text("При запуске браузера", style = MaterialTheme.typography.titleMedium) },
+            title = { Text("Начальный экран", style = MaterialTheme.typography.titleMedium) },
             text = {
                 RufoxSegmentedGroup {
                     val options = StartupDestination.entries
@@ -476,7 +487,6 @@ fun PrivacySectionScreen(
                     )
                     RufoxSegmentedRow(
                         title = "Группы уведомлений",
-                        subtitle = "Медиа, приватные вкладки, загрузки, сайты",
                         shape = RufoxShapes.segmented(4, 5),
                         icon = Icons.Rounded.Notifications,
                         showChevron = true,
@@ -724,6 +734,60 @@ fun ThemeAndSitesScreen(
                         }
                     }
                 }
+
+                Spacer(Modifier.height(14.dp))
+                RufoxSectionLabel(text = "Домашняя страница", muted = true)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RufoxShapes.segmented(0, 2))
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Масштаб плиток",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainer)
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf(75, 100, 125, 150).forEach { pct ->
+                            val selected = settings.homeTileScalePercent == pct
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(CircleShape)
+                                    .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                                    .clickable {
+                                        onUpdateSettings { it.copy(homeTileScalePercent = pct) }
+                                    }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "$pct%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(2.dp))
+                RufoxSwitchRow(
+                    title = "Синхронизация с закладками",
+                    checked = settings.syncHomeWithBookmarks,
+                    shape = RufoxShapes.segmented(1, 2),
+                    hapticsEnabled = settings.hapticsEnabled,
+                    onCheckedChange = { sync -> onUpdateSettings { it.copy(syncHomeWithBookmarks = sync) } }
+                )
             }
         }
 
@@ -842,10 +906,10 @@ fun SearchSettingsScreen(
                                     modifier = Modifier.size(17.dp)
                                 )
                             }
-                            Switch(
+                            RufoxSwitch(
                                 checked = engine.enabled,
                                 onCheckedChange = { nextEnabled ->
-                                    if (!nextEnabled && enabledCount <= 1) return@Switch
+                                    if (!nextEnabled && enabledCount <= 1) return@RufoxSwitch
                                     onUpdateSettings { cur ->
                                         val updated = cur.search.engines.map {
                                             if (it.id == engine.id) it.copy(enabled = nextEnabled) else it
@@ -857,14 +921,7 @@ fun SearchSettingsScreen(
                                         }
                                         cur.copy(search = cur.search.copy(engines = updated, defaultEngineId = nextDefault))
                                     }
-                                },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                                    checkedTrackColor = MaterialTheme.colorScheme.primary,
-                                    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    uncheckedBorderColor = Color.Transparent
-                                )
+                                }
                             )
                         }
                     }
@@ -1015,10 +1072,18 @@ fun SearchSettingsScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TranslatorSettingsScreen(
     settings: BrowserSettings,
     supportedLocalCodes: List<String> = emptyList(),
+    localModels: List<TranslationModelInfo> = emptyList(),
+    localModelsLoading: Boolean = false,
+    localModelsError: String? = null,
+    onRefreshLocalModels: () -> Unit = {},
+    onDownloadLocalModel: (String) -> Unit = {},
+    onDeleteLocalModel: (String) -> Unit = {},
+    onDeleteAllLocalModels: () -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
     onUpdateSettings: ((BrowserSettings) -> BrowserSettings) -> Unit,
     onBack: () -> Unit
@@ -1035,8 +1100,27 @@ fun TranslatorSettingsScreen(
     }
 
     var showTargetLanguagePicker by remember { mutableStateOf(false) }
+    var showLocalModelsSheet by remember { mutableStateOf(false) }
     var showAddNeverHost by remember { mutableStateOf(false) }
     var showAddNeverLanguage by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        if (localModels.isEmpty() && !localModelsLoading) {
+            onRefreshLocalModels()
+        }
+    }
+
+    val downloadedModels = remember(localModels) { localModels.filter { it.isDownloaded } }
+    val downloadedBytes = remember(downloadedModels) { downloadedModels.sumOf { it.sizeBytes } }
+    val modelsSubtitle = when {
+        localModelsLoading && localModels.isEmpty() -> "Загрузка списка моделей…"
+        downloadedModels.isNotEmpty() -> {
+            val mb = String.format(Locale.US, "%.1f МБ", downloadedBytes / (1024.0 * 1024.0))
+            "Скачано: ${downloadedModels.size} · $mb"
+        }
+        localModels.isNotEmpty() -> "Доступно моделей: ${localModels.size}"
+        else -> "Скачать языки для офлайн-перевода"
+    }
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         RufoxTopTitle(title = "Языки и переводчик")
@@ -1071,16 +1155,30 @@ fun TranslatorSettingsScreen(
                     }
                 }
 
-                RufoxSectionLabel(text = "Целевой язык")
-                RufoxSegmentedRow(
-                    title = effectiveLangLabel,
-                    subtitle = if (currentLangPref.isEmpty()) "Используется язык системы" else "Нажмите для выбора другого языка",
-                    shape = RufoxShapes.Card,
-                    icon = Icons.Rounded.Language,
-                    showChevron = true,
-                    hapticsEnabled = settings.hapticsEnabled,
-                    onClick = { showTargetLanguagePicker = true }
-                )
+                RufoxSectionLabel(text = "Целевой язык и модели")
+                RufoxSegmentedGroup {
+                    RufoxSegmentedRow(
+                        title = effectiveLangLabel,
+                        subtitle = if (currentLangPref.isEmpty()) "Используется язык системы" else "Целевой язык перевода",
+                        shape = RufoxShapes.segmented(0, 2),
+                        icon = Icons.Rounded.Language,
+                        showChevron = true,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onClick = { showTargetLanguagePicker = true }
+                    )
+                    RufoxSegmentedRow(
+                        title = "Языковые модели Firefox",
+                        subtitle = modelsSubtitle,
+                        shape = RufoxShapes.segmented(1, 2),
+                        icon = Icons.Rounded.Download,
+                        showChevron = true,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onClick = {
+                            onRefreshLocalModels()
+                            showLocalModelsSheet = true
+                        }
+                    )
+                }
 
                 RufoxSectionLabel(
                     text = "Не переводить сайты (${cfg.neverTranslateHosts.size})",
@@ -1186,6 +1284,174 @@ fun TranslatorSettingsScreen(
         }
 
         RufoxBottomDock(onBack = onBack, hapticsEnabled = settings.hapticsEnabled)
+    }
+
+    if (showLocalModelsSheet) {
+        val ext = LocalRufoxColors.current
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        var modelQuery by remember { mutableStateOf("") }
+        val q = modelQuery.trim().lowercase()
+        val filteredModels = remember(localModels, q) {
+            if (q.isEmpty()) {
+                localModels
+            } else {
+                localModels.filter { m ->
+                    m.languageCode.contains(q) ||
+                        m.displayName.lowercase().contains(q) ||
+                        m.nativeName.lowercase().contains(q)
+                }
+            }
+        }
+        ModalBottomSheet(
+            onDismissRequest = { showLocalModelsSheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+            shape = RufoxShapes.SheetCompact
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Языковые модели Firefox",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = modelsSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (downloadedModels.isNotEmpty()) {
+                            RufoxCircleButton(
+                                icon = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Удалить все модели",
+                                containerColor = ext.dangerSoft,
+                                contentColor = MaterialTheme.colorScheme.error,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                onClick = onDeleteAllLocalModels
+                            )
+                        }
+                        RufoxCircleButton(
+                            icon = Icons.Rounded.Refresh,
+                            contentDescription = "Обновить список",
+                            hapticsEnabled = settings.hapticsEnabled,
+                            onClick = onRefreshLocalModels
+                        )
+                    }
+                }
+
+                if (!localModelsError.isNullOrBlank()) {
+                    RufoxStatusPill(text = localModelsError, tone = StatusTone.WARN)
+                }
+
+                OutlinedTextField(
+                    value = modelQuery,
+                    onValueChange = { modelQuery = it },
+                    label = { Text("Поиск языка") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (localModelsLoading && localModels.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.5.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                } else if (filteredModels.isEmpty()) {
+                    RufoxSegmentedRow(title = "Модели не найдены")
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 380.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        itemsIndexed(filteredModels, key = { _, m -> "mdl_${m.languageCode}" }) { idx, model ->
+                            val sizeLabel = if (model.sizeBytes > 0L) {
+                                String.format(Locale.US, "%.1f МБ", model.sizeBytes / (1024.0 * 1024.0))
+                            } else {
+                                model.languageCode.uppercase()
+                            }
+                            val sub = if (model.isDownloaded) {
+                                "Скачана · $sizeLabel"
+                            } else {
+                                sizeLabel
+                            }
+                            RufoxSegmentedRow(
+                                title = model.displayName,
+                                subtitle = sub,
+                                shape = RufoxShapes.segmented(idx, filteredModels.size),
+                                hapticsEnabled = settings.hapticsEnabled,
+                                onClick = {
+                                    if (!model.isBusy) {
+                                        if (model.isDownloaded) {
+                                            onDeleteLocalModel(model.languageCode)
+                                        } else {
+                                            onDownloadLocalModel(model.languageCode)
+                                        }
+                                    }
+                                },
+                                trailing = {
+                                    when {
+                                        model.isBusy -> CircularProgressIndicator(
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        model.isDownloaded -> Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(ext.dangerSoft),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                contentDescription = "Удалить модель",
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        else -> Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(ext.primarySoft),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Download,
+                                                contentDescription = "Скачать модель",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (showTargetLanguagePicker) {
@@ -1683,7 +1949,6 @@ fun SitePermissionsScreen(
                     )
                     RufoxSwitchRow(
                         title = "Фоновое воспроизведение видео и аудио",
-                        subtitle = "Не ставить воспроизведение на паузу при сворачивании браузера",
                         checked = settings.backgroundMediaPlayback,
                         shape = RufoxShapes.segmented(1, 3),
                         hapticsEnabled = settings.hapticsEnabled,
@@ -1693,7 +1958,6 @@ fun SitePermissionsScreen(
                     )
                     RufoxSwitchRow(
                         title = "Картинка в картинке (PiP)",
-                        subtitle = "Переводить полноэкранное видео в плавающее окно при выходе на главный экран",
                         checked = settings.pictureInPictureEnabled,
                         shape = RufoxShapes.segmented(2, 3),
                         hapticsEnabled = settings.hapticsEnabled,

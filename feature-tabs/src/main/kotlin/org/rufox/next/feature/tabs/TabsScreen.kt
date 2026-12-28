@@ -64,6 +64,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -101,6 +102,8 @@ import org.rufox.next.core.model.RufoxTabGroup
 import org.rufox.next.core.model.RufoxUrlResolver
 import org.rufox.next.core.model.TabsPage
 import org.rufox.next.core.model.TabsViewMode
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 @Composable
@@ -953,10 +956,22 @@ private fun TabsCollectionList(
     modifier: Modifier = Modifier
 ) {
     val view = LocalView.current
+    val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val touchSlop = LocalViewConfiguration.current.touchSlop
     val dragThresholdPx = with(density) { 12.dp.toPx() }
     val ungrouped = remember(pageTabs) { pageTabs.filter { it.groupId == null } }
+
+    var closingTabIds by remember { mutableStateOf(setOf<String>()) }
+    fun requestCloseTabAnimated(tabId: String) {
+        if (tabId in closingTabIds) return
+        closingTabIds = closingTabIds + tabId
+        scope.launch {
+            delay(210L)
+            onCloseTab(tabId)
+            closingTabIds = closingTabIds - tabId
+        }
+    }
 
     val itemBounds = remember { mutableStateMapOf<String, Rect>() }
     var draggedTabId by remember { mutableStateOf<String?>(null) }
@@ -1016,6 +1031,7 @@ private fun TabsCollectionList(
                     draggedTabId = draggedTabId,
                     dragOffsetY = dragOffsetY,
                     hoverTabInsert = hoverTabInsert,
+                    closingTabIds = closingTabIds,
                     hapticsEnabled = hapticsEnabled,
                     onHeaderPositioned = { rect -> itemBounds["grphead_${group.id}"] = rect },
                     onTabPositioned = { tid, rect ->
@@ -1057,7 +1073,7 @@ private fun TabsCollectionList(
                     },
                     onOpenTabMenu = onOpenTabMenu,
                     onSelectTab = onSelectTab,
-                    onCloseTab = onCloseTab,
+                    onCloseTab = { requestCloseTabAnimated(it) },
                     onToggleCollapse = { onToggleGroupCollapse(group.id) },
                     onToggleMenu = { onToggleGroupMenu(group.id) },
                     onRename = { onRequestRenameGroup(group) },
@@ -1133,14 +1149,19 @@ private fun TabsCollectionList(
                         if (insertTarget != null && !insertTarget.second) {
                             InsertIndicatorBar()
                         }
-                        TabRowItem(
-                            tab = tab,
-                            active = tab.id == activeTabId,
-                            containerLabel = containerBadge,
-                            shape = RoundedCornerShape(14.dp),
-                            hapticsEnabled = hapticsEnabled,
-                            onClose = { onCloseTab(tab.id) }
-                        )
+                        AnimatedVisibility(
+                            visible = tab.id !in closingTabIds,
+                            exit = RufoxMotion.tabCollapseExit()
+                        ) {
+                            TabRowItem(
+                                tab = tab,
+                                active = tab.id == activeTabId,
+                                containerLabel = containerBadge,
+                                shape = RoundedCornerShape(14.dp),
+                                hapticsEnabled = hapticsEnabled,
+                                onClose = { requestCloseTabAnimated(tab.id) }
+                            )
+                        }
                         if (insertTarget != null && insertTarget.second) {
                             InsertIndicatorBar()
                         }
@@ -1151,19 +1172,26 @@ private fun TabsCollectionList(
             val gridRows = ungrouped.chunked(2)
             items(gridRows, key = { pair -> "grid_${pair.joinToString("_") { it.id }}" }) { pair ->
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().animateItem(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     pair.forEach { tab ->
-                        TabGridCard(
-                            tab = tab,
-                            active = tab.id == activeTabId,
-                            hapticsEnabled = hapticsEnabled,
-                            onClick = { onSelectTab(tab.id) },
-                            onLongClick = { onOpenTabMenu(tab) },
-                            onClose = { onCloseTab(tab.id) },
-                            modifier = Modifier.weight(1f)
-                        )
+                        Box(modifier = Modifier.weight(1f)) {
+                            AnimatedVisibility(
+                                visible = tab.id !in closingTabIds,
+                                exit = RufoxMotion.tabCollapseExit()
+                            ) {
+                                TabGridCard(
+                                    tab = tab,
+                                    active = tab.id == activeTabId,
+                                    hapticsEnabled = hapticsEnabled,
+                                    onClick = { onSelectTab(tab.id) },
+                                    onLongClick = { onOpenTabMenu(tab) },
+                                    onClose = { requestCloseTabAnimated(tab.id) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
                     }
                     if (pair.size == 1) {
                         Spacer(Modifier.weight(1f))
@@ -1255,6 +1283,7 @@ private fun TabGroupBlock(
     draggedTabId: String?,
     dragOffsetY: Float,
     hoverTabInsert: Pair<String, Boolean>?,
+    closingTabIds: Set<String>,
     hapticsEnabled: Boolean,
     onHeaderPositioned: (Rect) -> Unit,
     onTabPositioned: (String, Rect) -> Unit,
@@ -1401,14 +1430,19 @@ private fun TabGroupBlock(
                                 if (insertTarget != null && !insertTarget.second) {
                                     InsertIndicatorBar()
                                 }
-                                TabRowItem(
-                                    tab = tab,
-                                    active = tab.id == activeTabId,
-                                    containerLabel = null,
-                                    shape = RufoxShapes.segmented(idx, tabs.size),
-                                    hapticsEnabled = hapticsEnabled,
-                                    onClose = { onCloseTab(tab.id) }
-                                )
+                                AnimatedVisibility(
+                                    visible = tab.id !in closingTabIds,
+                                    exit = RufoxMotion.tabCollapseExit()
+                                ) {
+                                    TabRowItem(
+                                        tab = tab,
+                                        active = tab.id == activeTabId,
+                                        containerLabel = null,
+                                        shape = RufoxShapes.segmented(idx, tabs.size),
+                                        hapticsEnabled = hapticsEnabled,
+                                        onClose = { onCloseTab(tab.id) }
+                                    )
+                                }
                                 if (insertTarget != null && insertTarget.second) {
                                     InsertIndicatorBar()
                                 }
@@ -1425,15 +1459,22 @@ private fun TabGroupBlock(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             pair.forEach { tab ->
-                                TabGridCard(
-                                    tab = tab,
-                                    active = tab.id == activeTabId,
-                                    hapticsEnabled = hapticsEnabled,
-                                    onClick = { onSelectTab(tab.id) },
-                                    onLongClick = { onOpenTabMenu(tab) },
-                                    onClose = { onCloseTab(tab.id) },
-                                    modifier = Modifier.weight(1f)
-                                )
+                                Box(modifier = Modifier.weight(1f)) {
+                                    AnimatedVisibility(
+                                        visible = tab.id !in closingTabIds,
+                                        exit = RufoxMotion.tabCollapseExit()
+                                    ) {
+                                        TabGridCard(
+                                            tab = tab,
+                                            active = tab.id == activeTabId,
+                                            hapticsEnabled = hapticsEnabled,
+                                            onClick = { onSelectTab(tab.id) },
+                                            onLongClick = { onOpenTabMenu(tab) },
+                                            onClose = { onCloseTab(tab.id) },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
                             }
                             if (pair.size == 1) {
                                 Spacer(Modifier.weight(1f))

@@ -106,6 +106,15 @@ data class PageTranslationState(
     val error: String? = null
 )
 
+data class TranslationModelInfo(
+    val languageCode: String,
+    val displayName: String,
+    val nativeName: String,
+    val isDownloaded: Boolean,
+    val sizeBytes: Long,
+    val isBusy: Boolean = false
+)
+
 @Serializable
 enum class PermissionPolicy(val label: String) {
     ASK("Спрашивать"),

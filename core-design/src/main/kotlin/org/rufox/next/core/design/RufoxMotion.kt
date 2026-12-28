@@ -9,6 +9,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.view.HapticFeedbackConstants
+import android.view.RoundedCorner
 import android.view.View
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
@@ -16,6 +17,7 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.PathEasing
 import androidx.compose.animation.core.Spring
@@ -35,8 +37,11 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.shape.AbsoluteRoundedCornerShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -46,7 +51,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -55,6 +63,14 @@ import androidx.compose.ui.unit.dp
 object RufoxMotion {
     private const val PROGRESS_THRESHOLD = 0.35f
     const val DEFAULT_DURATION_MS = 300
+    const val SETTINGS_PUSH_DURATION_MS = 320
+    const val SETTINGS_POP_DURATION_MS = 360
+    const val SETTINGS_PARALLAX_FRACTION = 0.30f
+    const val SETTINGS_PREDICTIVE_PARALLAX = 0.25f
+    const val SETTINGS_MAX_SCRIM_ALPHA = 0.50f
+
+    val settingsPushEasing = CubicBezierEasing(0.3f, 0.7f, 0.5f, 1f)
+    val settingsPopEasing = CubicBezierEasing(0.3f, 0.3f, 0.3f, 1f)
 
     val emphasizedEasing: Easing = PathEasing(
         Path().apply {
@@ -130,54 +146,92 @@ object RufoxMotion {
 
     fun settingsTransition(
         forward: Boolean,
-        durationMillis: Int = 300
+        instant: Boolean = false
     ): ContentTransform {
+        if (instant) {
+            return EnterTransition.None togetherWith ExitTransition.None
+        }
         return if (forward) {
-            val enter = slideInHorizontally(
-                animationSpec = tween<IntOffset>(durationMillis = durationMillis, easing = emphasizedEasing)
-            ) { fullWidth ->
-                (fullWidth * 0.24f).toInt().coerceIn(56, 220)
-            } + fadeIn(
-                animationSpec = tween(durationMillis = 190, easing = emphasizedDecelerate)
+            val slideSpec = tween<IntOffset>(
+                durationMillis = SETTINGS_PUSH_DURATION_MS,
+                easing = settingsPushEasing
             )
-            val exit = slideOutHorizontally(
-                animationSpec = tween<IntOffset>(durationMillis = durationMillis, easing = emphasizedEasing)
-            ) { fullWidth ->
-                -(fullWidth * 0.10f).toInt().coerceIn(24, 96)
-            } + scaleOut(
-                targetScale = 0.96f,
-                animationSpec = tween(durationMillis = durationMillis, easing = emphasizedEasing)
-            ) + fadeOut(
-                animationSpec = tween(durationMillis = 220, easing = effectsEasing)
+            val enter = slideInHorizontally(animationSpec = slideSpec) { fullWidth -> fullWidth }
+            val exit = slideOutHorizontally(animationSpec = slideSpec) { fullWidth ->
+                -(fullWidth * SETTINGS_PARALLAX_FRACTION).toInt()
+            } + fadeOut(
+                animationSpec = tween(durationMillis = SETTINGS_PUSH_DURATION_MS, easing = LinearEasing),
+                targetAlpha = 0.52f
             )
             (enter togetherWith exit).apply {
                 targetContentZIndex = 1f
             }
         } else {
-            val enter = slideInHorizontally(
-                animationSpec = tween<IntOffset>(durationMillis = durationMillis, easing = emphasizedEasing)
-            ) { fullWidth ->
-                -(fullWidth * 0.10f).toInt().coerceIn(24, 96)
-            } + scaleIn(
-                initialScale = 0.96f,
-                animationSpec = tween(durationMillis = durationMillis, easing = emphasizedEasing)
-            ) + fadeIn(
-                animationSpec = tween(durationMillis = 210, easing = emphasizedDecelerate)
+            val slideSpec = tween<IntOffset>(
+                durationMillis = SETTINGS_POP_DURATION_MS,
+                easing = settingsPopEasing
             )
-            val exit = slideOutHorizontally(
-                animationSpec = tween<IntOffset>(durationMillis = durationMillis, easing = emphasizedEasing)
-            ) { fullWidth ->
-                (fullWidth * 0.26f).toInt().coerceIn(64, 240)
-            } + scaleOut(
-                targetScale = 0.92f,
-                animationSpec = tween(durationMillis = durationMillis, easing = emphasizedEasing)
-            ) + fadeOut(
-                animationSpec = tween(durationMillis = 190, easing = emphasizedAccelerate)
+            val enter = slideInHorizontally(animationSpec = slideSpec) { fullWidth ->
+                -(fullWidth * SETTINGS_PARALLAX_FRACTION).toInt()
+            } + fadeIn(
+                animationSpec = tween(durationMillis = SETTINGS_POP_DURATION_MS, easing = LinearEasing),
+                initialAlpha = 0.52f
             )
+            val exit = slideOutHorizontally(animationSpec = slideSpec) { fullWidth -> fullWidth }
             (enter togetherWith exit).apply {
-                targetContentZIndex = 0f
+                targetContentZIndex = -1f
             }
         }
+    }
+
+    fun folderModalEnter(origin: TransformOrigin = TransformOrigin.Center): EnterTransition {
+        return fadeIn(
+            tween(durationMillis = 150, easing = emphasizedDecelerate)
+        ) + scaleIn(
+            initialScale = 0.36f,
+            transformOrigin = origin,
+            animationSpec = spring(
+                dampingRatio = 0.86f,
+                stiffness = 520f
+            )
+        )
+    }
+
+    fun folderModalExit(origin: TransformOrigin = TransformOrigin.Center): ExitTransition {
+        return fadeOut(
+            tween(durationMillis = 140, easing = emphasizedAccelerate)
+        ) + scaleOut(
+            targetScale = 0.38f,
+            transformOrigin = origin,
+            animationSpec = tween(durationMillis = 175, easing = emphasizedAccelerate)
+        )
+    }
+
+    fun tabCollapseExit(): ExitTransition {
+        return shrinkVertically(
+            animationSpec = tween(durationMillis = 210, easing = emphasizedAccelerate),
+            shrinkTowards = Alignment.CenterVertically
+        ) + scaleOut(
+            targetScale = 0.90f,
+            animationSpec = tween(durationMillis = 180, easing = emphasizedAccelerate)
+        ) + fadeOut(
+            animationSpec = tween(durationMillis = 150, easing = emphasizedAccelerate)
+        )
+    }
+
+    fun tabSwipeContentTransition(direction: Int): ContentTransform {
+        val dir = if (direction >= 0) 1 else -1
+        val enter = slideInHorizontally(
+            animationSpec = tween(durationMillis = 210, easing = emphasizedDecelerate)
+        ) { fullWidth -> (fullWidth * 0.36f * dir).toInt() } + fadeIn(
+            tween(durationMillis = 160, easing = emphasizedDecelerate)
+        )
+        val exit = slideOutHorizontally(
+            animationSpec = tween(durationMillis = 160, easing = emphasizedAccelerate)
+        ) { fullWidth -> -(fullWidth * 0.32f * dir).toInt() } + fadeOut(
+            tween(durationMillis = 120, easing = emphasizedAccelerate)
+        )
+        return enter togetherWith exit
     }
 
     fun sharedAxisY(
@@ -277,24 +331,6 @@ object RufoxMotion {
         ) { (it * 0.12f).toInt().coerceAtLeast(36) }
     }
 
-    fun folderModalEnter(): EnterTransition {
-        return fadeIn(
-            tween(durationMillis = 180, easing = emphasizedDecelerate)
-        ) + scaleIn(
-            initialScale = 0.88f,
-            animationSpec = expressiveSpatialSpec()
-        )
-    }
-
-    fun folderModalExit(): ExitTransition {
-        return fadeOut(
-            tween(durationMillis = 120, easing = emphasizedAccelerate)
-        ) + scaleOut(
-            targetScale = 0.92f,
-            animationSpec = tween(durationMillis = 140, easing = emphasizedAccelerate)
-        )
-    }
-
     fun expandSectionEnter(): EnterTransition {
         return expandVertically(
             animationSpec = spring<IntSize>(
@@ -313,6 +349,32 @@ object RufoxMotion {
             ),
             shrinkTowards = Alignment.Top
         ) + fadeOut(tween(durationMillis = 120, easing = emphasizedAccelerate))
+    }
+}
+
+@Composable
+fun rememberDisplayCornerShape(): Shape {
+    val view = LocalView.current
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+        return RoundedCornerShape(28.dp)
+    }
+    val insets = view.rootWindowInsets ?: return RoundedCornerShape(28.dp)
+    return remember(insets) {
+        fun radius(position: Int): Float = insets.getRoundedCorner(position)?.radius?.toFloat() ?: 0f
+        val tl = radius(RoundedCorner.POSITION_TOP_LEFT)
+        val tr = radius(RoundedCorner.POSITION_TOP_RIGHT)
+        val br = radius(RoundedCorner.POSITION_BOTTOM_RIGHT)
+        val bl = radius(RoundedCorner.POSITION_BOTTOM_LEFT)
+        if (tl + tr + br + bl == 0f) {
+            RoundedCornerShape(28.dp)
+        } else {
+            AbsoluteRoundedCornerShape(
+                topLeft = tl,
+                topRight = tr,
+                bottomRight = br,
+                bottomLeft = bl
+            )
+        }
     }
 }
 

@@ -14,7 +14,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -43,7 +42,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -113,12 +111,14 @@ import org.rufox.next.core.design.RufoxShapes
 import org.rufox.next.core.design.RufoxSwitchRow
 import org.rufox.next.core.design.RufoxTabCountIcon
 import org.rufox.next.core.design.RufoxTheme
+import org.rufox.next.core.design.rememberDisplayCornerShape
 import org.rufox.next.core.gecko.ActiveExtensionPopup
 import org.rufox.next.core.gecko.BrowserEngineState
 import org.rufox.next.core.gecko.PendingDownloadRequest
 import org.rufox.next.core.gecko.RufoxCookieBridge
 import org.rufox.next.core.gecko.RufoxGeckoPrefsBridge
 import org.rufox.next.core.gecko.RufoxGeckoRuntime
+import org.rufox.next.core.gecko.RufoxPageTranslator
 import org.rufox.next.core.gecko.RufoxSiteCleaner
 import org.rufox.next.core.gecko.RufoxTabController
 import org.rufox.next.core.gecko.RufoxWebExtensionManager
@@ -151,6 +151,7 @@ import org.rufox.next.core.model.TabPartitionLogic
 import org.rufox.next.core.model.TabsPage
 import org.rufox.next.core.model.TabsViewMode
 import org.rufox.next.core.model.TrackingProtectionLevel
+import org.rufox.next.core.model.TranslationModelInfo
 import org.rufox.next.core.model.TranslationPhase
 import org.rufox.next.core.model.WebPromptRequest
 import org.rufox.next.core.storage.RufoxBackupCrypto
@@ -200,8 +201,6 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import kotlin.coroutines.resume
-import kotlin.math.abs
-import kotlin.math.sign
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONObject
 
@@ -224,6 +223,9 @@ fun RufoxAppRoot(
     activeExtensionPopup: ActiveExtensionPopup?,
     externalTranslation: PageTranslationState? = null,
     supportedLocalLanguages: List<String> = emptyList(),
+    localTranslationModels: List<TranslationModelInfo> = emptyList(),
+    localModelsLoading: Boolean = false,
+    localModelsError: String? = null,
     activeScrollY: Int = 0,
     surfaceColorArgb: Int = 0xFF15141A.toInt(),
     isInPipMode: Boolean = false,
@@ -255,13 +257,13 @@ fun RufoxAppRoot(
     val backStack = remember { mutableStateListOf<AppRoute>(AppRoute.Home) }
     val currentRoute = backStack.last()
     var lastNavForward by remember { mutableStateOf(true) }
+    var skipNextSettingsAnim by remember { mutableStateOf(false) }
     val scrollStates = remember { mutableMapOf<SettingsDestination, LazyListState>() }
 
     val predictiveProgress = remember { Animatable(0f) }
     var predictiveActive by remember { mutableStateOf(false) }
     var predictiveEdge by remember { mutableStateOf(BackEventCompat.EDGE_LEFT) }
-    var predictiveDy by remember { mutableStateOf(0f) }
-    val predictiveGestureEasing = remember { CubicBezierEasing(0.1f, 0.1f, 0f, 1f) }
+    val displayCornerShape = rememberDisplayCornerShape()
 
     var restoredRouteApplied by remember { mutableStateOf(false) }
     var browserShownOnce by remember { mutableStateOf(false) }
@@ -353,13 +355,15 @@ fun RufoxAppRoot(
 
     fun navigate(route: AppRoute) {
         if (backStack.lastOrNull() != route) {
+            skipNextSettingsAnim = false
             lastNavForward = true
             backStack.add(route)
         }
     }
 
-    fun navigateBack(): Boolean {
+    fun navigateBack(instant: Boolean = false): Boolean {
         return if (backStack.size > 1) {
+            skipNextSettingsAnim = instant
             lastNavForward = false
             backStack.removeAt(backStack.lastIndex)
             true
@@ -521,10 +525,17 @@ fun RufoxAppRoot(
             AppRoute.Settings(SettingsDestination.COOKIES),
             AppRoute.Settings(SettingsDestination.BACKUP) -> refreshCookies()
             AppRoute.Settings(SettingsDestination.ABOUT_CONFIG) -> refreshGeckoPrefs()
+            AppRoute.Settings(SettingsDestination.TRANSLATOR) -> RufoxPageTranslator.refreshLocalModels()
             AppRoute.Settings(SettingsDestination.DOWNLOADS_LIST) -> {
                 scope.launch { downloadManager.pruneMissingFiles(stored.downloads) }
             }
             else -> Unit
+        }
+    }
+
+    LaunchedEffect(translateSheetOpen) {
+        if (translateSheetOpen) {
+            RufoxPageTranslator.refreshLocalModels()
         }
     }
 
@@ -933,16 +944,13 @@ fun RufoxAppRoot(
     val canPredictiveBackSettings = !hasBlockingOverlay && currentRoute is AppRoute.Settings && backStack.size > 1
 
     PredictiveBackHandler(enabled = canPredictiveBackSettings) { backFlow ->
-        var initialY: Float? = null
         var crossed = false
         try {
             backFlow.collect { event ->
-                val startY = initialY ?: event.touchY.also { initialY = it }
                 predictiveEdge = event.swipeEdge
                 predictiveActive = true
                 val p = event.progress.coerceIn(0f, 1f)
                 predictiveProgress.snapTo(p)
-                predictiveDy = event.touchY - startY
                 if (!crossed && p >= 0.18f) {
                     crossed = true
                     RufoxHaptics.tap(view, stored.settings.hapticsEnabled)
@@ -950,13 +958,15 @@ fun RufoxAppRoot(
                     crossed = false
                 }
             }
+            val remainingMs = (RufoxMotion.SETTINGS_POP_DURATION_MS * (1f - predictiveProgress.value))
+                .toInt()
+                .coerceIn(90, RufoxMotion.SETTINGS_POP_DURATION_MS)
+            predictiveProgress.animateTo(1f, tween(remainingMs, easing = RufoxMotion.settingsPopEasing))
+            navigateBack(instant = true)
             predictiveActive = false
             predictiveProgress.snapTo(0f)
-            predictiveDy = 0f
-            navigateBack()
         } catch (_: CancellationException) {
-            predictiveProgress.animateTo(0f, tween(220, easing = RufoxMotion.emphasizedEasing))
-            predictiveDy = 0f
+            predictiveProgress.animateTo(0f, tween(220, easing = RufoxMotion.settingsPushEasing))
             predictiveActive = false
         }
     }
@@ -1158,12 +1168,6 @@ fun RufoxAppRoot(
                                     },
                                     onLongPressTabs = { tabButtonMenuCanClose = false },
                                     onOpenMenu = { menuOpen = true },
-                                    onUpdateScale = { pct ->
-                                        scope.launch { repository.updateSettings { it.copy(homeTileScalePercent = pct) } }
-                                    },
-                                    onUpdateBookmarkSync = { sync ->
-                                        scope.launch { repository.updateSettings { it.copy(syncHomeWithBookmarks = sync) } }
-                                    },
                                     onMoveShortcutToFolder = { scId, targetFolderId ->
                                         scope.launch {
                                             repository.updateHome(
@@ -1372,8 +1376,15 @@ fun RufoxAppRoot(
                                     SettingsDestination.TRANSLATOR -> TranslatorSettingsScreen(
                                         settings = stored.settings,
                                         supportedLocalCodes = supportedLocalLanguages,
+                                        localModels = localTranslationModels,
+                                        localModelsLoading = localModelsLoading,
+                                        localModelsError = localModelsError,
                                         listState = listState,
                                         onUpdateSettings = { transform -> scope.launch { repository.updateSettings(transform) } },
+                                        onRefreshLocalModels = { RufoxPageTranslator.refreshLocalModels() },
+                                        onDownloadLocalModel = { code -> RufoxPageTranslator.downloadLocalModel(code) },
+                                        onDeleteLocalModel = { code -> RufoxPageTranslator.deleteLocalModel(code) },
+                                        onDeleteAllLocalModels = { RufoxPageTranslator.deleteAllLocalModels() },
                                         onBack = { navigateBack() }
                                     )
                                     SettingsDestination.MINISTRY -> MinistryCertScreen(
@@ -1931,24 +1942,33 @@ fun RufoxAppRoot(
                 }
             }
 
-            val rawBackProgress = predictiveProgress.value
+            val rawBackProgress = predictiveProgress.value.coerceIn(0f, 1f)
             val isPeekingBack = (predictiveActive || rawBackProgress > 0.001f) && currentRoute is AppRoute.Settings
-            val easedBack = if (isPeekingBack) predictiveGestureEasing.transform(rawBackProgress.coerceIn(0f, 1f)) else 0f
+            val backDir = if (predictiveEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
             if (isPeekingBack) {
                 val peekRoute = backStack.getOrNull(backStack.lastIndex - 1)
+                val scrimAlpha = (1f - rawBackProgress) * RufoxMotion.SETTINGS_MAX_SCRIM_ALPHA
                 if (peekRoute != null && peekRoute != AppRoute.Browser) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                val s = 0.96f + 0.04f * easedBack
-                                scaleX = s
-                                scaleY = s
-                                alpha = 0.72f + 0.28f * easedBack
+                                translationX = -backDir * size.width * RufoxMotion.SETTINGS_PREDICTIVE_PARALLAX * (1f - rawBackProgress)
                             }
                     ) {
                         renderOverlayRoute(peekRoute)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = scrimAlpha))
+                        )
                     }
+                } else if (peekRoute == AppRoute.Browser) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = scrimAlpha))
+                    )
                 }
             }
 
@@ -1956,18 +1976,11 @@ fun RufoxAppRoot(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        if (easedBack > 0.001f) {
-                            val scale = 1f - 0.12f * easedBack
-                            val maxShiftX = (0.06f * size.width - 8.dp.toPx()).coerceAtLeast(0f)
-                            val dir = if (predictiveEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
-                            val normDy = (abs(predictiveDy) / (size.height * 0.35f).coerceAtLeast(1f)).coerceIn(0f, 1f)
-                            scaleX = scale
-                            scaleY = scale
-                            translationX = dir * maxShiftX * easedBack
-                            translationY = sign(predictiveDy) * normDy * 24.dp.toPx() * easedBack
-                            shape = RoundedCornerShape((28f * easedBack).dp)
+                        if (isPeekingBack && rawBackProgress > 0.001f) {
+                            translationX = backDir * size.width * rawBackProgress
+                            shape = displayCornerShape
                             clip = true
-                            shadowElevation = (12f * easedBack).dp.toPx()
+                            shadowElevation = 12.dp.toPx()
                         }
                     }
             ) {
@@ -1976,7 +1989,10 @@ fun RufoxAppRoot(
                     transitionSpec = {
                         val involvesSettings = initialState is AppRoute.Settings || targetState is AppRoute.Settings
                         if (involvesSettings) {
-                            RufoxMotion.settingsTransition(forward = lastNavForward)
+                            RufoxMotion.settingsTransition(
+                                forward = lastNavForward,
+                                instant = skipNextSettingsAnim
+                            )
                         } else {
                             RufoxMotion.sharedAxisZ(enteringDeeper = lastNavForward)
                         }
@@ -2779,6 +2795,7 @@ fun RufoxAppRoot(
                 config = stored.settings.translator,
                 activeTranslation = activeTranslationState,
                 supportedLocalCodes = supportedLocalLanguages,
+                downloadedModelsCount = localTranslationModels.count { it.isDownloaded },
                 hapticsEnabled = stored.settings.hapticsEnabled,
                 onApplyAndTranslate = { provider, targetLangPref ->
                     val nextConfig = stored.settings.translator.copy(

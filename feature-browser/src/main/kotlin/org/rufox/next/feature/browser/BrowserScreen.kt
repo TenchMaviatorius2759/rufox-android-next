@@ -102,6 +102,7 @@ import org.rufox.next.core.model.PageTranslationState
 import org.rufox.next.core.model.RufoxContainer
 import org.rufox.next.core.model.RufoxTab
 import org.rufox.next.core.model.RufoxUrlResolver
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
@@ -153,8 +154,15 @@ fun BrowserScreen(
     }
 
     val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
     val hideChrome = isFullscreen || isInPipMode
-    val dynamicOverlayMode = !hideChrome && collapseToolbarOnScroll
+    val isExtensionOrInternalPage = activeTab?.url?.let {
+        it.startsWith("moz-extension://", ignoreCase = true) || it.startsWith("about:", ignoreCase = true)
+    } == true
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val imeVisible = imeBottomPx > 0
+    val hideBottomToolbarForIme = imeVisible && !findBarOpen && !hideChrome
+    val dynamicOverlayMode = !hideChrome && collapseToolbarOnScroll && !isExtensionOrInternalPage && !hideBottomToolbarForIme
     var toolbarHeightPx by remember { mutableIntStateOf(0) }
     val hiddenAnim = remember { Animatable(0f) }
     var isDraggingToolbar by remember { mutableStateOf(false) }
@@ -162,7 +170,7 @@ fun BrowserScreen(
 
     val canCollapse = dynamicOverlayMode && !findBarOpen && toolbarHeightPx > 0
 
-    LaunchedEffect(activeTab?.id, activeTab?.url, findBarOpen, collapseToolbarOnScroll, hideChrome) {
+    LaunchedEffect(activeTab?.id, activeTab?.url, findBarOpen, collapseToolbarOnScroll, hideChrome, isExtensionOrInternalPage, hideBottomToolbarForIme) {
         isDraggingToolbar = false
         prevScrollY = activeScrollY
         if (hiddenAnim.value != 0f) {
@@ -286,10 +294,17 @@ fun BrowserScreen(
         }
     }
 
+    val rootImeMod = if (!hideChrome && !findBarOpen) {
+        Modifier.windowInsetsPadding(WindowInsets.ime)
+    } else {
+        Modifier
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(if (hideChrome) Color.Black else MaterialTheme.colorScheme.surface)
+            .then(rootImeMod)
     ) {
         if (!hideChrome) {
             Spacer(modifier = Modifier.statusBarsPadding())
@@ -376,7 +391,7 @@ fun BrowserScreen(
             }
         }
 
-        if (!hideChrome && !dynamicOverlayMode) {
+        if (!hideChrome && !dynamicOverlayMode && !hideBottomToolbarForIme) {
             RufoxTranslationBanner(
                 state = translationState,
                 visible = !findBarOpen,
@@ -517,9 +532,14 @@ private fun UrlCapsuleWithOutlineProgress(
 ) {
     val view = LocalView.current
     val ext = LocalRufoxColors.current
+    val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val swipeThresholdPx = with(density) { 48.dp.toPx() }
+    val maxSwipeVisualPx = with(density) { 64.dp.toPx() }
     var dragAccumulated by remember { mutableFloatStateOf(0f) }
+    var crossedDetent by remember { mutableStateOf(false) }
+    var lastSwipeDirection by remember { mutableIntStateOf(1) }
+    val capsuleShiftAnim = remember { Animatable(0f) }
 
     val containerColor = container?.let { Color(it.colorArgb) }
     val progressColor = containerColor ?: MaterialTheme.colorScheme.primary
@@ -544,19 +564,47 @@ private fun UrlCapsuleWithOutlineProgress(
     }
 
     val swipeModifier = if (swipeEnabled) {
-        Modifier.pointerInput(swipeThresholdPx) {
+        Modifier.pointerInput(swipeThresholdPx, hapticsEnabled) {
             detectHorizontalDragGestures(
-                onDragStart = { dragAccumulated = 0f },
+                onDragStart = {
+                    dragAccumulated = 0f
+                    crossedDetent = false
+                },
                 onDragEnd = {
-                    if (dragAccumulated > swipeThresholdPx) {
-                        onSwipeTab(-1)
-                    } else if (dragAccumulated < -swipeThresholdPx) {
-                        onSwipeTab(1)
+                    val delta = when {
+                        dragAccumulated > swipeThresholdPx -> -1
+                        dragAccumulated < -swipeThresholdPx -> 1
+                        else -> 0
                     }
                     dragAccumulated = 0f
+                    crossedDetent = false
+                    if (delta != 0) {
+                        lastSwipeDirection = delta
+                        RufoxHaptics.confirm(view, hapticsEnabled)
+                        onSwipeTab(delta)
+                    }
+                    scope.launch {
+                        capsuleShiftAnim.animateTo(0f, RufoxMotion.fastSpatialSpec())
+                    }
+                },
+                onDragCancel = {
+                    dragAccumulated = 0f
+                    crossedDetent = false
+                    scope.launch {
+                        capsuleShiftAnim.animateTo(0f, RufoxMotion.fastSpatialSpec())
+                    }
                 },
                 onHorizontalDrag = { _, dragAmount ->
                     dragAccumulated += dragAmount
+                    val nowCrossed = abs(dragAccumulated) >= swipeThresholdPx
+                    if (nowCrossed && !crossedDetent) {
+                        crossedDetent = true
+                        RufoxHaptics.tap(view, hapticsEnabled)
+                    } else if (!nowCrossed && crossedDetent) {
+                        crossedDetent = false
+                    }
+                    val damped = (dragAccumulated * 0.42f).coerceIn(-maxSwipeVisualPx, maxSwipeVisualPx)
+                    scope.launch { capsuleShiftAnim.snapTo(damped) }
                 }
             )
         }
@@ -564,10 +612,16 @@ private fun UrlCapsuleWithOutlineProgress(
         Modifier
     }
 
+    val shiftPx = capsuleShiftAnim.value
+    val swipeHintAlpha = (abs(shiftPx) / (maxSwipeVisualPx * 0.65f)).coerceIn(0f, 1f)
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(46.dp)
+            .graphicsLayer {
+                translationX = shiftPx
+            }
             .clip(CircleShape)
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
             .drawWithContent {
@@ -687,21 +741,49 @@ private fun UrlCapsuleWithOutlineProgress(
                         )
                         .padding(vertical = 8.dp)
                 ) {
-                    Text(
-                        text = buildAnnotatedString {
-                            if (prefix.isNotEmpty()) {
-                                withStyle(SpanStyle(color = ext.urlMuted, fontWeight = FontWeight.Normal)) {
-                                    append(prefix)
-                                }
+                    AnimatedContent(
+                        targetState = Triple(tab?.id.orEmpty(), prefix, rootDomain),
+                        contentKey = { it.first },
+                        transitionSpec = { RufoxMotion.tabSwipeContentTransition(lastSwipeDirection) },
+                        label = "rufoxUrlSwipeText"
+                    ) { (_, pfx, dom) ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (swipeHintAlpha > 0.1f && shiftPx > 0f) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = swipeHintAlpha),
+                                    modifier = Modifier.size(14.dp)
+                                )
                             }
-                            withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)) {
-                                append(rootDomain)
+                            Text(
+                                text = buildAnnotatedString {
+                                    if (pfx.isNotEmpty()) {
+                                        withStyle(SpanStyle(color = ext.urlMuted, fontWeight = FontWeight.Normal)) {
+                                            append(pfx)
+                                        }
+                                    }
+                                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)) {
+                                        append(dom)
+                                    }
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (swipeHintAlpha > 0.1f && shiftPx < 0f) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = swipeHintAlpha),
+                                    modifier = Modifier.size(14.dp)
+                                )
                             }
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                        }
+                    }
                 }
             }
 

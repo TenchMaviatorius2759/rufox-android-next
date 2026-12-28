@@ -272,6 +272,9 @@ class MainActivity : ComponentActivity() {
             val activeExtensionPopup by RufoxWebExtensionManager.activePopup.collectAsStateWithLifecycle()
             val externalTranslation by RufoxPageTranslator.externalStatus.collectAsStateWithLifecycle()
             val supportedLocalLanguages by RufoxPageTranslator.supportedLocalToCodes.collectAsStateWithLifecycle()
+            val localTranslationModels by RufoxPageTranslator.localModels.collectAsStateWithLifecycle()
+            val localModelsLoading by RufoxPageTranslator.localModelsLoading.collectAsStateWithLifecycle()
+            val localModelsError by RufoxPageTranslator.localModelsError.collectAsStateWithLifecycle()
             val privateTabCount = engineState.tabs.count { it.isPrivate }
 
             LaunchedEffect(Unit) {
@@ -340,6 +343,9 @@ class MainActivity : ComponentActivity() {
                 activeExtensionPopup = activeExtensionPopup,
                 externalTranslation = externalTranslation,
                 supportedLocalLanguages = supportedLocalLanguages,
+                localTranslationModels = localTranslationModels,
+                localModelsLoading = localModelsLoading,
+                localModelsError = localModelsError,
                 activeScrollY = activeScrollY,
                 surfaceColorArgb = currentSurfaceColorArgb,
                 isInPipMode = isInPipMode,

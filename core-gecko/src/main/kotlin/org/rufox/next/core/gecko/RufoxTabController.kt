@@ -528,7 +528,10 @@ class RufoxTabController(
                 )
             )
         }
-        translation.translate(fromCode, targetCode, null).accept(
+        val options = TranslationsController.SessionTranslation.TranslationOptions.Builder()
+            .downloadModel(true)
+            .build()
+        translation.translate(fromCode, targetCode, options).accept(
             {
                 _state.update { cur ->
                     val existing = cur.localTranslations[tabId]

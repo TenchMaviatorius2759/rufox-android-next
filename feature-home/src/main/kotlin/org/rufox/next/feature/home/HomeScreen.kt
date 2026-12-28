@@ -34,11 +34,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -61,6 +59,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
@@ -87,7 +86,6 @@ import org.rufox.next.core.design.RufoxPillButton
 import org.rufox.next.core.design.RufoxSegmentedGroup
 import org.rufox.next.core.design.RufoxSegmentedRow
 import org.rufox.next.core.design.RufoxShapes
-import org.rufox.next.core.design.RufoxSwitchRow
 import org.rufox.next.core.design.RufoxTabCountIcon
 import org.rufox.next.core.design.rufoxPressScale
 import org.rufox.next.core.model.BrowserSettings
@@ -120,8 +118,6 @@ fun HomeScreen(
     onOpenTabs: () -> Unit,
     onLongPressTabs: () -> Unit = {},
     onOpenMenu: () -> Unit,
-    onUpdateScale: (Int) -> Unit,
-    onUpdateBookmarkSync: (Boolean) -> Unit,
     onMoveShortcutToFolder: (shortcutId: String, folderId: String?) -> Unit,
     onReorderShortcut: (draggedId: String, targetId: String, insertAfter: Boolean) -> Unit,
     onUpdateShortcut: (shortcutId: String, title: String, url: String) -> Unit,
@@ -140,11 +136,11 @@ fun HomeScreen(
     var openFolderId by remember { mutableStateOf<String?>(null) }
     var editingShortcut by remember { mutableStateOf<HomeShortcut?>(null) }
     var editingFolder by remember { mutableStateOf<HomeFolder?>(null) }
-    var showHomeSettings by remember { mutableStateOf(false) }
     var showAddDialog by remember { mutableStateOf(false) }
     var showEngineMenu by remember { mutableStateOf(false) }
     var showModeSheet by remember { mutableStateOf(false) }
 
+    var rootBounds by remember { mutableStateOf(Rect.Zero) }
     val tileBounds = remember { mutableStateMapOf<String, Rect>() }
     var draggedSiteId by remember { mutableStateOf<String?>(null) }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
@@ -221,7 +217,12 @@ fun HomeScreen(
         hoverInsertSite = null
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface)
+            .onGloballyPositioned { rootBounds = it.boundsInRoot() }
+    ) {
         Column(modifier = contentModifier) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -251,66 +252,60 @@ fun HomeScreen(
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
-                val modeTint = when {
-                    isPrivate -> MaterialTheme.colorScheme.primary
-                    activeContainer != null -> Color(activeContainer.colorArgb)
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                }
-                val modeBg = when {
-                    isPrivate -> ext.primarySoft
-                    activeContainer != null -> Color(activeContainer.colorArgb).copy(alpha = 0.18f)
-                    else -> MaterialTheme.colorScheme.surfaceContainer
-                }
-                val modeLabel = when {
-                    isPrivate -> "Инкогнито"
-                    activeContainer != null -> activeContainer.name
-                    else -> "Обычная"
-                }
-                Row(
-                    modifier = Modifier
-                        .height(34.dp)
-                        .clip(CircleShape)
-                        .background(modeBg)
-                        .clickable {
-                            RufoxHaptics.tap(view, settings.hapticsEnabled)
-                            showModeSheet = true
+                if (isPrivate || activeContainer != null) {
+                    val modeTint = if (isPrivate) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        Color(activeContainer?.colorArgb ?: 0xFF8AB4F8.toInt())
+                    }
+                    val modeBg = if (isPrivate) {
+                        ext.primarySoft
+                    } else {
+                        modeTint.copy(alpha = 0.18f)
+                    }
+                    val modeLabel = if (isPrivate) "Инкогнито" else activeContainer?.name.orEmpty()
+                    Row(
+                        modifier = Modifier
+                            .height(34.dp)
+                            .clip(CircleShape)
+                            .background(modeBg)
+                            .clickable {
+                                RufoxHaptics.tap(view, settings.hapticsEnabled)
+                                showModeSheet = true
+                            }
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        if (isPrivate) {
+                            Icon(
+                                imageVector = RufoxIcons.IncognitoMask,
+                                contentDescription = null,
+                                tint = modeTint,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        } else if (activeContainer != null) {
+                            Icon(
+                                imageVector = RufoxIcons.containerIcon(activeContainer.iconKey),
+                                contentDescription = null,
+                                tint = modeTint,
+                                modifier = Modifier.size(15.dp)
+                            )
                         }
-                        .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    when {
-                        isPrivate -> Icon(
-                            imageVector = RufoxIcons.IncognitoMask,
-                            contentDescription = null,
-                            tint = modeTint,
-                            modifier = Modifier.size(16.dp)
+                        Text(
+                            text = modeLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = modeTint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        activeContainer != null -> Icon(
-                            imageVector = RufoxIcons.containerIcon(activeContainer.iconKey),
-                            contentDescription = null,
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Сменить режим вкладки",
                             tint = modeTint,
                             modifier = Modifier.size(15.dp)
                         )
-                        else -> RufoxTabCountIcon(
-                            count = tabCount,
-                            tint = modeTint,
-                            size = 15.dp
-                        )
                     }
-                    Text(
-                        text = modeLabel,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = modeTint,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = "Сменить режим вкладки",
-                        tint = modeTint,
-                        modifier = Modifier.size(15.dp)
-                    )
                 }
             }
 
@@ -466,35 +461,8 @@ fun HomeScreen(
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.End
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceContainer)
-                        .clickable {
-                            RufoxHaptics.tap(view, settings.hapticsEnabled)
-                            showHomeSettings = true
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Settings,
-                        contentDescription = "Настроить главную",
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
             Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -625,6 +593,16 @@ fun HomeScreen(
         if (openedFolder != null) {
             cachedFolder = openedFolder
         }
+        val activeFolderRect = (openFolderId ?: cachedFolder?.id)?.let { tileBounds["folder_$it"] }
+        val folderOrigin = remember(activeFolderRect, rootBounds) {
+            if (activeFolderRect != null && rootBounds.width > 1f && rootBounds.height > 1f) {
+                val fx = ((activeFolderRect.center.x - rootBounds.left) / rootBounds.width).coerceIn(0.08f, 0.92f)
+                val fy = ((activeFolderRect.center.y - rootBounds.top) / rootBounds.height).coerceIn(0.08f, 0.92f)
+                TransformOrigin(fx, fy)
+            } else {
+                TransformOrigin.Center
+            }
+        }
 
         AnimatedVisibility(
             visible = openedFolder != null,
@@ -644,8 +622,8 @@ fun HomeScreen(
 
         AnimatedVisibility(
             visible = openedFolder != null,
-            enter = RufoxMotion.folderModalEnter(),
-            exit = RufoxMotion.folderModalExit()
+            enter = RufoxMotion.folderModalEnter(folderOrigin),
+            exit = RufoxMotion.folderModalExit(folderOrigin)
         ) {
             val shownFolder = openedFolder ?: cachedFolder
             if (shownFolder != null) {
@@ -674,30 +652,11 @@ fun HomeScreen(
                             modifier = Modifier.padding(18.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "${shownFolder.name} (${folderItems.size})",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .clickable { openFolderId = null },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = "Закрыть",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
+                            Text(
+                                text = shownFolder.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
 
                             if (folderItems.isEmpty()) {
                                 Text(
@@ -1015,59 +974,6 @@ fun HomeScreen(
                         editingFolder = null
                     }
                 }
-            }
-        )
-    }
-
-    if (showHomeSettings) {
-        AlertDialog(
-            onDismissRequest = { showHomeSettings = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
-            title = { Text("Настройка главной", style = MaterialTheme.typography.titleMedium) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Масштаб плиток (50–200%)",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        listOf(75, 100, 125, 150).forEach { pct ->
-                            val selected = settings.homeTileScalePercent == pct
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(CircleShape)
-                                    .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
-                                    .clickable { onUpdateScale(pct) }
-                                    .padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "$pct%",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                    RufoxSwitchRow(
-                        title = "Синхронизация с Закладками",
-                        checked = settings.syncHomeWithBookmarks,
-                        onCheckedChange = onUpdateBookmarkSync
-                    )
-                }
-            },
-            confirmButton = {
-                RufoxPillButton(text = "Готово") { showHomeSettings = false }
             }
         )
     }
