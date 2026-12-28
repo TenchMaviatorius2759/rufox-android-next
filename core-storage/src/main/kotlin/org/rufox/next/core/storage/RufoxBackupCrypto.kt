@@ -165,17 +165,20 @@ object RufoxBackupCrypto {
 
     private fun decodeNextEnvelope(rawJson: String, password: String?): RufoxBackupPayload {
         val envelope = json.decodeFromString<EncryptedEnvelope>(rawJson)
+        require(envelope.format == NEXT_FORMAT) { "Неподдерживаемый формат файла" }
         return if (!envelope.encrypted) {
             requireNotNull(envelope.plainPayload) { "Отсутствуют данные резервной копии" }
         } else {
             require(!password.isNullOrEmpty()) { "Требуется пароль для расшифровки файла" }
+            require(envelope.iterations in MIN_ITERATIONS..MAX_ITERATIONS) { "Некорректные параметры KDF" }
             val decoder = Base64.getDecoder()
             val salt = decoder.decode(envelope.saltBase64)
             val iv = decoder.decode(envelope.ivBase64)
-            require(salt.size >= SALT_BYTES && iv.size == IV_BYTES) { "Некорректные параметры шифрования" }
             val cipherBytes = decoder.decode(envelope.ciphertextBase64)
-            val iterations = envelope.iterations.coerceIn(MIN_ITERATIONS, MAX_ITERATIONS)
-            val key = deriveKey(password, salt, iterations)
+            require(salt.size >= SALT_BYTES && iv.size == IV_BYTES && cipherBytes.size > GCM_TAG_BITS / 8) {
+                "Некорректные параметры шифрования"
+            }
+            val key = deriveKey(password, salt, envelope.iterations)
             val plainBytes = try {
                 val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                 cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))

@@ -511,8 +511,12 @@ object RufoxCookieBridge {
                     .put("cmd", "set")
                     .put("cookies", arr)
                 registerCallback(id) { resp ->
-                    val added = resp.optInt("written", 0)
-                    sendChunk(index + 1, totalWritten + added)
+                    if (resp.length() == 0) {
+                        onDone(totalWritten)
+                    } else {
+                        val added = resp.optInt("written", 0)
+                        sendChunk(index + 1, totalWritten + added)
+                    }
                 }
                 runCatching { port.postMessage(req) }.onFailure {
                     pendingCallbacks.remove(id)

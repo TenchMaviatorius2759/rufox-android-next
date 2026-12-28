@@ -131,7 +131,9 @@ object RufoxCookieTransfer {
         val salt = base64.decode(envelope.getString("salt"))
         val iv = base64.decode(envelope.getString("iv"))
         val data = base64.decode(envelope.getString("data"))
-        require(salt.size == SALT_BYTES && iv.size == IV_BYTES) { "Некорректный заголовок шифрования" }
+        require(salt.size == SALT_BYTES && iv.size == IV_BYTES && data.size > TAG_BITS / 8) {
+            "Некорректный заголовок шифрования"
+        }
         val plain = try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, deriveKey(password, salt, iterations), GCMParameterSpec(TAG_BITS, iv))

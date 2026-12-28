@@ -13,6 +13,7 @@ import org.rufox.next.core.model.HomeShortcut
 import org.rufox.next.core.model.RufoxBackupPayload
 import org.rufox.next.core.model.RufoxBookmark
 import org.rufox.next.core.model.RufoxHistoryItem
+import java.util.Base64
 
 class RufoxBackupCryptoTest {
     @Test
@@ -230,21 +231,34 @@ class RufoxBackupCryptoTest {
         var wrongPassFailed = false
         try {
             RufoxBackupCrypto.importFromJson(encrypted, "wrong-password")
-        } catch (_: Throwable) {
+        } catch (_: RufoxWrongPasswordException) {
             wrongPassFailed = true
         }
         assertTrue(wrongPassFailed)
 
         val tamperedObj = JSONObject(encrypted)
-        val rawData = tamperedObj.optString("data").ifEmpty { tamperedObj.optString("ciphertext") }
-        val flipped = if (rawData.startsWith("A")) "B" + rawData.drop(1) else "A" + rawData.drop(1)
-        if (tamperedObj.has("data")) tamperedObj.put("data", flipped) else tamperedObj.put("ciphertext", flipped)
+        assertTrue(tamperedObj.has("ciphertextBase64"))
+        val cipherBytes = Base64.getDecoder().decode(tamperedObj.getString("ciphertextBase64"))
+        assertTrue(cipherBytes.size > 16)
+        cipherBytes[cipherBytes.lastIndex] = (cipherBytes[cipherBytes.lastIndex].toInt() xor 0xFF).toByte()
+        tamperedObj.put("ciphertextBase64", Base64.getEncoder().encodeToString(cipherBytes))
         var tamperFailed = false
         try {
             RufoxBackupCrypto.importFromJson(tamperedObj.toString(), "Str0ng!Pass#2026")
-        } catch (_: Throwable) {
+        } catch (_: RufoxWrongPasswordException) {
             tamperFailed = true
         }
         assertTrue(tamperFailed)
+
+        for (badIterations in listOf(10, 99_999_999)) {
+            val badKdfObj = JSONObject(encrypted).put("iterations", badIterations)
+            var kdfRejected = false
+            try {
+                RufoxBackupCrypto.importFromJson(badKdfObj.toString(), "Str0ng!Pass#2026")
+            } catch (_: IllegalArgumentException) {
+                kdfRejected = true
+            }
+            assertTrue(kdfRejected)
+        }
     }
 }

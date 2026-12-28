@@ -399,7 +399,7 @@ class RufoxDownloadManager(
                         require(parsedUrl.protocol.equals("http", ignoreCase = true) || parsedUrl.protocol.equals("https", ignoreCase = true)) {
                             "Повторная загрузка недоступна для этого источника"
                         }
-                        val conn = (parsedUrl.openConnection() as HttpURLConnection).apply {
+                        var activeConn = (parsedUrl.openConnection() as HttpURLConnection).apply {
                             connectTimeout = 15_000
                             readTimeout = 30_000
                             instanceFollowRedirects = true
@@ -411,37 +411,38 @@ class RufoxDownloadManager(
                                 }
                             }
                         }
-                        connection = conn
-                        val code = conn.responseCode
-                        capturedEtag = conn.getHeaderField("ETag")?.takeIf { it.isNotBlank() } ?: capturedEtag
+                        connection = activeConn
+                        val code = activeConn.responseCode
+                        capturedEtag = activeConn.getHeaderField("ETag")?.takeIf { it.isNotBlank() } ?: capturedEtag
                         when (code) {
                             HttpURLConnection.HTTP_PARTIAL -> {
                                 appendMode = startOffset > 0L
-                                val rangeTotal = parseContentRangeTotal(conn.getHeaderField("Content-Range"))
+                                val rangeTotal = parseContentRangeTotal(activeConn.getHeaderField("Content-Range"))
                                 if (rangeTotal != null && rangeTotal > 0L) {
                                     expectedTotal = rangeTotal
-                                } else if (conn.contentLengthLong > 0L) {
-                                    expectedTotal = startOffset + conn.contentLengthLong
+                                } else if (activeConn.contentLengthLong > 0L) {
+                                    expectedTotal = startOffset + activeConn.contentLengthLong
                                 }
                             }
                             HttpURLConnection.HTTP_OK -> {
                                 appendMode = false
                                 startOffset = 0L
-                                if (conn.contentLengthLong > 0L) {
-                                    expectedTotal = conn.contentLengthLong
+                                if (activeConn.contentLengthLong > 0L) {
+                                    expectedTotal = activeConn.contentLengthLong
                                 }
                             }
                             416 -> {
                                 appendMode = false
                                 startOffset = 0L
-                                conn.disconnect()
-                                val fresh = (URL(sourceUrl).openConnection() as HttpURLConnection).apply {
+                                activeConn.disconnect()
+                                val fresh = (parsedUrl.openConnection() as HttpURLConnection).apply {
                                     connectTimeout = 15_000
                                     readTimeout = 30_000
                                     instanceFollowRedirects = true
                                     setRequestProperty("User-Agent", "Mozilla/5.0 (Android; Mobile; rv:162.0) Gecko/162.0 Firefox/162.0")
                                 }
                                 connection = fresh
+                                activeConn = fresh
                                 if (fresh.responseCode !in 200..299) {
                                     error("HTTP ${fresh.responseCode}")
                                 }
@@ -452,7 +453,6 @@ class RufoxDownloadManager(
                             }
                             else -> error("HTTP $code")
                         }
-                        val activeConn = connection ?: error("Нет подключения")
                         activeConn.inputStream ?: error("Пустой поток ответа")
                     }
                 }
