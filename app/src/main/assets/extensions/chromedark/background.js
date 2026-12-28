@@ -1,6 +1,6 @@
 (() => {
     "use strict";
-    const NATIVE_DARK_KEY = "rufoxArgonDarkNativeHosts_v3";
+    const NATIVE_DARK_KEY = "rufoxArgonDarkNativeHosts_v4";
     const MAX_NATIVE_HOSTS = 500;
     const DEFAULT_NATIVE_DARK = [
         "youtube.com",
@@ -70,7 +70,7 @@
             ...currentConfig,
             nativeDarkHosts: Array.from(nativeDarkHosts)
         };
-        browser.storage.local.set({ rufoxArgonDarkCfg_v3: payload }).catch(() => {});
+        browser.storage.local.set({ rufoxArgonDarkCfg_v4: payload }).catch(() => {});
         updatePrepaintRegistration();
         browser.tabs.query({}).then((tabs) => {
             for (const tab of tabs) {

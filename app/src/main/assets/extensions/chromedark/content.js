@@ -8,10 +8,10 @@
     const VEIL_STYLE_ID = "rufox-chromedark-veil";
     const ATTR_MARK = "data-rufox-cd";
     const READY_ATTR = "data-rufox-cd-ready";
-    const CACHE_KEY = "__rufox_argon_native_dark_v3";
-    const DISABLED_CACHE_KEY = "__rufox_argon_disabled_v3";
-    const MODE_CACHE_KEY = "__rufox_argon_mode_v3";
-    const CFG_STORAGE_KEY = "rufoxArgonDarkCfg_v3";
+    const CACHE_KEY = "__rufox_argon_native_dark_v4";
+    const DISABLED_CACHE_KEY = "__rufox_argon_disabled_v4";
+    const MODE_CACHE_KEY = "__rufox_argon_mode_v4";
+    const CFG_STORAGE_KEY = "rufoxArgonDarkCfg_v4";
     const SKIP_TAGS = new Set([
         "SCRIPT", "STYLE", "NOSCRIPT", "LINK", "META", "HEAD", "TITLE",
         "IMG", "VIDEO", "AUDIO", "CANVAS", "PICTURE", "SOURCE", "IFRAME",
@@ -59,11 +59,6 @@
         const veil = document.createElement("style");
         veil.id = VEIL_STYLE_ID;
         veil.textContent = `
-            html:not([${READY_ATTR}]),
-            html:not([${READY_ATTR}]) body {
-                background-color: ${veilBg} !important;
-                color-scheme: dark !important;
-            }
             html:not([${READY_ATTR}])::after {
                 content: "" !important;
                 display: block !important;
@@ -294,8 +289,11 @@
 
     function readCanvasLightness() {
         const ownStyle = document.getElementById(STYLE_ID);
+        const veilStyle = document.getElementById(VEIL_STYLE_ID);
         const prevDisabled = ownStyle ? ownStyle.disabled : false;
+        const prevVeilDisabled = veilStyle ? veilStyle.disabled : false;
         if (ownStyle) ownStyle.disabled = true;
+        if (veilStyle) veilStyle.disabled = true;
         const savedInline = [];
         const targets = [document.body, document.documentElement];
         for (const el of targets) {
@@ -330,6 +328,7 @@
                 else el.style.removeProperty("background-color");
             }
             if (ownStyle) ownStyle.disabled = prevDisabled;
+            if (veilStyle) veilStyle.disabled = prevVeilDisabled;
         }
         return foundL;
     }
@@ -576,7 +575,6 @@
             return;
         }
         if (document.readyState === "interactive" && hasPendingStylesheets() && !sheetWaitTimer) {
-            installBaseStyle(cfg.amoled);
             sheetWaitTimer = setTimeout(() => {
                 sheetWaitTimer = 0;
                 evaluateAndApply(forceRestyle);
@@ -689,7 +687,6 @@
             disableDark();
             return;
         }
-        installBaseStyle(cfg.amoled);
         if (document.readyState !== "loading") {
             evaluateWhenStylesReady(amoledChanged);
         }

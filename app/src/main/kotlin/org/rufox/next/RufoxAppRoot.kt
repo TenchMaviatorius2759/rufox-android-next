@@ -3389,20 +3389,22 @@ fun RufoxAppRoot(
             AppRoute.Browser -> if (engineState.activeTabGroup != null) 172.dp else 128.dp
             else -> 88.dp
         }
-        RufoxUndoClosedTabBanner(
-            snapshot = if (showUndoClosedBanner) engineState.lastClosedTab else null,
-            hapticsEnabled = stored.settings.hapticsEnabled,
-            onUndo = {
-                if (tabController.undoLastClosedTab()) {
-                    navigate(AppRoute.Browser)
-                }
-            },
-            onDismiss = { tabController.clearLastClosedTab() },
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(start = 16.dp, end = 16.dp, bottom = undoBannerBottomPadding)
-        )
+        Box(modifier = Modifier.fillMaxSize()) {
+            RufoxUndoClosedTabBanner(
+                snapshot = if (showUndoClosedBanner) engineState.lastClosedTab else null,
+                hapticsEnabled = stored.settings.hapticsEnabled,
+                onUndo = {
+                    if (tabController.undoLastClosedTab()) {
+                        navigate(AppRoute.Browser)
+                    }
+                },
+                onDismiss = { tabController.clearLastClosedTab() },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(start = 16.dp, end = 16.dp, bottom = undoBannerBottomPadding)
+            )
+        }
 
         if (!pendingExternalUrl.isNullOrBlank() && stored.settings.askExternalLinkMode) {
             var urlExpanded by remember { mutableStateOf(false) }

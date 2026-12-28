@@ -1,9 +1,3 @@
-html:not([data-rufox-cd-ready]),
-html:not([data-rufox-cd-ready]) body {
-    background-color: #000000 !important;
-    color-scheme: dark !important;
-}
-
 html:not([data-rufox-cd-ready])::after {
     content: "" !important;
     display: block !important;
