@@ -5071,6 +5071,19 @@
                         }
                         break;
                     }
+                    case MessageTypeCStoBG.DARK_THEME_NOT_DETECTED: {
+                        const tabId = sender.tab && sender.tab.id;
+                        forgetRufoxNativeDark((sender.tab && sender.tab.url) || sender.url);
+                        if (tabId != null) {
+                            const frames = TabManager.tabs[tabId];
+                            if (frames) {
+                                for (const entry of Object.entries(frames)) {
+                                    entry[1].darkThemeDetected = false;
+                                }
+                            }
+                        }
+                        break;
+                    }
                     case MessageTypeCStoBG.FETCH: {
                         const id = message.id;
                         const sendResponse = (response) => {
@@ -7141,10 +7154,11 @@
     const MAX_RETRY_MS = 30000;
     const ANSWER_TIMEOUT_MS = 5000;
     let retryMs = RETRY_MS;
-    const RUFOX_NATIVE_DARK_STORAGE_KEY = "rufoxNativeDarkHosts";
+    const RUFOX_NATIVE_DARK_STORAGE_KEY = "rufoxNativeDarkHosts_v2";
     const RUFOX_MAX_NATIVE_DARK_HOSTS = 500;
     let rufoxExcludedHosts = null;
     let rufoxPrepaintEnabled = false;
+    let rufoxAmoled = false;
     const rufoxNativeDarkHosts = new Set();
 
     function extractRufoxHost(url) {
@@ -7179,6 +7193,19 @@
         while (rufoxNativeDarkHosts.size > RUFOX_MAX_NATIVE_DARK_HOSTS) {
             rufoxNativeDarkHosts.delete(rufoxNativeDarkHosts.values().next().value);
         }
+        saveRufoxNativeDarkHosts();
+        if (rufoxPrepaintEnabled && rufoxExcludedHosts !== null) {
+            updateRufoxPrepaint(rufoxExcludedHosts);
+        }
+    }
+
+    function forgetRufoxNativeDark(url) {
+        const rawHost = extractRufoxHost(url);
+        const host = rawHost ? rawHost.replace(/^www\./, "") : null;
+        if (!host || !rufoxNativeDarkHosts.has(host)) {
+            return;
+        }
+        rufoxNativeDarkHosts.delete(host);
         saveRufoxNativeDarkHosts();
         if (rufoxPrepaintEnabled && rufoxExcludedHosts !== null) {
             updateRufoxPrepaint(rufoxExcludedHosts);
@@ -7222,9 +7249,6 @@
         if (!host) {
             return false;
         }
-        if (rufoxNativeDarkHosts.has(host) || rufoxNativeDarkHosts.has(host.replace(/^www\./, ""))) {
-            return false;
-        }
         while (host) {
             if (rufoxExcludedHosts.has(host)) {
                 return false;
@@ -7244,7 +7268,8 @@
 
     function updateRufoxPrepaint(hosts) {
         const excludedAll = hosts === null ? null : new Set([...hosts, ...rufoxNativeDarkHosts]);
-        const key = excludedAll === null ? null : [...excludedAll].sort().join(",");
+        const modeTag = rufoxAmoled ? "A|" : "D|";
+        const key = excludedAll === null ? null : modeTag + [...excludedAll].sort().join(",");
         if (key === rufoxPrepaintKey) {
             return;
         }
@@ -7262,11 +7287,12 @@
             if (!api?.register) {
                 return;
             }
+            const prepaintCss = rufoxAmoled ? "/inject/rufox-prepaint-amoled.css" : "/inject/rufox-prepaint.css";
             const registration = await api.register({
                 matches: ["http://*/*", "https://*/*"],
                 excludeMatches: [...excludedAll].map((host) => `*://*.${host}/*`),
                 excludeGlobs: ["*.pdf", "*.pdf?*", "*.pdf#*", "*.PDF", "*.PDF?*", "*.PDF#*"],
-                css: [{file: "/inject/rufox-prepaint.css"}],
+                css: [{file: prepaintCss}],
                 js: [{file: "/inject/rufox-prepaint.js"}],
                 cssOrigin: "user",
                 runAt: "document_start",
@@ -7282,8 +7308,20 @@
         );
     }
 
-    function updateRufoxExceptions(hosts, prepaintEnabled = false) {
+    function applyRufoxAmoledTheme(amoled) {
+        const nextBg = amoled ? "#000000" : DEFAULT_COLORS.darkScheme.background;
+        const currentBg = UserStorage.settings?.theme?.darkSchemeBackgroundColor;
+        if (currentBg !== nextBg) {
+            try {
+                Extension.setTheme({darkSchemeBackgroundColor: nextBg});
+            } catch {}
+        }
+    }
+
+    function updateRufoxExceptions(hosts, prepaintEnabled = false, amoled = rufoxAmoled) {
         rufoxPrepaintEnabled = prepaintEnabled;
+        rufoxAmoled = Boolean(amoled);
+        applyRufoxAmoledTheme(rufoxAmoled);
         updateRufoxPrepaint(prepaintEnabled ? hosts : null);
         const current = rufoxExcludedHosts;
         if (
@@ -7335,11 +7373,11 @@
                 answered = true;
                 retryMs = RETRY_MS;
                 const enabled = message.recolor === true;
-                updateRufoxExceptions(message.recolor === false ? null : hosts, enabled);
+                const amoled = message.amoled === true;
+                updateRufoxExceptions(message.recolor === false ? null : hosts, enabled, amoled);
             }
         });
         port.onDisconnect.addListener(reconnect);
-        // Request the snapshot only after the listener is ready.
         try {
             port.postMessage({type: "getSiteExceptions"});
         } catch {

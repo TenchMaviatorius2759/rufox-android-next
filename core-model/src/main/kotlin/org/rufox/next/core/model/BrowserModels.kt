@@ -11,8 +11,8 @@ enum class ThemeMode {
 
 @Serializable
 enum class DarkSitesMode(val label: String) {
-    CHROME_LAB("Argon / Chrome (CIELAB)"),
-    DARK_READER("Dark Reader (динамический)")
+    DARK_READER("Dark Reader (рекомендуется)"),
+    CHROME_LAB("Argon / Chrome (CIELAB)")
 }
 
 @Serializable
@@ -398,10 +398,10 @@ data class MinistryCertConfig(
 
 @Serializable
 data class BrowserSettings(
-    val settingsSchemaVersion: Int = 2,
+    val settingsSchemaVersion: Int = 3,
     val themeMode: ThemeMode = ThemeMode.DARK,
     val darkSitesEnabled: Boolean = true,
-    val darkSitesMode: DarkSitesMode = DarkSitesMode.CHROME_LAB,
+    val darkSitesMode: DarkSitesMode = DarkSitesMode.DARK_READER,
     val darkSitesExceptions: List<String> = emptyList(),
     val backgroundMediaPlayback: Boolean = true,
     val pictureInPictureEnabled: Boolean = true,

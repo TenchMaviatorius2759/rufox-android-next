@@ -6,6 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.StorageController
 import org.mozilla.geckoview.WebExtension
 import org.rufox.next.core.model.BrowserSettings
@@ -31,8 +32,19 @@ object RufoxDarkModeBridge {
     private const val BG_MEDIA_EXT_ID = "bgmedia@rufox"
     private const val BG_MEDIA_EXT_URI = "resource://android/assets/extensions/bgmedia/"
     private const val NATIVE_APP = "rufox"
+    private const val DARK_INITIAL_PAINT_DELAY_MS = 180
+    private val LEGACY_COLOR_PREFS = listOf(
+        "browser.display.background_color",
+        "browser.display.foreground_color",
+        "browser.display.document_color_use",
+        "browser.display.use_system_colors",
+        "ui.systemUsesDarkTheme"
+    )
 
     private val syncGeneration = AtomicLong(0L)
+
+    @Volatile
+    private var legacyPrefsCleared: Boolean = false
 
     @Volatile
     private var darkReaderBinding: Boolean = false
@@ -53,13 +65,13 @@ object RufoxDarkModeBridge {
     private var bgMediaPort: WebExtension.Port? = null
 
     @Volatile
-    private var recolorEnabled: Boolean = false
+    private var recolorEnabled: Boolean = true
 
     @Volatile
-    private var chromeDarkEnabled: Boolean = true
+    private var chromeDarkEnabled: Boolean = false
 
     @Volatile
-    private var chromeAmoled: Boolean = false
+    private var amoledEnabled: Boolean = false
 
     @Volatile
     private var bgMediaEnabled: Boolean = true
@@ -67,36 +79,57 @@ object RufoxDarkModeBridge {
     @Volatile
     private var disabledHosts: List<String> = emptyList()
 
-    fun syncSettings(runtime: GeckoRuntime, settings: BrowserSettings) {
-        val gen = syncGeneration.incrementAndGet()
-        val useChromeLab = settings.darkSitesEnabled && settings.darkSitesMode == DarkSitesMode.CHROME_LAB
-        val useDarkReader = settings.darkSitesEnabled && settings.darkSitesMode == DarkSitesMode.DARK_READER
-        recolorEnabled = useDarkReader
-        chromeDarkEnabled = useChromeLab
-        chromeAmoled = settings.themeMode == ThemeMode.AMOLED
-        bgMediaEnabled = settings.backgroundMediaPlayback
-        disabledHosts = settings.darkSitesExceptions
+    @Volatile
+    private var activeHost: String? = null
 
-        val wantDarkContent = settings.darkSitesEnabled || settings.themeMode != ThemeMode.LIGHT
-        val contentOverride = if (wantDarkContent) 0 else 1
-        val darkBg = when (settings.themeMode) {
-            ThemeMode.AMOLED -> "#000000"
-            ThemeMode.LIGHT -> if (settings.darkSitesEnabled) "#121214" else "#F7F7FA"
-            ThemeMode.DARK -> "#15141A"
+    @Volatile
+    private var lastAppliedSchemeKey: String = ""
+
+    private fun normalizeHost(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val cleaned = raw.trim().lowercase().removePrefix("www.").removeSuffix(".")
+        return cleaned.takeIf { it.isNotEmpty() }
+    }
+
+    private fun isHostExcluded(host: String?, exceptions: List<String>): Boolean {
+        val cleanHost = normalizeHost(host) ?: return false
+        return exceptions.any { rule ->
+            val cleanRule = normalizeHost(rule) ?: return@any false
+            cleanHost == cleanRule || cleanHost.endsWith(".$cleanRule")
         }
+    }
+
+    private fun clearLegacyColorPrefsOnce() {
+        if (legacyPrefsCleared) return
+        legacyPrefsCleared = true
+        LEGACY_COLOR_PREFS.forEach { pref ->
+            runCatching {
+                GeckoPreferenceController.clearGeckoUserPref(pref)
+            }
+        }
+    }
+
+    private fun applyColorSchemeForActiveHost(runtime: GeckoRuntime, settings: BrowserSettings) {
+        clearLegacyColorPrefsOnce()
+        val hostExcluded = isHostExcluded(activeHost, settings.darkSitesExceptions)
+        val wantDarkContent = (settings.darkSitesEnabled || settings.themeMode != ThemeMode.LIGHT) && !hostExcluded
+        val contentOverride = if (wantDarkContent) 0 else 1
+        val paintDelayMs = if (settings.darkSitesEnabled && !hostExcluded) DARK_INITIAL_PAINT_DELAY_MS else 0
+        val darkBg = if (settings.themeMode == ThemeMode.AMOLED) "#000000" else "#121214"
+        val schemeKey = "$wantDarkContent|$paintDelayMs|$darkBg"
+        if (schemeKey == lastAppliedSchemeKey) return
+        lastAppliedSchemeKey = schemeKey
 
         runCatching {
+            runtime.settings.setPreferredColorScheme(
+                if (wantDarkContent) GeckoRuntimeSettings.COLOR_SCHEME_DARK
+                else GeckoRuntimeSettings.COLOR_SCHEME_LIGHT
+            )
             GeckoPreferenceController.setGeckoPref(
                 "layout.css.prefers-color-scheme.content-override",
                 contentOverride,
                 GeckoPreferenceController.PREF_BRANCH_USER
             )
-            GeckoPreferenceController.setGeckoPref(
-                "ui.systemUsesDarkTheme",
-                if (wantDarkContent) 1 else 0,
-                GeckoPreferenceController.PREF_BRANCH_USER
-            )
-            val paintDelayMs = if (settings.darkSitesEnabled) 350 else 0
             GeckoPreferenceController.setGeckoPref(
                 "nglayout.initialpaint.delay",
                 paintDelayMs,
@@ -108,18 +141,37 @@ object RufoxDarkModeBridge {
                 GeckoPreferenceController.PREF_BRANCH_USER
             )
             GeckoPreferenceController.setGeckoPref(
-                "media.suspend-bkgnd-video.enabled",
-                !settings.backgroundMediaPlayback,
-                GeckoPreferenceController.PREF_BRANCH_USER
-            )
-            GeckoPreferenceController.setGeckoPref(
-                "browser.display.background_color",
-                darkBg,
-                GeckoPreferenceController.PREF_BRANCH_USER
-            )
-            GeckoPreferenceController.setGeckoPref(
                 "browser.display.background_color.dark",
                 darkBg,
+                GeckoPreferenceController.PREF_BRANCH_USER
+            )
+        }
+    }
+
+    fun onActiveUrlChanged(runtime: GeckoRuntime, url: String?, settings: BrowserSettings) {
+        val extracted = url?.let { RufoxUrlResolver.extractHost(it) }
+        val normalized = normalizeHost(extracted)
+        if (normalized == activeHost) return
+        activeHost = normalized
+        applyColorSchemeForActiveHost(runtime, settings)
+    }
+
+    fun syncSettings(runtime: GeckoRuntime, settings: BrowserSettings) {
+        val gen = syncGeneration.incrementAndGet()
+        val useChromeLab = settings.darkSitesEnabled && settings.darkSitesMode == DarkSitesMode.CHROME_LAB
+        val useDarkReader = settings.darkSitesEnabled && settings.darkSitesMode == DarkSitesMode.DARK_READER
+        recolorEnabled = useDarkReader
+        chromeDarkEnabled = useChromeLab
+        amoledEnabled = settings.themeMode == ThemeMode.AMOLED
+        bgMediaEnabled = settings.backgroundMediaPlayback
+        disabledHosts = settings.darkSitesExceptions
+
+        lastAppliedSchemeKey = ""
+        applyColorSchemeForActiveHost(runtime, settings)
+        runCatching {
+            GeckoPreferenceController.setGeckoPref(
+                "media.suspend-bkgnd-video.enabled",
+                !settings.backgroundMediaPlayback,
                 GeckoPreferenceController.PREF_BRANCH_USER
             )
         }
@@ -295,6 +347,7 @@ object RufoxDarkModeBridge {
         val payload = JSONObject()
             .put("disabledFor", arr)
             .put("recolor", recolorEnabled)
+            .put("amoled", amoledEnabled)
         runCatching { port.postMessage(payload) }
     }
 
@@ -304,7 +357,7 @@ object RufoxDarkModeBridge {
         val payload = JSONObject()
             .put("disabledFor", arr)
             .put("enabled", chromeDarkEnabled)
-            .put("amoled", chromeAmoled)
+            .put("amoled", amoledEnabled)
         runCatching { port.postMessage(payload) }
     }
 

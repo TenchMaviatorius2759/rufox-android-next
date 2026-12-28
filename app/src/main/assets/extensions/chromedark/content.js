@@ -8,10 +8,10 @@
     const VEIL_STYLE_ID = "rufox-chromedark-veil";
     const ATTR_MARK = "data-rufox-cd";
     const READY_ATTR = "data-rufox-cd-ready";
-    const CACHE_KEY = "__rufox_argon_native_dark_v4";
-    const DISABLED_CACHE_KEY = "__rufox_argon_disabled_v4";
-    const MODE_CACHE_KEY = "__rufox_argon_mode_v4";
-    const CFG_STORAGE_KEY = "rufoxArgonDarkCfg_v4";
+    const CACHE_KEY = "__rufox_argon_native_dark_v5";
+    const DISABLED_CACHE_KEY = "__rufox_argon_disabled_v5";
+    const MODE_CACHE_KEY = "__rufox_argon_mode_v5";
+    const CFG_STORAGE_KEY = "rufoxArgonDarkCfg_v5";
     const SKIP_TAGS = new Set([
         "SCRIPT", "STYLE", "NOSCRIPT", "LINK", "META", "HEAD", "TITLE",
         "IMG", "VIDEO", "AUDIO", "CANVAS", "PICTURE", "SOURCE", "IFRAME",
@@ -23,6 +23,10 @@
         ["borderBottomWidth", "borderBottomColor", "border-bottom-color", "bb0"],
         ["borderLeftWidth", "borderLeftColor", "border-left-color", "bl0"]
     ];
+    const DARK_CLASSES = [
+        "dark", "dark-theme", "theme-dark", "dark-mode", "night-mode",
+        "theme_dark", "b-page_theme_dark", "ym-dark-theme", "Theme_color_yandex-dark"
+    ];
     const CHUNK_SYNC_LIMIT = 1600;
     const CHUNK_FRAME_LIMIT = 550;
 
@@ -31,10 +35,24 @@
     let active = false;
     let observer = null;
     let scanScheduled = false;
+    let ownMutated = new Set();
+    let ownClearTimer = 0;
     let pendingNodes = new Set();
+
+    function markOwnMutated(el) {
+        if (!el) return;
+        ownMutated.add(el);
+        if (!ownClearTimer) {
+            ownClearTimer = setTimeout(() => {
+                ownClearTimer = 0;
+                ownMutated.clear();
+            }, 0);
+        }
+    }
     let walkQueue = [];
     let walkRafId = 0;
     let sheetWaitTimer = 0;
+    let verifyTimers = [];
     const touchedNodes = new Set();
     const bgCache = new Map();
     const amoledBgCache = new Map();
@@ -272,94 +290,181 @@
         return replaced ? next : null;
     }
 
-    function isOnlyLightOptOut() {
-        const meta = document.querySelector('meta[name="color-scheme"]');
-        if (meta) {
-            const content = (meta.content || "").trim().toLowerCase().replace(/\s+/g, " ");
-            if (content === "only light") return true;
-        }
+    function hasDarkRootAttributes() {
         const root = document.documentElement;
-        if (root) {
-            const cs = getComputedStyle(root);
-            const scheme = (cs.colorScheme || "").trim().toLowerCase().replace(/\s+/g, " ");
-            if (scheme === "only light") return true;
+        const body = document.body;
+        if (!root) return false;
+        for (const cls of DARK_CLASSES) {
+            if (root.classList.contains(cls) || (body && body.classList.contains(cls))) {
+                return true;
+            }
+        }
+        if (root.hasAttribute("dark") || (body && body.hasAttribute("dark"))) {
+            return true;
+        }
+        const rTheme = (root.dataset.theme || "").toLowerCase();
+        const bTheme = (body && body.dataset.theme ? body.dataset.theme : "").toLowerCase();
+        if (rTheme.includes("dark") || bTheme.includes("dark")) return true;
+        if (
+            root.dataset.colorMode === "dark" ||
+            root.dataset.colorScheme === "dark" ||
+            root.dataset.bsTheme === "dark" ||
+            (body && (body.dataset.colorScheme === "dark" || body.dataset.bsTheme === "dark"))
+        ) {
+            return true;
         }
         return false;
     }
 
-    function readCanvasLightness() {
+    function sampleNativeTheme() {
         const ownStyle = document.getElementById(STYLE_ID);
         const veilStyle = document.getElementById(VEIL_STYLE_ID);
         const prevDisabled = ownStyle ? ownStyle.disabled : false;
         const prevVeilDisabled = veilStyle ? veilStyle.disabled : false;
         if (ownStyle) ownStyle.disabled = true;
         if (veilStyle) veilStyle.disabled = true;
-        const savedInline = [];
-        const targets = [document.body, document.documentElement];
-        for (const el of targets) {
-            if (!el) continue;
-            const attr = ATTR_MARK + "-bg0";
-            if (el.hasAttribute(attr)) {
-                savedInline.push([
-                    el,
-                    el.style.getPropertyValue("background-color"),
-                    el.style.getPropertyPriority("background-color")
-                ]);
-                const orig = el.getAttribute(attr);
-                if (orig) el.style.setProperty("background-color", orig);
+
+        const savedInline = new Map();
+        const suspendOwnInline = (el) => {
+            if (!el || savedInline.has(el)) return;
+            const bgAttr = ATTR_MARK + "-bg0";
+            const fgAttr = ATTR_MARK + "-fg0";
+            const hasBg = el.hasAttribute(bgAttr);
+            const hasFg = el.hasAttribute(fgAttr);
+            if (!hasBg && !hasFg) return;
+            savedInline.set(el, [
+                hasBg,
+                hasBg ? el.style.getPropertyValue("background-color") : "",
+                hasBg ? el.style.getPropertyPriority("background-color") : "",
+                hasFg,
+                hasFg ? el.style.getPropertyValue("color") : "",
+                hasFg ? el.style.getPropertyPriority("color") : ""
+            ]);
+            if (hasBg) {
+                const origBg = el.getAttribute(bgAttr);
+                if (origBg) el.style.setProperty("background-color", origBg);
                 else el.style.removeProperty("background-color");
             }
-        }
-        let foundL = null;
+            if (hasFg) {
+                const origFg = el.getAttribute(fgAttr);
+                if (origFg) el.style.setProperty("color", origFg);
+                else el.style.removeProperty("color");
+            }
+        };
+
+        let canvasL = null;
+        let darkSamples = 0;
+        let lightSamples = 0;
+
         try {
-            for (const el of targets) {
+            const rootTargets = [document.body, document.documentElement];
+            for (const el of rootTargets) {
                 if (!el) continue;
+                markOwnMutated(el);
+                suspendOwnInline(el);
                 const cs = getComputedStyle(el);
                 const rgba = parseRgb(cs.backgroundColor);
-                if (rgba && rgba[3] > 0.45) {
+                if (rgba && rgba[3] > 0.7) {
                     const [L] = rgbToLab(rgba[0], rgba[1], rgba[2]);
-                    foundL = L;
+                    canvasL = L;
                     break;
                 }
             }
+
+            const w = window.innerWidth || 0;
+            const h = window.innerHeight || 0;
+            if (w >= 64 && h >= 64 && typeof document.elementFromPoint === "function") {
+                const cols = 4;
+                const rows = 4;
+                const stepX = w / cols;
+                const stepY = h / rows;
+                const seen = new Set();
+                for (let ry = 0; ry < rows; ry++) {
+                    const y = Math.floor(stepY * (ry + 0.5));
+                    for (let cx = 0; cx < cols; cx++) {
+                        const x = Math.floor(stepX * (cx + 0.5));
+                        const hit = document.elementFromPoint(x, y);
+                        if (!hit || seen.has(hit) || hit.tagName === "IMG" || hit.tagName === "VIDEO") {
+                            continue;
+                        }
+                        seen.add(hit);
+                        let cur = hit;
+                        let depth = 0;
+                        let resolvedBg = null;
+                        while (cur && depth < 14) {
+                            markOwnMutated(cur);
+                            suspendOwnInline(cur);
+                            const st = getComputedStyle(cur);
+                            const rgba = parseRgb(st.backgroundColor);
+                            if (rgba && rgba[3] >= 0.85) {
+                                resolvedBg = rgba;
+                                break;
+                            }
+                            if (cur === document.body || cur === document.documentElement) break;
+                            cur = cur.parentElement;
+                            depth += 1;
+                        }
+                        if (resolvedBg) {
+                            const [L] = rgbToLab(resolvedBg[0], resolvedBg[1], resolvedBg[2]);
+                            if (L < 38) darkSamples += 1;
+                            else if (L > 62) lightSamples += 1;
+                        } else {
+                            suspendOwnInline(hit);
+                            const fgRgba = parseRgb(getComputedStyle(hit).color);
+                            if (fgRgba) {
+                                const [fgL] = rgbToLab(fgRgba[0], fgRgba[1], fgRgba[2]);
+                                if (fgL > 65) darkSamples += 1;
+                                else if (fgL < 42) lightSamples += 1;
+                            }
+                        }
+                    }
+                }
+            }
         } finally {
-            for (const [el, val, prio] of savedInline) {
-                if (val) el.style.setProperty("background-color", val, prio);
-                else el.style.removeProperty("background-color");
+            for (const [el, rec] of savedInline.entries()) {
+                markOwnMutated(el);
+                if (rec[0]) {
+                    if (rec[1]) el.style.setProperty("background-color", rec[1], rec[2]);
+                    else el.style.removeProperty("background-color");
+                }
+                if (rec[3]) {
+                    if (rec[4]) el.style.setProperty("color", rec[4], rec[5]);
+                    else el.style.removeProperty("color");
+                }
             }
             if (ownStyle) ownStyle.disabled = prevDisabled;
             if (veilStyle) veilStyle.disabled = prevVeilDisabled;
         }
-        return foundL;
+
+        return { canvasL, darkSamples, lightSamples };
     }
 
     function hasVerifiedNativeDark() {
-        const canvasL = readCanvasLightness();
+        const { canvasL, darkSamples, lightSamples } = sampleNativeTheme();
+        if (darkSamples > 0 && darkSamples >= lightSamples * 2) {
+            return true;
+        }
+        if (lightSamples > 0 && lightSamples > darkSamples) {
+            return false;
+        }
         if (canvasL !== null) {
-            if (canvasL < 40) return true;
+            if (canvasL < 38) return true;
             if (canvasL >= 58) return false;
         }
-        const root = document.documentElement;
-        if (root) {
-            if (
-                root.hasAttribute("dark") ||
-                root.classList.contains("dark") ||
-                root.classList.contains("dark-theme") ||
-                root.classList.contains("theme-dark") ||
-                root.classList.contains("dark-mode") ||
-                root.classList.contains("night-mode") ||
-                root.dataset.colorMode === "dark" ||
-                root.dataset.colorScheme === "dark" ||
-                root.dataset.bsTheme === "dark" ||
-                (root.dataset.theme && root.dataset.theme.toLowerCase().includes("dark"))
-            ) {
-                return canvasL === null || canvasL < 58;
-            }
+        if (hasDarkRootAttributes()) {
+            return canvasL === null || canvasL < 58;
         }
         const meta = document.querySelector('meta[name="color-scheme"]');
         if (meta) {
             const content = (meta.content || "").trim().toLowerCase().replace(/\s+/g, " ");
             if (content === "dark" || content === "only dark") {
+                return canvasL === null || canvasL < 58;
+            }
+        }
+        const root = document.documentElement;
+        if (root) {
+            const scheme = (getComputedStyle(root).colorScheme || "").trim().toLowerCase().replace(/\s+/g, " ");
+            if (scheme === "dark" || scheme === "only dark") {
                 return canvasL === null || canvasL < 58;
             }
         }
@@ -369,9 +474,19 @@
     function reportNativeDark() {
         if (window !== window.top) return;
         try { sessionStorage.setItem(CACHE_KEY, "1"); } catch {}
-        if (location.hostname) {
+        if (location.hostname && typeof browser !== "undefined" && browser.runtime?.sendMessage) {
             try {
                 browser.runtime.sendMessage({ type: "rememberNativeDark", host: location.hostname }).catch(() => {});
+            } catch {}
+        }
+    }
+
+    function reportLightSite() {
+        if (window !== window.top) return;
+        try { sessionStorage.removeItem(CACHE_KEY); } catch {}
+        if (location.hostname && typeof browser !== "undefined" && browser.runtime?.sendMessage) {
+            try {
+                browser.runtime.sendMessage({ type: "forgetNativeDark", host: location.hostname }).catch(() => {});
             } catch {}
         }
     }
@@ -389,7 +504,7 @@
         style.textContent = `
             :root { color-scheme: dark !important; }
             html, body { background-color: ${bg} !important; color: #E8EAED !important; }
-            input, textarea, select, button {
+            input, textarea, select {
                 background-color: ${surface};
                 color: #E8EAED;
                 border-color: ${border};
@@ -405,7 +520,7 @@
     function processElement(el) {
         if (!active || !(el instanceof Element)) return;
         if (SKIP_TAGS.has(el.tagName)) return;
-        if (el.id === STYLE_ID) return;
+        if (el.id === STYLE_ID || el.id === VEIL_STYLE_ID) return;
 
         if (el.tagName === "SVG" || el.tagName === "svg") {
             const rect = el.getBoundingClientRect();
@@ -415,6 +530,7 @@
                 if (fillRgba) {
                     const [L] = rgbToLab(fillRgba[0], fillRgba[1], fillRgba[2]);
                     if (L < 38) {
+                        markOwnMutated(el);
                         el.setAttribute(ATTR_MARK + "-svg", "1");
                         touchedNodes.add(el);
                     }
@@ -430,6 +546,7 @@
 
         let changed = false;
         if (bgInv) {
+            markOwnMutated(el);
             if (!el.hasAttribute(ATTR_MARK + "-bg0")) {
                 el.setAttribute(ATTR_MARK + "-bg0", el.style.getPropertyValue("background-color"));
             }
@@ -437,6 +554,7 @@
             changed = true;
         }
         if (gradInv) {
+            markOwnMutated(el);
             if (!el.hasAttribute(ATTR_MARK + "-bgi0")) {
                 el.setAttribute(ATTR_MARK + "-bgi0", el.style.getPropertyValue("background-image"));
             }
@@ -444,6 +562,7 @@
             changed = true;
         }
         if (fgInv) {
+            markOwnMutated(el);
             if (!el.hasAttribute(ATTR_MARK + "-fg0")) {
                 el.setAttribute(ATTR_MARK + "-fg0", el.style.getPropertyValue("color"));
             }
@@ -454,6 +573,7 @@
             if (cs[wProp] && cs[wProp] !== "0px") {
                 const bInv = invertBorderColor(cs[cProp]);
                 if (bInv) {
+                    markOwnMutated(el);
                     if (!el.hasAttribute(ATTR_MARK + "-" + attrKey)) {
                         el.setAttribute(ATTR_MARK + "-" + attrKey, el.style.getPropertyValue(cssProp));
                     }
@@ -463,6 +583,7 @@
             }
         }
         if (changed) {
+            markOwnMutated(el);
             el.setAttribute(ATTR_MARK, "1");
             touchedNodes.add(el);
         }
@@ -531,8 +652,14 @@
         }
     }
 
+    function clearVerifyTimers() {
+        for (const id of verifyTimers) clearTimeout(id);
+        verifyTimers = [];
+    }
+
     function disableDark() {
         active = false;
+        clearVerifyTimers();
         observer?.disconnect();
         observer = null;
         pendingNodes.clear();
@@ -545,6 +672,7 @@
         if (style) style.remove();
         for (const el of touchedNodes) {
             if (!el.isConnected) continue;
+            markOwnMutated(el);
             restoreProp(el, "bg0", "background-color");
             restoreProp(el, "bgi0", "background-image");
             restoreProp(el, "fg0", "color");
@@ -570,7 +698,7 @@
 
     function evaluateWhenStylesReady(forceRestyle = false) {
         if (!cfgLoaded) return;
-        if (!cfg.enabled || isHostInList(location.hostname, cfg.disabledFor) || isHostInList(location.hostname, cfg.nativeDarkHosts)) {
+        if (!cfg.enabled || isHostInList(location.hostname, cfg.disabledFor)) {
             disableDark();
             return;
         }
@@ -588,17 +716,26 @@
         evaluateAndApply(forceRestyle);
     }
 
+    function schedulePostHydrationChecks() {
+        clearVerifyTimers();
+        for (const delay of [320, 1050]) {
+            verifyTimers.push(
+                setTimeout(() => {
+                    if (!cfgLoaded || !cfg.enabled || isHostInList(location.hostname, cfg.disabledFor)) return;
+                    if (document.body && hasVerifiedNativeDark()) {
+                        reportNativeDark();
+                        disableDark();
+                    } else if (active && document.body) {
+                        scheduleSubtree(document.body);
+                    }
+                }, delay)
+            );
+        }
+    }
+
     function evaluateAndApply(forceRestyle = false) {
         if (!cfgLoaded) return;
         if (!cfg.enabled || isHostInList(location.hostname, cfg.disabledFor)) {
-            disableDark();
-            return;
-        }
-        if (isOnlyLightOptOut()) {
-            disableDark();
-            return;
-        }
-        if (isHostInList(location.hostname, cfg.nativeDarkHosts)) {
             disableDark();
             return;
         }
@@ -613,19 +750,28 @@
         }
         const wasActive = active;
         active = true;
+        reportLightSite();
         installBaseStyle(cfg.amoled);
         if (document.body) {
             enqueueSubtree(document.body);
         }
         markReady();
+        schedulePostHydrationChecks();
 
         if (!wasActive && !observer && document.documentElement) {
             observer = new MutationObserver((mutations) => {
                 if (!active) return;
                 let rootAttrChanged = false;
                 for (const m of mutations) {
-                    if (m.type === "attributes" && (m.target === document.documentElement || m.target === document.body)) {
-                        rootAttrChanged = true;
+                    if (m.type === "attributes") {
+                        if (m.attributeName === "style" && ownMutated.has(m.target)) {
+                            continue;
+                        }
+                        if (m.target === document.documentElement || m.target === document.body) {
+                            rootAttrChanged = true;
+                        } else if (m.target instanceof Element) {
+                            scheduleSubtree(m.target);
+                        }
                     } else if (m.type === "childList") {
                         for (const added of m.addedNodes) {
                             if (added instanceof Element) {
@@ -638,14 +784,13 @@
                     }
                 }
                 if (rootAttrChanged) {
-                    if (isOnlyLightOptOut()) {
-                        disableDark();
-                        return;
-                    }
                     if (hasVerifiedNativeDark()) {
                         reportNativeDark();
                         disableDark();
                         return;
+                    }
+                    if (document.body) {
+                        scheduleSubtree(document.body);
                     }
                 }
             });
@@ -653,7 +798,7 @@
                 childList: true,
                 subtree: true,
                 attributes: true,
-                attributeFilter: ["class", "dark", "data-theme", "data-color-mode", "data-bs-theme"]
+                attributeFilter: ["class", "style", "dark", "data-theme", "data-color-mode", "data-color-scheme", "data-bs-theme"]
             });
         }
     }
@@ -668,11 +813,9 @@
             disabledFor: Array.isArray(nextCfg.disabledFor) ? nextCfg.disabledFor : [],
             nativeDarkHosts: Array.isArray(nextCfg.nativeDarkHosts) ? nextCfg.nativeDarkHosts : []
         };
-        if (!cfg.enabled || isHostInList(location.hostname, cfg.disabledFor) || isHostInList(location.hostname, cfg.nativeDarkHosts)) {
+        if (!cfg.enabled || isHostInList(location.hostname, cfg.disabledFor)) {
             try {
-                if (!cfg.enabled || isHostInList(location.hostname, cfg.disabledFor)) {
-                    sessionStorage.setItem(DISABLED_CACHE_KEY, "1");
-                }
+                sessionStorage.setItem(DISABLED_CACHE_KEY, "1");
             } catch {}
             disableDark();
             return;
@@ -681,12 +824,6 @@
             sessionStorage.removeItem(DISABLED_CACHE_KEY);
             sessionStorage.setItem(MODE_CACHE_KEY, cfg.amoled ? "amoled" : "dark");
         } catch {}
-        let cachedNative = false;
-        try { cachedNative = sessionStorage.getItem(CACHE_KEY) === "1"; } catch {}
-        if (cachedNative && document.body && hasVerifiedNativeDark()) {
-            disableDark();
-            return;
-        }
         if (document.readyState !== "loading") {
             evaluateWhenStylesReady(amoledChanged);
         }
@@ -703,7 +840,12 @@
                 sheetWaitTimer = 0;
                 evaluateAndApply(false);
             } else if (active && document.body) {
-                enqueueSubtree(document.body);
+                if (hasVerifiedNativeDark()) {
+                    reportNativeDark();
+                    disableDark();
+                } else {
+                    enqueueSubtree(document.body);
+                }
             }
         }
     }, true);
@@ -717,7 +859,7 @@
             clearTimeout(sheetWaitTimer);
             sheetWaitTimer = 0;
         }
-        if (cfgLoaded && cfg.enabled && !isHostInList(location.hostname, cfg.disabledFor) && !isHostInList(location.hostname, cfg.nativeDarkHosts)) {
+        if (cfgLoaded && cfg.enabled && !isHostInList(location.hostname, cfg.disabledFor)) {
             evaluateAndApply(false);
         } else if (cfgLoaded) {
             markReady();

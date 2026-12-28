@@ -13,6 +13,7 @@ import org.rufox.next.core.model.BackupExportSelection
 import org.rufox.next.core.model.BookmarkFolder
 import org.rufox.next.core.model.BookmarkSortOrder
 import org.rufox.next.core.model.BrowserSettings
+import org.rufox.next.core.model.DarkSitesMode
 import org.rufox.next.core.model.DnsMode
 import org.rufox.next.core.model.DownloadStatus
 import org.rufox.next.core.model.ExtensionMetaRecord
@@ -84,28 +85,34 @@ class RufoxPreferencesRepository(private val context: Context) {
         context.rufoxDataStore.edit { prefs ->
             val raw = prefs[keySettings] ?: return@edit
             val decoded = runCatching { json.decodeFromString<BrowserSettings>(raw) }.getOrNull() ?: return@edit
-            if (decoded.settingsSchemaVersion < 2) {
+            if (decoded.settingsSchemaVersion < 3) {
                 prefs[keySettings] = json.encodeToString(migrateSettings(decoded))
             }
         }
     }
 
     private fun migrateSettings(settings: BrowserSettings): BrowserSettings {
-        if (settings.settingsSchemaVersion >= 2) return settings
-        val fixedDns = if (settings.dns.mode == DnsMode.AUTO) {
-            settings.dns.copy(mode = DnsMode.OFF)
-        } else {
-            settings.dns
+        if (settings.settingsSchemaVersion >= 3) return settings
+        var current = settings
+        if (current.settingsSchemaVersion < 2) {
+            val fixedDns = if (current.dns.mode == DnsMode.AUTO) {
+                current.dns.copy(mode = DnsMode.OFF)
+            } else {
+                current.dns
+            }
+            val fixedTracking = if (current.trackingLevel == TrackingProtectionLevel.STRICT) {
+                TrackingProtectionLevel.STANDARD
+            } else {
+                current.trackingLevel
+            }
+            current = current.copy(
+                dns = fixedDns,
+                trackingLevel = fixedTracking
+            )
         }
-        val fixedTracking = if (settings.trackingLevel == TrackingProtectionLevel.STRICT) {
-            TrackingProtectionLevel.STANDARD
-        } else {
-            settings.trackingLevel
-        }
-        return settings.copy(
-            settingsSchemaVersion = 2,
-            dns = fixedDns,
-            trackingLevel = fixedTracking
+        return current.copy(
+            settingsSchemaVersion = 3,
+            darkSitesMode = DarkSitesMode.DARK_READER
         )
     }
 
@@ -128,7 +135,7 @@ class RufoxPreferencesRepository(private val context: Context) {
     suspend fun updateSettings(transform: (BrowserSettings) -> BrowserSettings) {
         context.rufoxDataStore.edit { prefs ->
             val current = migrateSettings(decodeOrDefault<BrowserSettings>(prefs, keySettings, BrowserSettings()))
-            prefs[keySettings] = json.encodeToString(transform(current).copy(settingsSchemaVersion = 2))
+            prefs[keySettings] = json.encodeToString(transform(current).copy(settingsSchemaVersion = 3))
         }
     }
 
@@ -174,7 +181,7 @@ class RufoxPreferencesRepository(private val context: Context) {
             prefs[keyFolders] = json.encodeToString(nextFolders)
             prefs[keyShortcuts] = json.encodeToString(nextShortcuts)
             prefs[keySettings] = json.encodeToString(
-                curSettings.copy(homeTileOrder = nextOrder, settingsSchemaVersion = 2)
+                curSettings.copy(homeTileOrder = nextOrder, settingsSchemaVersion = 3)
             )
         }
     }
@@ -480,7 +487,7 @@ class RufoxPreferencesRepository(private val context: Context) {
         context.rufoxDataStore.edit { prefs ->
             if (selection.includeSettings) {
                 payload.settings?.let { incoming ->
-                    prefs[keySettings] = json.encodeToString(migrateSettings(incoming).copy(settingsSchemaVersion = 2))
+                    prefs[keySettings] = json.encodeToString(migrateSettings(incoming).copy(settingsSchemaVersion = 3))
                 }
             }
             if (selection.includeContainers && payload.containers.isNotEmpty()) {

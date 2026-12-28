@@ -640,14 +640,14 @@ fun ThemeAndSitesScreen(
                     RufoxSectionLabel(text = "Алгоритм затемнения", muted = true)
                     val darkModes = listOf(
                         Triple(
-                            DarkSitesMode.CHROME_LAB,
-                            "Argon / Chrome (CIELAB)",
-                            "Перцептивная инверсия светлоты с истинным чёрным AMOLED-фоном без вспышек"
+                            DarkSitesMode.DARK_READER,
+                            "Dark Reader (рекомендуется)",
+                            "Пересборка CSS-таблиц, поддержка AMOLED и сохранение нативных тёмных тем"
                         ),
                         Triple(
-                            DarkSitesMode.DARK_READER,
-                            "Dark Reader (динамический)",
-                            "Пересборка CSS-таблиц со встроенными правилами сайтов"
+                            DarkSitesMode.CHROME_LAB,
+                            "Argon / Chrome (CIELAB)",
+                            "Перцептивная инверсия светлоты по алгоритму CIELAB"
                         )
                     )
                     RufoxSegmentedGroup {

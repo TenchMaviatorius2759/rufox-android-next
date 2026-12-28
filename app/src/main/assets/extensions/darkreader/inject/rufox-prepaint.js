@@ -62,13 +62,8 @@
         }
         const meta = document.querySelector('meta[name="color-scheme"]');
         if (meta) {
-            const content = (meta.content || "").trim().toLowerCase();
-            const tokens = content ? content.split(/\s+/) : [];
-            if (
-                content === "dark" ||
-                content === "only dark" ||
-                (matchMedia("(prefers-color-scheme: dark)").matches && tokens.includes("dark"))
-            ) {
+            const content = (meta.content || "").trim().toLowerCase().replace(/\s+/g, " ");
+            if (content === "dark" || content === "only dark") {
                 return true;
             }
         }

@@ -1395,12 +1395,11 @@
     const COLOR_SCHEME_META_SELECTOR = 'meta[name="color-scheme"]';
     function hasBuiltInDarkTheme() {
         const rootStyle = getComputedStyle(document.documentElement);
-        const rootScheme = (rootStyle.colorScheme || "").trim().toLowerCase();
-        const rootSchemeTokens = rootScheme ? rootScheme.split(/\s+/) : [];
+        const rootScheme = (rootStyle.colorScheme || "").trim().toLowerCase().replace(/\s+/g, " ");
         if (
             rootStyle.filter.includes("invert(1)") ||
             rootScheme === "dark" ||
-            (isSystemDarkModeEnabled() && rootSchemeTokens.includes("dark"))
+            rootScheme === "only dark"
         ) {
             return true;
         }
@@ -1441,6 +1440,23 @@
             winHeight /
                 Math.min(MAX_ROW_COUNT, Math.ceil(winHeight / CELL_SIZE))
         );
+        const findEffectiveBg = (startEl) => {
+            let cur = startEl;
+            let depth = 0;
+            while (cur && depth < 14) {
+                const st = cur === document.documentElement ? rootStyle : getComputedStyle(cur);
+                const bg = parseColorWithCache(st.backgroundColor);
+                if (bg && bg.a >= 0.85 && !(bg.r === 24 && bg.g === 26 && bg.b === 27)) {
+                    return bg;
+                }
+                if (cur === document.body || cur === document.documentElement) {
+                    break;
+                }
+                cur = cur.parentElement;
+                depth += 1;
+            }
+            return null;
+        };
         const processedElements = new Set();
         let darkSamples = 0;
         let lightSamples = 0;
@@ -1459,14 +1475,8 @@
                     element === document.documentElement
                         ? rootStyle
                         : getComputedStyle(element);
-                const bgColor = parseColorWithCache(style.backgroundColor);
-                if (!bgColor) {
-                    continue;
-                }
-                if (bgColor.r === 24 && bgColor.g === 26 && bgColor.b === 27) {
-                    continue;
-                }
-                if (bgColor.a === 1) {
+                const bgColor = findEffectiveBg(element);
+                if (bgColor) {
                     const bgLightness = getSRGBLightness(
                         bgColor.r,
                         bgColor.g,
@@ -1532,7 +1542,17 @@
             return false;
         }
         const body = document.body;
-        const darkClasses = ["dark", "dark-theme", "theme-dark", "dark-mode", "night-mode"];
+        const darkClasses = [
+            "dark",
+            "dark-theme",
+            "theme-dark",
+            "dark-mode",
+            "night-mode",
+            "theme_dark",
+            "b-page_theme_dark",
+            "ym-dark-theme",
+            "Theme_color_yandex-dark"
+        ];
         for (const cls of darkClasses) {
             if (root.classList.contains(cls) || body?.classList.contains(cls)) {
                 return true;
@@ -1586,16 +1606,11 @@
             COLOR_SCHEME_META_SELECTOR
         );
         if (colorSchemeMeta) {
-            const content = colorSchemeMeta.content.toLocaleLowerCase();
-            const tokens = content.trim().split(/\s+/);
+            const content = colorSchemeMeta.content.toLocaleLowerCase().trim().replace(/\s+/g, " ");
             const isStrictlyDark =
                 content === "dark" || content === "only dark";
-            const isStrictlyLight =
-                content === "light" || content === "only light";
-            const supportsNativeDark =
-                isSystemDarkModeEnabled() && tokens.includes("dark");
-            if (isStrictlyDark || supportsNativeDark || isStrictlyLight) {
-                callback(isStrictlyDark || supportsNativeDark);
+            if (isStrictlyDark) {
+                callback(true);
                 return;
             }
         }
@@ -1603,6 +1618,11 @@
             callback(true);
             return;
         }
+        const drStyleEls = Array.from(document.querySelectorAll("style.darkreader")).map((el) => ({
+            el,
+            prevMedia: el.getAttribute("media"),
+            prevDisabled: el.disabled
+        }));
         const drSheets = Array.from(document.styleSheets)
             .filter((s) => {
                 var _a;
@@ -1626,9 +1646,25 @@
                       })
                     : []
             );
+        drStyleEls.forEach(({el}) => {
+            el.setAttribute("media", "not all");
+            el.disabled = true;
+        });
         drSheets.forEach((sheet) => (sheet.disabled = true));
-        const darkThemeDetected = hasBuiltInDarkTheme();
-        drSheets.forEach((sheet) => (sheet.disabled = false));
+        let darkThemeDetected = false;
+        try {
+            darkThemeDetected = hasBuiltInDarkTheme();
+        } finally {
+            drSheets.forEach((sheet) => (sheet.disabled = false));
+            drStyleEls.forEach(({el, prevMedia, prevDisabled}) => {
+                if (prevMedia === null) {
+                    el.removeAttribute("media");
+                } else {
+                    el.setAttribute("media", prevMedia);
+                }
+                el.disabled = prevDisabled;
+            });
+        }
         callback(darkThemeDetected);
     }
     function hasSomeStyle() {
@@ -10480,12 +10516,6 @@ _______|_______/__/ ____ \\__\\__|___\\__\\__|___\\__\\____
             applyTheme();
             return;
         }
-        try {
-            if (sessionStorage.getItem(STORAGE_KEY_WAS_ENABLED_FOR_HOST) === "false") {
-                useNativeTheme();
-                return;
-            }
-        } catch {}
         const nativeSystemTheme = hint?.systemTheme && isSystemDarkModeEnabled();
         function hasImmediateNativeDark() {
             if (nativeSystemTheme || matchesDetectorHintNow(hint) || hasDarkRootAttributes()) {
@@ -10493,9 +10523,8 @@ _______|_______/__/ ____ \\__\\__|___\\__\\__|___\\__\\____
             }
             const meta = document.querySelector(COLOR_SCHEME_META_SELECTOR);
             if (meta) {
-                const content = (meta.content || "").trim().toLowerCase();
-                const tokens = content ? content.split(/\s+/) : [];
-                if (content === "dark" || content === "only dark" || (isSystemDarkModeEnabled() && tokens.includes("dark"))) {
+                const content = (meta.content || "").trim().toLowerCase().replace(/\s+/g, " ");
+                if (content === "dark" || content === "only dark") {
                     return true;
                 }
             }
@@ -10677,6 +10706,7 @@ _______|_______/__/ ____ \\__\\__|___\\__\\__|___\\__\\____
         function applyTheme() {
             paint();
             writeEnabledForHost(true);
+            sendMessage({type: MessageTypeCStoBG.DARK_THEME_NOT_DETECTED});
             if (detectDarkTheme) {
                 runDarkThemeDetector((hasDarkTheme) => {
                     if (hasDarkTheme) {

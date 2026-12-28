@@ -1,6 +1,7 @@
 (() => {
     "use strict";
-    const NATIVE_DARK_KEY = "rufoxArgonDarkNativeHosts_v4";
+    const NATIVE_DARK_KEY = "rufoxArgonDarkNativeHosts_v5";
+    const CFG_KEY = "rufoxArgonDarkCfg_v5";
     const MAX_NATIVE_HOSTS = 500;
     const DEFAULT_NATIVE_DARK = [
         "youtube.com",
@@ -13,7 +14,7 @@
         "music.yandex.ru"
     ];
 
-    let currentConfig = { enabled: true, amoled: false, disabledFor: [] };
+    let currentConfig = { enabled: false, amoled: false, disabledFor: [] };
     const nativeDarkHosts = new Set(DEFAULT_NATIVE_DARK);
     let prepaintReg = null;
     let prepaintKey = null;
@@ -70,7 +71,7 @@
             ...currentConfig,
             nativeDarkHosts: Array.from(nativeDarkHosts)
         };
-        browser.storage.local.set({ rufoxArgonDarkCfg_v4: payload }).catch(() => {});
+        browser.storage.local.set({ [CFG_KEY]: payload }).catch(() => {});
         updatePrepaintRegistration();
         browser.tabs.query({}).then((tabs) => {
             for (const tab of tabs) {
@@ -90,7 +91,15 @@
             nativeDarkHosts.delete(first);
         }
         browser.storage.local.set({ [NATIVE_DARK_KEY]: Array.from(nativeDarkHosts) }).catch(() => {});
-        broadcastConfig();
+        updatePrepaintRegistration();
+    }
+
+    function forgetNativeDark(rawHost) {
+        const host = normalizeHost(rawHost);
+        if (!host || !nativeDarkHosts.has(host)) return;
+        nativeDarkHosts.delete(host);
+        browser.storage.local.set({ [NATIVE_DARK_KEY]: Array.from(nativeDarkHosts) }).catch(() => {});
+        updatePrepaintRegistration();
     }
 
     function connectNative() {
@@ -136,6 +145,9 @@
         }
         if (msg.type === "rememberNativeDark" && msg.host) {
             rememberNativeDark(msg.host);
+        }
+        if (msg.type === "forgetNativeDark" && msg.host) {
+            forgetNativeDark(msg.host);
         }
         return undefined;
     });

@@ -354,6 +354,12 @@ class MainActivity : ComponentActivity() {
                 tabController.applyTrackingForActiveTab(reload = false)
             }
 
+            val activeTabUrl = engineState.tabs.firstOrNull { it.id == engineState.activeTabId }?.url
+            LaunchedEffect(stored.isLoaded, activeTabUrl, stored.settings) {
+                if (!stored.isLoaded) return@LaunchedEffect
+                RufoxDarkModeBridge.onActiveUrlChanged(runtime, activeTabUrl, stored.settings)
+            }
+
             LaunchedEffect(
                 engineState.isInFullscreen,
                 latestMediaState.isPlaying,
