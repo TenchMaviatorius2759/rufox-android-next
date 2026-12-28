@@ -64,6 +64,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,6 +81,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.SpanStyle
@@ -99,6 +101,7 @@ import org.rufox.next.core.design.RufoxMotion
 import org.rufox.next.core.design.RufoxTabCountIcon
 import org.rufox.next.core.design.rufoxFadeAbove
 import org.rufox.next.core.design.rufoxPressScale
+import org.rufox.next.core.gecko.RufoxGeckoCaptureHandle
 import org.rufox.next.core.gecko.RufoxGeckoSurface
 import org.rufox.next.core.model.PageTranslationState
 import org.rufox.next.core.model.RufoxContainer
@@ -130,6 +133,7 @@ fun BrowserScreen(
     hapticsEnabled: Boolean,
     isFullscreen: Boolean = false,
     isInPipMode: Boolean = false,
+    captureHandle: RufoxGeckoCaptureHandle? = null,
     translationState: PageTranslationState? = null,
     findBarOpen: Boolean,
     findQuery: String,
@@ -168,7 +172,8 @@ fun BrowserScreen(
 
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val hideChrome = isFullscreen || isInPipMode
+    val isCompactPipWindow = LocalConfiguration.current.screenHeightDp < 340
+    val hideChrome = isFullscreen || isInPipMode || isCompactPipWindow
     val isExtensionOrInternalPage = activeTab?.url?.let {
         it.startsWith("moz-extension://", ignoreCase = true) || it.startsWith("about:", ignoreCase = true)
     } == true
@@ -324,6 +329,7 @@ fun BrowserScreen(
                 dynamicToolbarMaxHeightPx = geckoDynamicMaxHeight,
                 verticalClippingPx = geckoVerticalClipping,
                 collapseOnScroll = canCollapse,
+                captureHandle = captureHandle,
                 onVerticalDragDelta = { deltaPx ->
                     if (canCollapse) {
                         val maxH = toolbarHeightPx.toFloat()
@@ -773,8 +779,13 @@ private fun UrlCapsuleWithOutlineProgress(
         RufoxUrlResolver.splitTwoToneHost(tab?.url.orEmpty().ifEmpty { "about:blank" })
     }
 
+    val currentCanPrev by rememberUpdatedState(canSwipePrevTab)
+    val currentCanNext by rememberUpdatedState(canSwipeNextTab)
+    val currentHaptics by rememberUpdatedState(hapticsEnabled)
+    val currentOnSwipe by rememberUpdatedState(onSwipeTab)
+
     val swipeModifier = if (swipeEnabled) {
-        Modifier.pointerInput(swipeThresholdPx, boundaryDetentPx, hapticsEnabled, canSwipePrevTab, canSwipeNextTab) {
+        Modifier.pointerInput(swipeEnabled, swipeThresholdPx, boundaryDetentPx) {
             detectHorizontalDragGestures(
                 onDragStart = {
                     dragAccumulated = 0f
@@ -787,22 +798,22 @@ private fun UrlCapsuleWithOutlineProgress(
                         dragAccumulated < -swipeThresholdPx -> 1
                         else -> 0
                     }
-                    val blockedEnd = (dragAccumulated > boundaryDetentPx && !canSwipePrevTab) ||
-                        (dragAccumulated < -boundaryDetentPx && !canSwipeNextTab)
+                    val blockedEnd = (dragAccumulated > boundaryDetentPx && !currentCanPrev) ||
+                        (dragAccumulated < -boundaryDetentPx && !currentCanNext)
                     val alreadyWallBuzzed = crossedBoundaryWall
                     dragAccumulated = 0f
                     crossedDetent = false
                     crossedBoundaryWall = false
                     if (blockedEnd) {
                         if (!alreadyWallBuzzed) {
-                            RufoxHaptics.boundary(view, hapticsEnabled)
+                            RufoxHaptics.boundary(view, currentHaptics)
                         }
                     } else if (delta != 0) {
                         lastSwipeDirection = delta
-                        when (onSwipeTab(delta)) {
+                        when (currentOnSwipe(delta)) {
                             TabSwipeOutcome.REACHED_BOUNDARY,
-                            TabSwipeOutcome.AT_BOUNDARY -> RufoxHaptics.boundary(view, hapticsEnabled)
-                            TabSwipeOutcome.SWITCHED -> RufoxHaptics.confirm(view, hapticsEnabled)
+                            TabSwipeOutcome.AT_BOUNDARY -> RufoxHaptics.boundary(view, currentHaptics)
+                            TabSwipeOutcome.SWITCHED -> RufoxHaptics.confirm(view, currentHaptics)
                             TabSwipeOutcome.NONE -> Unit
                         }
                     }
@@ -820,14 +831,14 @@ private fun UrlCapsuleWithOutlineProgress(
                 },
                 onHorizontalDrag = { _, dragAmount ->
                     dragAccumulated += dragAmount
-                    val blockedDir = (dragAccumulated > 0f && !canSwipePrevTab) ||
-                        (dragAccumulated < 0f && !canSwipeNextTab)
+                    val blockedDir = (dragAccumulated > 0f && !currentCanPrev) ||
+                        (dragAccumulated < 0f && !currentCanNext)
                     if (blockedDir) {
                         crossedDetent = false
                         val nowWall = abs(dragAccumulated) >= boundaryDetentPx
                         if (nowWall && !crossedBoundaryWall) {
                             crossedBoundaryWall = true
-                            RufoxHaptics.boundary(view, hapticsEnabled)
+                            RufoxHaptics.boundary(view, currentHaptics)
                         } else if (!nowWall && crossedBoundaryWall) {
                             crossedBoundaryWall = false
                         }
@@ -838,7 +849,7 @@ private fun UrlCapsuleWithOutlineProgress(
                         val nowCrossed = abs(dragAccumulated) >= swipeThresholdPx
                         if (nowCrossed && !crossedDetent) {
                             crossedDetent = true
-                            RufoxHaptics.tap(view, hapticsEnabled)
+                            RufoxHaptics.tap(view, currentHaptics)
                         } else if (!nowCrossed && crossedDetent) {
                             crossedDetent = false
                         }

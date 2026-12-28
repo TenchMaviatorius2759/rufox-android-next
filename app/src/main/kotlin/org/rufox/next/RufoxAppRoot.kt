@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
@@ -13,6 +14,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -82,13 +84,16 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -128,6 +133,7 @@ import org.rufox.next.core.gecko.BrowserEngineState
 import org.rufox.next.core.gecko.PendingDownloadRequest
 import org.rufox.next.core.gecko.RufoxCookieBridge
 import org.rufox.next.core.gecko.RufoxEdgeGestureGuard
+import org.rufox.next.core.gecko.RufoxGeckoCaptureHandle
 import org.rufox.next.core.gecko.RufoxGeckoPrefsBridge
 import org.rufox.next.core.gecko.RufoxGeckoRuntime
 import org.rufox.next.core.gecko.RufoxPageTranslator
@@ -1148,10 +1154,43 @@ fun RufoxAppRoot(
         themeMode = stored.settings.themeMode,
         isIncognito = effectivePrivate
     ) {
+        val geckoCaptureHandle = remember { RufoxGeckoCaptureHandle() }
+        var contextBackdrop by remember { mutableStateOf<ImageBitmap?>(null) }
+
+        LaunchedEffect(contextMenuData) {
+            if (contextMenuData != null) {
+                geckoCaptureHandle.capturePixels { bmp ->
+                    contextBackdrop = bmp?.asImageBitmap()
+                }
+            } else {
+                contextBackdrop = null
+            }
+        }
+
+        LaunchedEffect(isInPipMode) {
+            if (isInPipMode) {
+                menuOpen = false
+                siteInfoOpen = false
+                translateSheetOpen = false
+                activeGroupMenuOpen = false
+                addressEditorOpen = false
+                onClearContextMenu()
+            }
+        }
+
+        val contextMenuBlurDp by animateDpAsState(
+            targetValue = if (contextMenuData != null && !isInPipMode) 14.dp else 0.dp,
+            animationSpec = RufoxMotion.effectsSpec(160),
+            label = "contextMenuBgBlur"
+        )
+        val rootBlurModifier = if (contextMenuBlurDp > 0.5.dp && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).blur(contextMenuBlurDp)
+        } else {
+            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
+        }
+
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.surface)
+            modifier = rootBlurModifier
         ) {
             val shouldMountBrowser = activeTab != null &&
                 (currentRoute == AppRoute.Browser || browserShownOnce || engineState.isInFullscreen)
@@ -1182,6 +1221,7 @@ fun RufoxAppRoot(
                     hapticsEnabled = stored.settings.hapticsEnabled,
                     isFullscreen = engineState.isInFullscreen,
                     isInPipMode = isInPipMode,
+                    captureHandle = geckoCaptureHandle,
                     translationState = visibleTranslationBanner,
                     findBarOpen = findBarOpen,
                     findQuery = findQuery,
@@ -1352,17 +1392,28 @@ fun RufoxAppRoot(
                                             }
                                         }
                                     },
-                                    onDropShortcutFromFolder = { scId, targetFolderId, reorderTargetId, insertAfter ->
+                                    onDropShortcutFromFolder = { scId, targetFolderId, reorderTargetKey, insertAfter ->
                                         scope.launch {
-                                            repository.updateHomeAtomic { foldersNow, shortcutsNow ->
-                                                HomeFolderLogic.moveShortcut(
+                                            repository.updateHomeWithOrder { foldersNow, shortcutsNow, orderNow ->
+                                                val (nextFolders, nextShortcuts) = HomeFolderLogic.moveShortcut(
                                                     folders = foldersNow,
                                                     shortcuts = shortcutsNow,
                                                     shortcutId = scId,
-                                                    targetFolderId = targetFolderId,
-                                                    reorderTargetId = reorderTargetId,
-                                                    insertAfter = insertAfter
+                                                    targetFolderId = targetFolderId
                                                 )
+                                                val nextOrder = if (targetFolderId == null && reorderTargetKey != null) {
+                                                    HomeFolderLogic.reorderRootTile(
+                                                        folders = nextFolders,
+                                                        shortcuts = nextShortcuts,
+                                                        savedOrder = orderNow,
+                                                        draggedKey = HomeFolderLogic.siteKey(scId),
+                                                        targetKey = reorderTargetKey,
+                                                        insertAfter = insertAfter
+                                                    )
+                                                } else {
+                                                    HomeFolderLogic.orderedRootKeys(nextFolders, nextShortcuts, orderNow)
+                                                }
+                                                Triple(nextFolders, nextShortcuts, nextOrder)
                                             }
                                         }
                                     },
@@ -1370,8 +1421,9 @@ fun RufoxAppRoot(
                                         if (draggedId != targetId) {
                                             val newFolderId = UUID.randomUUID().toString()
                                             scope.launch {
-                                                repository.updateHomeAtomic { foldersNow, shortcutsNow ->
-                                                    HomeFolderLogic.createFolderFromShortcuts(
+                                                repository.updateHomeWithOrder { foldersNow, shortcutsNow, orderNow ->
+                                                    val baseOrder = HomeFolderLogic.orderedRootKeys(foldersNow, shortcutsNow, orderNow)
+                                                    val (nextFolders, nextShortcuts) = HomeFolderLogic.createFolderFromShortcuts(
                                                         folders = foldersNow,
                                                         shortcuts = shortcutsNow,
                                                         draggedId = draggedId,
@@ -1379,6 +1431,11 @@ fun RufoxAppRoot(
                                                         chosenName = chosenName,
                                                         newFolderId = newFolderId
                                                     )
+                                                    val targetKey = HomeFolderLogic.siteKey(targetId)
+                                                    val folderKey = HomeFolderLogic.folderKey(newFolderId)
+                                                    val replaced = baseOrder.map { if (it == targetKey) folderKey else it }
+                                                    val nextOrder = HomeFolderLogic.orderedRootKeys(nextFolders, nextShortcuts, replaced)
+                                                    Triple(nextFolders, nextShortcuts, nextOrder)
                                                 }
                                             }
                                         }
@@ -1391,6 +1448,21 @@ fun RufoxAppRoot(
                                                     HomeFolderLogic.reorderShortcut(list, draggedId, targetId, insertAfter)
                                                 }
                                             )
+                                        }
+                                    },
+                                    onReorderHomeTile = { draggedKey, targetKey, insertAfter ->
+                                        scope.launch {
+                                            repository.updateHomeWithOrder { foldersNow, shortcutsNow, orderNow ->
+                                                val nextOrder = HomeFolderLogic.reorderRootTile(
+                                                    folders = foldersNow,
+                                                    shortcuts = shortcutsNow,
+                                                    savedOrder = orderNow,
+                                                    draggedKey = draggedKey,
+                                                    targetKey = targetKey,
+                                                    insertAfter = insertAfter
+                                                )
+                                                Triple(foldersNow, shortcutsNow, nextOrder)
+                                            }
                                         }
                                     },
                                     onUpdateShortcut = { scId, title, rawUrl ->
@@ -2040,8 +2112,10 @@ fun RufoxAppRoot(
                                     }
                                     SettingsDestination.ABOUT -> AboutScreen(
                                         versionName = BuildConfig.VERSION_NAME,
+                                        versionCode = BuildConfig.VERSION_CODE,
                                         listState = listState,
                                         hapticsEnabled = stored.settings.hapticsEnabled,
+                                        onOpenUrl = { url -> openUrlInContext(url, isPrivate = false, contextId = null) },
                                         onBack = { navigateBack() }
                                     )
                                     SettingsDestination.BOOKMARKS -> BookmarksScreen(
@@ -2398,7 +2472,7 @@ fun RufoxAppRoot(
             }
         }
 
-        if (menuOpen) {
+        if (menuOpen && !isInPipMode) {
             val isBookmarked = activeTab != null && stored.bookmarks.any { it.url == activeTab.url }
             RufoxMenuBottomSheet(
                 activeTab = activeTab,
@@ -2484,7 +2558,7 @@ fun RufoxAppRoot(
             )
         }
 
-        if (siteInfoOpen && activeTab != null) {
+        if (siteInfoOpen && activeTab != null && !isInPipMode) {
             val trackingLabel = when (stored.settings.trackingLevel) {
                 TrackingProtectionLevel.OFF -> "Отключена"
                 TrackingProtectionLevel.STANDARD -> "Стандартная"
@@ -2562,10 +2636,11 @@ fun RufoxAppRoot(
             )
         }
 
-        if (contextMenuData != null) {
+        if (contextMenuData != null && !isInPipMode) {
             RufoxContextMenuSheet(
                 data = contextMenuData,
                 hapticsEnabled = stored.settings.hapticsEnabled,
+                backdropBitmap = contextBackdrop,
                 onDismiss = onClearContextMenu,
                 onOpenNewTab = { url -> openUrlInContext(url, isPrivate = false, contextId = null) },
                 onOpenBackgroundTab = { url ->

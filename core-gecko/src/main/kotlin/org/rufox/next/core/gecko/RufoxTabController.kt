@@ -75,7 +75,15 @@ data class BrowserEngineState(
         get() = TabPartitionLogic.groupForTab(activeTab, groups)
 
     val activeGroupTabs: List<RufoxTab>
-        get() = activeTabGroup?.let { TabPartitionLogic.tabsInGroup(tabs, it.id) }.orEmpty()
+        get() {
+            val active = activeTab ?: return emptyList()
+            val grp = activeTabGroup ?: return emptyList()
+            return tabs.filter {
+                it.groupId == grp.id &&
+                    it.isPrivate == active.isPrivate &&
+                    it.contextId == active.contextId
+            }
+        }
 
     val activeTabHistory: List<TabHistoryEntry>
         get() = activeTabId?.let { tabHistory[it] }.orEmpty()
@@ -403,7 +411,18 @@ class RufoxTabController(
 
     fun playActiveMedia() {
         userRequestedPauseInPip = false
+        activeMediaSession?.notifySystemAudioFocusChange(MediaSession.SYSTEM_AUDIO_FOCUS_GAIN)
         activeMediaSession?.play()
+    }
+
+    fun notifySystemAudioFocus(gain: Boolean, transient: Boolean = false) {
+        val media = activeMediaSession ?: return
+        val change = when {
+            gain -> MediaSession.SYSTEM_AUDIO_FOCUS_GAIN
+            transient -> MediaSession.SYSTEM_AUDIO_FOCUS_TRANSIENT_LOSS
+            else -> MediaSession.SYSTEM_AUDIO_FOCUS_PERMANENT_LOSS
+        }
+        runCatching { media.notifySystemAudioFocusChange(change) }
     }
 
     fun currentMediaPlaybackState(): MediaPlaybackState = currentMediaState
@@ -724,7 +743,10 @@ class RufoxTabController(
             val toIdxRaw = list.indexOfFirst { it.id == targetTabId }
             if (fromIdx !in list.indices || toIdxRaw !in list.indices) return@update cur
             val targetTab = list[toIdxRaw]
-            val moved = list.removeAt(fromIdx).copy(groupId = targetTab.groupId)
+            val draggedTab = list[fromIdx]
+            val samePartition = draggedTab.isPrivate == targetTab.isPrivate && draggedTab.contextId == targetTab.contextId
+            val nextGroupId = if (samePartition) targetTab.groupId else draggedTab.groupId
+            val moved = list.removeAt(fromIdx).copy(groupId = nextGroupId)
             val newTargetIdx = list.indexOfFirst { it.id == targetTabId }
             val insertIdx = (if (insertAfter) newTargetIdx + 1 else newTargetIdx).coerceIn(0, list.size)
             list.add(insertIdx, moved)
@@ -916,7 +938,18 @@ class RufoxTabController(
 
     fun addTabToGroup(tabId: String, groupId: String?) {
         _state.update { cur ->
-            val updatedTabs = cur.tabs.map { if (it.id == tabId) it.copy(groupId = groupId) else it }
+            val targetGroup = groupId?.let { gid -> cur.groups.firstOrNull { it.id == gid } }
+            val updatedTabs = cur.tabs.map { tab ->
+                if (tab.id != tabId) {
+                    tab
+                } else if (groupId == null) {
+                    tab.copy(groupId = null)
+                } else if (targetGroup != null && targetGroup.isPrivate == tab.isPrivate && targetGroup.contextId == tab.contextId) {
+                    tab.copy(groupId = groupId)
+                } else {
+                    tab
+                }
+            }
             cur.copy(tabs = updatedTabs, groups = TabPartitionLogic.pruneEmptyGroups(updatedTabs, cur.groups))
         }
         persistCurrent()

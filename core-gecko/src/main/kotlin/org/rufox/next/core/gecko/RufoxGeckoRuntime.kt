@@ -26,6 +26,16 @@ object RufoxGeckoRuntime {
     fun applyRuntimeSettings(runtime: GeckoRuntime, settings: BrowserSettings) {
         val rs = runtime.settings
         rs.setPreferredColorScheme(toGeckoColorScheme(settings.themeMode, settings.darkSitesEnabled))
+        rs.setForceUserScalableEnabled(settings.forceZoomEnabled)
+        val clampedFont = settings.fontSizePercent.coerceIn(50, 200)
+        if (clampedFont == 100) {
+            rs.setAutomaticFontSizeAdjustment(true)
+            rs.setFontInflationEnabled(false)
+        } else {
+            rs.setAutomaticFontSizeAdjustment(false)
+            rs.setFontSizeFactor(clampedFont / 100f)
+            rs.setFontInflationEnabled(true)
+        }
         rs.setAllowInsecureConnections(
             if (settings.httpsOnly) GeckoRuntimeSettings.HTTPS_ONLY
             else GeckoRuntimeSettings.HTTPS_ONLY_PRIVATE
@@ -178,7 +188,9 @@ object RufoxGeckoRuntime {
             }
         }
 
-        return GeckoRuntime.create(appContext, builder.build())
+        val runtime = GeckoRuntime.create(appContext, builder.build())
+        applyRuntimeSettings(runtime, settings)
+        return runtime
     }
 
     private fun toCookieBehavior(policy: PermissionPolicy): Int {

@@ -85,6 +85,9 @@ object RufoxNotificationHub {
     var onMediaPrevious: (() -> Unit)? = null
 
     @Volatile
+    var onAudioFocusChanged: ((gain: Boolean, transient: Boolean) -> Unit)? = null
+
+    @Volatile
     var onCloseAllPrivateTabs: (() -> Unit)? = null
 
     @Volatile

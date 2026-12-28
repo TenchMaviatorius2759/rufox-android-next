@@ -96,9 +96,20 @@ object RufoxDarkModeBridge {
                 if (wantDarkContent) 1 else 0,
                 GeckoPreferenceController.PREF_BRANCH_USER
             )
+            val paintDelayMs = if (settings.darkSitesEnabled) 250 else 0
             GeckoPreferenceController.setGeckoPref(
                 "nglayout.initialpaint.delay",
-                0,
+                paintDelayMs,
+                GeckoPreferenceController.PREF_BRANCH_USER
+            )
+            GeckoPreferenceController.setGeckoPref(
+                "nglayout.initialpaint.delay_in_oopif",
+                paintDelayMs,
+                GeckoPreferenceController.PREF_BRANCH_USER
+            )
+            GeckoPreferenceController.setGeckoPref(
+                "media.suspend-bkgnd-video.enabled",
+                !settings.backgroundMediaPlayback,
                 GeckoPreferenceController.PREF_BRANCH_USER
             )
             GeckoPreferenceController.setGeckoPref(

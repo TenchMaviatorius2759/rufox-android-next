@@ -67,6 +67,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -87,6 +88,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import org.rufox.next.core.design.LocalRufoxColors
 import org.rufox.next.core.design.RufoxBottomDock
 import org.rufox.next.core.design.RufoxCircleButton
@@ -177,6 +180,8 @@ fun SettingsHubScreen(
     val allSearchable = listOf(
         SearchableSettingEntry("Внешний вид", "Разделы", Icons.Rounded.Palette) { onNavigate(SettingsDestination.APPEARANCE_SECTION) },
         SearchableSettingEntry("Оформление браузера и сайтов", "Внешний вид", Icons.Rounded.Palette) { onNavigate(SettingsDestination.THEME_AND_SITES) },
+        SearchableSettingEntry("Масштабирование на всех сайтах", "Оформление", Icons.Rounded.Tune) { onNavigate(SettingsDestination.THEME_AND_SITES) },
+        SearchableSettingEntry("Размер шрифта", "Оформление", Icons.Rounded.Tune) { onNavigate(SettingsDestination.THEME_AND_SITES) },
         SearchableSettingEntry("Поиск", "Внешний вид", Icons.Rounded.Search) { onNavigate(SettingsDestination.SEARCH) },
         SearchableSettingEntry("Языки и переводчик", "Внешний вид", Icons.Rounded.Translate) { onNavigate(SettingsDestination.TRANSLATOR) },
         SearchableSettingEntry("Начальный экран", "Внешний вид", Icons.Rounded.Home) { onNavigate(SettingsDestination.APPEARANCE_SECTION) },
@@ -242,7 +247,6 @@ fun SettingsHubScreen(
                                         subtitle = entry.section,
                                         shape = RufoxShapes.segmented(idx, filteredSearch.size),
                                         icon = entry.icon,
-                                        showChevron = true,
                                         hapticsEnabled = settings.hapticsEnabled,
                                         onClick = entry.onClick
                                     )
@@ -258,7 +262,6 @@ fun SettingsHubScreen(
                                     title = title,
                                     shape = RufoxShapes.segmented(idx, primaryCategories.size),
                                     icon = icon,
-                                    showChevron = true,
                                     hapticsEnabled = settings.hapticsEnabled,
                                     onClick = action
                                 )
@@ -271,7 +274,6 @@ fun SettingsHubScreen(
                             title = "О приложении",
                             shape = RufoxShapes.Card,
                             icon = Icons.Rounded.Info,
-                            showChevron = true,
                             hapticsEnabled = settings.hapticsEnabled,
                             onClick = { onNavigate(SettingsDestination.ABOUT) }
                         )
@@ -334,7 +336,6 @@ fun AppearanceSectionScreen(
                         title = "Оформление браузера и сайтов",
                         shape = RufoxShapes.segmented(0, 4),
                         icon = Icons.Rounded.Palette,
-                        showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { onNavigate(SettingsDestination.THEME_AND_SITES) }
                     )
@@ -342,7 +343,6 @@ fun AppearanceSectionScreen(
                         title = "Поиск",
                         shape = RufoxShapes.segmented(1, 4),
                         icon = Icons.Rounded.Search,
-                        showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { onNavigate(SettingsDestination.SEARCH) }
                     )
@@ -350,7 +350,6 @@ fun AppearanceSectionScreen(
                         title = "Языки и переводчик",
                         shape = RufoxShapes.segmented(2, 4),
                         icon = Icons.Rounded.Translate,
-                        showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { onNavigate(SettingsDestination.TRANSLATOR) }
                     )
@@ -359,7 +358,6 @@ fun AppearanceSectionScreen(
                         subtitle = settings.startupDestination.label,
                         shape = RufoxShapes.segmented(3, 4),
                         icon = Icons.Rounded.Home,
-                        showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { showStartupDialog = true }
                     )
@@ -457,7 +455,6 @@ fun PrivacySectionScreen(
                         title = "Сертификаты Минцифры",
                         shape = RufoxShapes.segmented(0, 5),
                         icon = Icons.Rounded.Shield,
-                        showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { onNavigate(SettingsDestination.MINISTRY) }
                     )
@@ -465,7 +462,6 @@ fun PrivacySectionScreen(
                         title = "Разрешения сайтов",
                         shape = RufoxShapes.segmented(1, 5),
                         icon = Icons.Rounded.Tune,
-                        showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { onNavigate(SettingsDestination.SITE_PERMISSIONS) }
                     )
@@ -473,7 +469,6 @@ fun PrivacySectionScreen(
                         title = "Параметры защиты от отслеживания",
                         shape = RufoxShapes.segmented(2, 5),
                         icon = Icons.Rounded.Security,
-                        showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { onNavigate(SettingsDestination.TRACKING_PROTECTION) }
                     )
@@ -481,7 +476,6 @@ fun PrivacySectionScreen(
                         title = "Настройка DNS",
                         shape = RufoxShapes.segmented(3, 5),
                         icon = Icons.Rounded.Dns,
-                        showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { onNavigate(SettingsDestination.DNS) }
                     )
@@ -489,7 +483,6 @@ fun PrivacySectionScreen(
                         title = "Группы уведомлений",
                         shape = RufoxShapes.segmented(4, 5),
                         icon = Icons.Rounded.Notifications,
-                        showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = onOpenSystemNotifications
                     )
@@ -548,7 +541,6 @@ fun DataSectionScreen(
                         title = "Cookie менеджер",
                         shape = RufoxShapes.segmented(0, 5),
                         icon = Icons.Rounded.Storage,
-                        showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { onNavigate(SettingsDestination.COOKIES) }
                     )
@@ -556,7 +548,6 @@ fun DataSectionScreen(
                         title = "Контейнеры",
                         shape = RufoxShapes.segmented(1, 5),
                         icon = RufoxIcons.Container,
-                        showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { onNavigate(SettingsDestination.CONTAINERS) }
                     )
@@ -564,7 +555,6 @@ fun DataSectionScreen(
                         title = "Параметры загрузки",
                         shape = RufoxShapes.segmented(2, 5),
                         icon = Icons.Rounded.Tune,
-                        showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { onNavigate(SettingsDestination.DOWNLOADS) }
                     )
@@ -572,7 +562,6 @@ fun DataSectionScreen(
                         title = "Импорт и экспорт данных",
                         shape = RufoxShapes.segmented(3, 5),
                         icon = Icons.Rounded.Upload,
-                        showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { onNavigate(SettingsDestination.BACKUP) }
                     )
@@ -580,7 +569,6 @@ fun DataSectionScreen(
                         title = "about:config",
                         shape = RufoxShapes.segmented(4, 5),
                         icon = Icons.Rounded.Code,
-                        showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { onNavigate(SettingsDestination.ABOUT_CONFIG) }
                     )
@@ -734,6 +722,82 @@ fun ThemeAndSitesScreen(
                         }
                     }
                 }
+
+                Spacer(Modifier.height(14.dp))
+                RufoxSectionLabel(text = "Текст и масштаб страниц", muted = true)
+                val currentFontPct = settings.fontSizePercent.coerceIn(50, 200)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RufoxShapes.segmented(0, 2))
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Размер шрифта",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (currentFontPct == 100) "100% · как в системе" else "$currentFontPct%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (currentFontPct != 100) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                    .clickable {
+                                        onUpdateSettings { it.copy(fontSizePercent = 100) }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = "Сбросить",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                    Slider(
+                        value = currentFontPct.toFloat(),
+                        onValueChange = { raw ->
+                            val snapped = ((raw / 5f).roundToInt() * 5).coerceIn(50, 200)
+                            if (snapped != settings.fontSizePercent) {
+                                onUpdateSettings { it.copy(fontSizePercent = snapped) }
+                            }
+                        },
+                        valueRange = 50f..200f,
+                        steps = 29,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "Пример отображения текста на веб-странице",
+                        fontSize = (14f * (currentFontPct / 100f)).coerceIn(9f, 26f).sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.height(2.dp))
+                RufoxSwitchRow(
+                    title = "Масштабирование на всех сайтах",
+                    subtitle = "Разрешать увеличение жестом щипка даже при запрете на сайте",
+                    checked = settings.forceZoomEnabled,
+                    shape = RufoxShapes.segmented(1, 2),
+                    hapticsEnabled = settings.hapticsEnabled,
+                    onCheckedChange = { enabled -> onUpdateSettings { it.copy(forceZoomEnabled = enabled) } }
+                )
 
                 Spacer(Modifier.height(14.dp))
                 RufoxSectionLabel(text = "Домашняя страница", muted = true)
@@ -1162,7 +1226,6 @@ fun TranslatorSettingsScreen(
                         subtitle = if (currentLangPref.isEmpty()) "Используется язык системы" else "Целевой язык перевода",
                         shape = RufoxShapes.segmented(0, 2),
                         icon = Icons.Rounded.Language,
-                        showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { showTargetLanguagePicker = true }
                     )
@@ -1171,7 +1234,6 @@ fun TranslatorSettingsScreen(
                         subtitle = modelsSubtitle,
                         shape = RufoxShapes.segmented(1, 2),
                         icon = Icons.Rounded.Download,
-                        showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = {
                             onRefreshLocalModels()
@@ -1749,7 +1811,6 @@ fun MinistryCertScreen(
                 RufoxSegmentedRow(
                     title = "Сведения о закреплённой цепочке",
                     icon = Icons.Rounded.Info,
-                    showChevron = true,
                     hapticsEnabled = hapticsEnabled,
                     onClick = { showCertInfo = true }
                 )
@@ -1911,7 +1972,6 @@ fun SitePermissionsScreen(
                         title = "Автовоспроизведение",
                         subtitle = perms.autoplay.label,
                         shape = RufoxShapes.segmented(0, navTotal),
-                        showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { showAutoplayPicker = true }
                     )
@@ -1920,7 +1980,6 @@ fun SitePermissionsScreen(
                             title = title,
                             subtitle = current.label,
                             shape = RufoxShapes.segmented(idx + 1, navTotal),
-                            showChevron = true,
                             hapticsEnabled = settings.hapticsEnabled,
                             onClick = { openPolicyDialog(title, current, apply) }
                         )
@@ -1929,7 +1988,6 @@ fun SitePermissionsScreen(
                         title = "Исключения",
                         subtitle = if (perms.exceptions.isEmpty()) "Нет сайтов" else "${perms.exceptions.size}",
                         shape = RufoxShapes.segmented(navTotal - 1, navTotal),
-                        showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { showExceptionsDialog = true }
                     )
@@ -2301,7 +2359,6 @@ fun DnsSettingsScreen(
                         subtitle = dns.customUri,
                         shape = RufoxShapes.Card,
                         icon = Icons.Rounded.Edit,
-                        showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { showEditCustom = true }
                     )
@@ -2964,7 +3021,6 @@ fun DownloadsSettingsScreen(
                         subtitle = currentPath,
                         shape = RufoxShapes.Card,
                         icon = Icons.Rounded.Folder,
-                        showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { showFolderDialog = true }
                     )
@@ -3082,7 +3138,6 @@ fun DownloadsSettingsScreen(
                         title = "Выбрать другую папку…",
                         subtitle = if (isCustom) currentPath else "Любая папка на устройстве или SD-карте",
                         icon = Icons.Rounded.Folder,
-                        showChevron = true,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = {
                             showFolderDialog = false
@@ -3099,42 +3154,114 @@ fun DownloadsSettingsScreen(
 @Composable
 fun AboutScreen(
     versionName: String,
+    versionCode: Int = 0,
     listState: LazyListState = rememberLazyListState(),
     hapticsEnabled: Boolean,
+    onOpenUrl: (String) -> Unit = {},
     onBack: () -> Unit
 ) {
+    val ext = LocalRufoxColors.current
+    val versionLine = if (versionCode > 0) "Версия $versionName ($versionCode)" else "Версия $versionName"
+
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         RufoxTopTitle(title = "О приложении")
 
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
+                Surface(
+                    shape = RufoxShapes.Card,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(ext.primarySoft),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Language,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = "Rufox Next",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = versionLine,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Модульный приватный браузер на базе GeckoView и Material 3 Expressive",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                RufoxSectionLabel(text = "Платформа и движок")
                 RufoxSegmentedGroup {
                     RufoxSegmentedRow(
-                        title = "Rufox Next",
-                        subtitle = "Версия $versionName",
-                        shape = RufoxShapes.segmented(0, 4),
-                        icon = Icons.Rounded.Language
-                    )
-                    RufoxSegmentedRow(
-                        title = "Движок",
-                        subtitle = "GeckoView 162 (arm64-v8a)",
-                        shape = RufoxShapes.segmented(1, 4),
+                        title = "Движок рендеринга",
+                        subtitle = "Mozilla GeckoView 162 (arm64-v8a, Fission)",
+                        shape = RufoxShapes.segmented(0, 3),
                         icon = Icons.Rounded.Code
                     )
                     RufoxSegmentedRow(
-                        title = "Приватность",
-                        subtitle = "Без телеметрии, без Firefox Sync и рекламы",
-                        shape = RufoxShapes.segmented(2, 4),
+                        title = "Приватность и безопасность",
+                        subtitle = "0 телеметрии, без Firefox Sync, Glean и рекламы Mozilla · AES-256-GCM",
+                        shape = RufoxShapes.segmented(1, 3),
                         icon = Icons.Rounded.Security
                     )
                     RufoxSegmentedRow(
+                        title = "Ключевые возможности",
+                        subtitle = "WebExtensions, контейнеры, группы вкладок, Argon CIELAB + AMOLED, сертификаты Минцифры, локальный переводчик",
+                        shape = RufoxShapes.segmented(2, 3),
+                        icon = Icons.Rounded.Tune
+                    )
+                }
+            }
+
+            item {
+                RufoxSectionLabel(text = "Исходный код и лицензия", muted = true)
+                RufoxSegmentedGroup {
+                    RufoxSegmentedRow(
+                        title = "Репозиторий GitHub",
+                        subtitle = "github.com/TenchMaviatorius2759/rufox-android-next",
+                        shape = RufoxShapes.segmented(0, 2),
+                        icon = Icons.Rounded.Language,
+                        hapticsEnabled = hapticsEnabled,
+                        onClick = { onOpenUrl("https://github.com/TenchMaviatorius2759/rufox-android-next") }
+                    )
+                    RufoxSegmentedRow(
                         title = "Лицензия",
-                        subtitle = "MPL-2.0",
-                        shape = RufoxShapes.segmented(3, 4),
+                        subtitle = "Mozilla Public License 2.0 (MPL-2.0)",
+                        shape = RufoxShapes.segmented(1, 2),
                         icon = Icons.Rounded.Info
                     )
                 }

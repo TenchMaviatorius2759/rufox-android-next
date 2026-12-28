@@ -44,14 +44,18 @@ class RufoxMediaPlaybackService : Service() {
             AudioManager.AUDIOFOCUS_LOSS -> {
                 hasAudioFocus = false
                 transientFocusLoss = false
+                RufoxNotificationHub.onAudioFocusChanged?.invoke(false, false)
                 RufoxNotificationHub.onMediaPause?.invoke()
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                 transientFocusLoss = true
+                RufoxNotificationHub.onAudioFocusChanged?.invoke(false, true)
                 RufoxNotificationHub.onMediaPause?.invoke()
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
+                hasAudioFocus = true
+                RufoxNotificationHub.onAudioFocusChanged?.invoke(true, false)
                 if (transientFocusLoss) {
                     transientFocusLoss = false
                     RufoxNotificationHub.onMediaPlay?.invoke()
@@ -291,6 +295,9 @@ class RufoxMediaPlaybackService : Service() {
             .build()
         focusRequest = req
         hasAudioFocus = am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (hasAudioFocus) {
+            RufoxNotificationHub.onAudioFocusChanged?.invoke(true, false)
+        }
     }
 
     private fun abandonFocus() {

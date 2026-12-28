@@ -16,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -363,6 +364,7 @@ fun TabsScreen(
             snapshot = lastClosedTab,
             hapticsEnabled = hapticsEnabled,
             onUndo = onUndoCloseTab,
+            onDismiss = onDismissUndoCloseTab,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
@@ -526,7 +528,11 @@ fun TabsScreen(
             onDismiss = { managingTab = null }
         ) {
             if (currentManagingTab != null) {
-                val otherGroups = pageGroups.filter { it.id != currentManagingTab.groupId }
+                val otherGroups = pageGroups.filter {
+                    it.id != currentManagingTab.groupId &&
+                        it.isPrivate == currentManagingTab.isPrivate &&
+                        it.contextId == currentManagingTab.contextId
+                }
                 val host = RufoxUrlResolver.extractHost(currentManagingTab.url).ifEmpty { currentManagingTab.url }
                 Row(
                     modifier = Modifier
@@ -654,9 +660,16 @@ private fun UndoClosedTabBanner(
     snapshot: ClosedTabSnapshot?,
     hapticsEnabled: Boolean,
     onUndo: () -> Unit,
+    onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val dismissThresholdPx = with(density) { 72.dp.toPx() }
+    val swipeOffsetX = remember(snapshot?.closedAtMillis) { Animatable(0f) }
+    var crossedDetent by remember(snapshot?.closedAtMillis) { mutableStateOf(false) }
+
     AnimatedVisibility(
         visible = snapshot != null,
         enter = slideInVertically(RufoxMotion.fastSpatialSpec()) { it } + fadeIn(RufoxMotion.effectsSpec(150)),
@@ -667,7 +680,50 @@ private fun UndoClosedTabBanner(
         Surface(
             shape = CircleShape,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shadowElevation = 8.dp
+            shadowElevation = 8.dp,
+            modifier = Modifier
+                .graphicsLayer {
+                    val sx = swipeOffsetX.value
+                    translationX = sx
+                    alpha = (1f - abs(sx) / (dismissThresholdPx * 2.2f)).coerceIn(0.25f, 1f)
+                }
+                .pointerInput(current.closedAtMillis, dismissThresholdPx, hapticsEnabled) {
+                    detectHorizontalDragGestures(
+                        onDragEnd = {
+                            val finalX = swipeOffsetX.value
+                            crossedDetent = false
+                            if (abs(finalX) >= dismissThresholdPx) {
+                                RufoxHaptics.confirm(view, hapticsEnabled)
+                                scope.launch {
+                                    val exitTarget = if (finalX > 0f) dismissThresholdPx * 4f else -dismissThresholdPx * 4f
+                                    swipeOffsetX.animateTo(exitTarget, RufoxMotion.effectsSpec(120))
+                                    onDismiss()
+                                }
+                            } else {
+                                scope.launch {
+                                    swipeOffsetX.animateTo(0f, RufoxMotion.fastSpatialSpec())
+                                }
+                            }
+                        },
+                        onDragCancel = {
+                            crossedDetent = false
+                            scope.launch {
+                                swipeOffsetX.animateTo(0f, RufoxMotion.fastSpatialSpec())
+                            }
+                        },
+                        onHorizontalDrag = { _, dragAmount ->
+                            val next = swipeOffsetX.value + dragAmount
+                            val crossed = abs(next) >= dismissThresholdPx
+                            if (crossed && !crossedDetent) {
+                                crossedDetent = true
+                                RufoxHaptics.tap(view, hapticsEnabled)
+                            } else if (!crossed && crossedDetent) {
+                                crossedDetent = false
+                            }
+                            scope.launch { swipeOffsetX.snapTo(next) }
+                        }
+                    )
+                }
         ) {
             Row(
                 modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),

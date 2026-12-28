@@ -1,8 +1,10 @@
 package org.rufox.next.feature.browser
 
+import android.os.Build
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -59,10 +61,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -394,6 +399,7 @@ fun RufoxMenuBottomSheet(
 fun RufoxContextMenuSheet(
     data: ContextMenuData,
     hapticsEnabled: Boolean,
+    backdropBitmap: ImageBitmap? = null,
     onDismiss: () -> Unit,
     onOpenNewTab: (String) -> Unit,
     onOpenBackgroundTab: (String) -> Unit = onOpenNewTab,
@@ -446,18 +452,32 @@ fun RufoxContextMenuSheet(
     }
 
     val progress = enterAnim.value
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(ext.scrim.copy(alpha = 0.44f * progress))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (backdropBitmap != null) {
+            val blurMod = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Modifier.fillMaxSize().blur((16f * progress).dp)
+            } else {
+                Modifier.fillMaxSize()
+            }
+            Image(
+                bitmap = backdropBitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = blurMod.graphicsLayer { alpha = progress }
             )
-            .statusBarsPadding()
-            .navigationBarsPadding()
-    ) {
+        }
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ext.scrim.copy(alpha = (if (backdropBitmap != null) 0.36f else 0.50f) * progress))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                )
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
         val maxW = constraints.maxWidth.toFloat()
         val maxH = constraints.maxHeight.toFloat()
         val cardWidthPx = with(density) { 304.dp.toPx() }.coerceAtMost(maxW - with(density) { 32.dp.toPx() })
@@ -631,6 +651,7 @@ fun RufoxContextMenuSheet(
                     }
                 }
             }
+        }
         }
     }
 }

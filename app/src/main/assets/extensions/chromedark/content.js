@@ -5,9 +5,12 @@
     }
 
     const STYLE_ID = "rufox-chromedark-base";
+    const VEIL_STYLE_ID = "rufox-chromedark-veil";
     const ATTR_MARK = "data-rufox-cd";
     const READY_ATTR = "data-rufox-cd-ready";
     const CACHE_KEY = "__rufox_argon_native_dark_v3";
+    const DISABLED_CACHE_KEY = "__rufox_argon_disabled_v3";
+    const MODE_CACHE_KEY = "__rufox_argon_mode_v3";
     const CFG_STORAGE_KEY = "rufoxArgonDarkCfg_v3";
     const SKIP_TAGS = new Set([
         "SCRIPT", "STYLE", "NOSCRIPT", "LINK", "META", "HEAD", "TITLE",
@@ -36,11 +39,48 @@
     const fgCache = new Map();
     const borderCache = new Map();
 
+    function installEarlyVeil() {
+        if (window !== window.top) return;
+        if (document.readyState !== "loading") return;
+        let knownNative = false;
+        let knownDisabled = false;
+        let savedMode = "";
+        try {
+            knownNative = sessionStorage.getItem(CACHE_KEY) === "1";
+            knownDisabled = sessionStorage.getItem(DISABLED_CACHE_KEY) === "1";
+            savedMode = sessionStorage.getItem(MODE_CACHE_KEY) || "";
+        } catch {}
+        if (knownNative || knownDisabled) return;
+        const root = document.documentElement;
+        if (!root || root.hasAttribute(READY_ATTR) || document.getElementById(VEIL_STYLE_ID)) return;
+        const veilBg = savedMode === "amoled" ? "#000000" : "#121214";
+        const veil = document.createElement("style");
+        veil.id = VEIL_STYLE_ID;
+        veil.textContent = `
+            html:not([${READY_ATTR}])::after {
+                content: "" !important;
+                display: block !important;
+                position: fixed !important;
+                inset: 0 !important;
+                background: ${veilBg} !important;
+                z-index: 2147483647 !important;
+                pointer-events: none !important;
+                animation: rufox-veil-expire 1ms step-end 850ms forwards !important;
+            }
+            @keyframes rufox-veil-expire {
+                to { visibility: hidden; }
+            }
+        `;
+        (document.head || root).appendChild(veil);
+    }
+
     function markReady() {
         const root = document.documentElement;
         if (root && !root.hasAttribute(READY_ATTR)) {
             root.setAttribute(READY_ATTR, "1");
         }
+        const veil = document.getElementById(VEIL_STYLE_ID);
+        if (veil) veil.remove();
     }
 
     function normalizeHost(h) {
@@ -587,9 +627,18 @@
             nativeDarkHosts: Array.isArray(nextCfg.nativeDarkHosts) ? nextCfg.nativeDarkHosts : []
         };
         if (!cfg.enabled || isHostInList(location.hostname, cfg.disabledFor) || isHostInList(location.hostname, cfg.nativeDarkHosts)) {
+            try {
+                if (!cfg.enabled || isHostInList(location.hostname, cfg.disabledFor)) {
+                    sessionStorage.setItem(DISABLED_CACHE_KEY, "1");
+                }
+            } catch {}
             disableDark();
             return;
         }
+        try {
+            sessionStorage.removeItem(DISABLED_CACHE_KEY);
+            sessionStorage.setItem(MODE_CACHE_KEY, cfg.amoled ? "amoled" : "dark");
+        } catch {}
         let cachedNative = false;
         try { cachedNative = sessionStorage.getItem(CACHE_KEY) === "1"; } catch {}
         if (cachedNative && document.body && hasVerifiedNativeDark()) {
@@ -601,7 +650,8 @@
         }
     }
 
-    setTimeout(markReady, 950);
+    installEarlyVeil();
+    setTimeout(markReady, 850);
 
     document.addEventListener("DOMContentLoaded", () => {
         evaluateAndApply(false);

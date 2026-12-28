@@ -512,15 +512,24 @@ object TabPartitionLogic {
 
     fun orderedSwipeTabs(tabs: List<RufoxTab>, groups: List<RufoxTabGroup>, activeTab: RufoxTab): List<RufoxTab> {
         val partition = tabsInPartition(tabs, activeTab.isPrivate, activeTab.contextId)
-        val groupOrder = groups
-            .filter { it.isPrivate == activeTab.isPrivate && it.contextId == activeTab.contextId }
-            .map { it.id }
-            .withIndex()
-            .associate { it.value to it.index }
-        val grouped = partition.filter { it.groupId != null }
-            .sortedWith(compareBy<RufoxTab> { groupOrder[it.groupId] ?: Int.MAX_VALUE }.thenBy { it.createdAt })
-        val ungrouped = partition.filter { it.groupId == null }.sortedBy { it.createdAt }
-        return grouped + ungrouped
+        val orderedGroups = groups.filter {
+            it.isPrivate == activeTab.isPrivate && it.contextId == activeTab.contextId
+        }
+        val knownGroupIds = orderedGroups.map { it.id }.toSet()
+        val result = ArrayList<RufoxTab>(partition.size)
+        orderedGroups.forEach { group ->
+            partition.forEach { tab ->
+                if (tab.groupId == group.id) {
+                    result.add(tab)
+                }
+            }
+        }
+        partition.forEach { tab ->
+            if (tab.groupId == null || tab.groupId !in knownGroupIds) {
+                result.add(tab)
+            }
+        }
+        return result
     }
 
     fun pruneEmptyGroups(tabs: List<RufoxTab>, groups: List<RufoxTabGroup>): List<RufoxTabGroup> {
@@ -716,6 +725,54 @@ object HomeFolderLogic {
         if (newTargetIdx !in list.indices) return shortcuts
         val insertIdx = (if (insertAfter) newTargetIdx + 1 else newTargetIdx).coerceIn(0, list.size)
         list.add(insertIdx, item)
+        return list
+    }
+
+    fun siteKey(id: String): String = "site_$id"
+
+    fun folderKey(id: String): String = "folder_$id"
+
+    fun orderedRootKeys(
+        folders: List<HomeFolder>,
+        shortcuts: List<HomeShortcut>,
+        savedOrder: List<String>
+    ): List<String> {
+        val validKeys = LinkedHashSet<String>()
+        shortcuts.forEach { if (it.folderId == null) validKeys.add(siteKey(it.id)) }
+        folders.forEach { validKeys.add(folderKey(it.id)) }
+        val result = ArrayList<String>(validKeys.size)
+        val seen = HashSet<String>(validKeys.size)
+        savedOrder.forEach { key ->
+            if (key in validKeys && seen.add(key)) {
+                result.add(key)
+            }
+        }
+        validKeys.forEach { key ->
+            if (seen.add(key)) {
+                result.add(key)
+            }
+        }
+        return result
+    }
+
+    fun reorderRootTile(
+        folders: List<HomeFolder>,
+        shortcuts: List<HomeShortcut>,
+        savedOrder: List<String>,
+        draggedKey: String,
+        targetKey: String,
+        insertAfter: Boolean
+    ): List<String> {
+        if (draggedKey == targetKey) return orderedRootKeys(folders, shortcuts, savedOrder)
+        val list = orderedRootKeys(folders, shortcuts, savedOrder).toMutableList()
+        val fromIdx = list.indexOf(draggedKey)
+        val toIdx = list.indexOf(targetKey)
+        if (fromIdx !in list.indices || toIdx !in list.indices) return list
+        val moved = list.removeAt(fromIdx)
+        val newTargetIdx = list.indexOf(targetKey)
+        if (newTargetIdx !in list.indices) return list
+        val insertIdx = (if (insertAfter) newTargetIdx + 1 else newTargetIdx).coerceIn(0, list.size)
+        list.add(insertIdx, moved)
         return list
     }
 }

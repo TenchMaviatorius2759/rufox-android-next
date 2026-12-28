@@ -104,7 +104,6 @@ fun ExtensionsScreen(
                         title = "Каталог addons.mozilla.org",
                         shape = RufoxShapes.segmented(0, 3),
                         icon = Icons.Rounded.Language,
-                        showChevron = true,
                         hapticsEnabled = hapticsEnabled,
                         onClick = onOpenAmoCatalog
                     )
@@ -112,7 +111,6 @@ fun ExtensionsScreen(
                         title = "Установить из файла .xpi",
                         shape = RufoxShapes.segmented(1, 3),
                         icon = Icons.Rounded.Upload,
-                        showChevron = true,
                         hapticsEnabled = hapticsEnabled,
                         onClick = onPickXpiFile
                     )
@@ -120,7 +118,6 @@ fun ExtensionsScreen(
                         title = "Установить по прямой ссылке .xpi",
                         shape = RufoxShapes.segmented(2, 3),
                         icon = Icons.Rounded.Download,
-                        showChevron = true,
                         hapticsEnabled = hapticsEnabled,
                         onClick = { showUrlDialog = true }
                     )
@@ -382,7 +379,6 @@ fun ExtensionDetailScreen(
                             title = label,
                             subtitle = value,
                             shape = RufoxShapes.segmented(idx, detailRows.size),
-                            showChevron = click != null,
                             hapticsEnabled = hapticsEnabled,
                             onClick = click
                         )
@@ -487,7 +483,6 @@ fun AboutConfigScreen(
                     title = "Открыть полный about:config",
                     subtitle = "Все параметры движка GeckoView во вкладке",
                     icon = Icons.Rounded.Code,
-                    showChevron = true,
                     hapticsEnabled = hapticsEnabled,
                     onClick = onOpenFullAboutConfig
                 )
@@ -524,7 +519,6 @@ fun AboutConfigScreen(
                                         title = prefState.spec.title,
                                         subtitle = "$chosenLabel · ${prefState.spec.key}",
                                         shape = shape,
-                                        showChevron = true,
                                         hapticsEnabled = hapticsEnabled,
                                         onClick = { pickingChoicePref = prefState },
                                         trailing = if (prefState.isModified) {

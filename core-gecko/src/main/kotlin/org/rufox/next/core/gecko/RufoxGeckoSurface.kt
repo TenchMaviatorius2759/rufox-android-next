@@ -3,6 +3,7 @@ package org.rufox.next.core.gecko
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.graphics.Bitmap
 import android.graphics.RectF
 import android.os.SystemClock
 import android.view.MotionEvent
@@ -177,6 +178,37 @@ private tailrec fun Context.findHostActivity(): Activity? {
     }
 }
 
+class RufoxGeckoCaptureHandle {
+    @Volatile
+    private var attachedView: GeckoView? = null
+
+    internal fun attach(view: GeckoView?) {
+        attachedView = view
+    }
+
+    fun capturePixels(onResult: (Bitmap?) -> Unit) {
+        val view = attachedView
+        if (view == null || !view.isAttachedToWindow || view.session == null) {
+            onResult(null)
+            return
+        }
+        runCatching {
+            view.capturePixels().accept(
+                { raw ->
+                    if (raw == null || raw.isRecycled) {
+                        onResult(null)
+                    } else if (raw.config == Bitmap.Config.HARDWARE) {
+                        onResult(raw.copy(Bitmap.Config.ARGB_8888, false) ?: raw)
+                    } else {
+                        onResult(raw)
+                    }
+                },
+                { onResult(null) }
+            )
+        }.onFailure { onResult(null) }
+    }
+}
+
 @Composable
 fun RufoxGeckoSurface(
     session: GeckoSession?,
@@ -184,6 +216,7 @@ fun RufoxGeckoSurface(
     dynamicToolbarMaxHeightPx: Int = 0,
     verticalClippingPx: Int = 0,
     collapseOnScroll: Boolean = false,
+    captureHandle: RufoxGeckoCaptureHandle? = null,
     onVerticalDragDelta: (Float) -> Unit = {},
     onVerticalDragEnd: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -267,8 +300,10 @@ fun RufoxGeckoSurface(
         }
     }
 
-    DisposableEffect(geckoView, selectionDelegate) {
+    DisposableEffect(geckoView, selectionDelegate, captureHandle) {
+        captureHandle?.attach(geckoView)
         onDispose {
+            captureHandle?.attach(null)
             val current = geckoView.session
             if (current != null && selectionDelegate != null && current.selectionActionDelegate === selectionDelegate) {
                 current.selectionActionDelegate = null

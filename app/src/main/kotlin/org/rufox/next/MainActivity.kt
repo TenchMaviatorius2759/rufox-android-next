@@ -3,6 +3,7 @@ package org.rufox.next
 import android.Manifest
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.app.PictureInPictureUiState
 import android.app.RemoteAction
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -285,6 +286,9 @@ class MainActivity : ComponentActivity() {
         RufoxNotificationHub.onMediaPrevious = {
             runOnUiThread { tabController.previousActiveMediaTrack() }
         }
+        RufoxNotificationHub.onAudioFocusChanged = { gain, transient ->
+            runOnUiThread { tabController.notifySystemAudioFocus(gain, transient) }
+        }
         RufoxNotificationHub.onCloseAllPrivateTabs = {
             runOnUiThread { tabController.closeAllPrivateTabs() }
         }
@@ -445,6 +449,23 @@ class MainActivity : ComponentActivity() {
             }.onFailure {
                 isInPipMode = false
             }
+        }
+    }
+
+    override fun onPictureInPictureUiStateChanged(pipState: PictureInPictureUiState) {
+        super.onPictureInPictureUiStateChanged(pipState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (pipState.isTransitioningToPip || isInPictureInPictureMode) {
+                isInPipMode = true
+            }
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val inPip = isInPictureInPictureMode
+        if (isInPipMode != inPip) {
+            isInPipMode = inPip
         }
     }
 

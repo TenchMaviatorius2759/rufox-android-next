@@ -229,5 +229,32 @@ class DomainLogicTest {
         )
         assertTrue(folders3.isEmpty())
         assertTrue(shortcuts3.all { it.folderId == null })
+
+        val unifiedOrder = HomeFolderLogic.reorderRootTile(
+            folders = listOf(HomeFolder("fA", "Работа"), HomeFolder("fB", "Медиа")),
+            shortcuts = listOf(s1, s2),
+            savedOrder = emptyList(),
+            draggedKey = HomeFolderLogic.folderKey("fB"),
+            targetKey = HomeFolderLogic.siteKey("s1"),
+            insertAfter = false
+        )
+        assertEquals(
+            listOf("folder_fB", "site_s1", "site_s2", "folder_fA"),
+            unifiedOrder
+        )
+
+        val reorderedTabs = listOf(
+            RufoxTab("t3", "https://c.example", "C", groupId = "g1", createdAt = 300),
+            RufoxTab("t1", "https://a.example", "A", groupId = "g1", createdAt = 100),
+            RufoxTab("t2", "https://b.example", "B", groupId = "g1", createdAt = 200),
+            RufoxTab("t4", "https://d.example", "D", createdAt = 50)
+        )
+        val swipeFromMiddle = TabPartitionLogic.orderedSwipeTabs(
+            reorderedTabs,
+            listOf(RufoxTabGroup("g1", "Group", 0xFFC5B8FF)),
+            reorderedTabs[1]
+        )
+        assertEquals(listOf("t3", "t1", "t2", "t4"), swipeFromMiddle.map { it.id })
+        assertEquals(1, swipeFromMiddle.indexOfFirst { it.id == "t1" })
     }
 }
