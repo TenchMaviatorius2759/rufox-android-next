@@ -1,16 +1,12 @@
 package org.rufox.next
 
 import android.Manifest
-import android.app.PendingIntent
 import android.app.PictureInPictureParams
-import android.app.PictureInPictureUiState
-import android.app.RemoteAction
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
-import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -360,7 +356,8 @@ class MainActivity : ComponentActivity() {
 
             LaunchedEffect(
                 engineState.isInFullscreen,
-                latestMediaState,
+                latestMediaState.isPlaying,
+                latestMediaState.isPortraitVideo,
                 isInPipMode,
                 stored.settings.pictureInPictureEnabled
             ) {
@@ -434,34 +431,27 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onUserLeaveHint() {
-        super.onUserLeaveHint()
-        if (!::tabController.isInitialized) return
-        if (!currentSettings.pictureInPictureEnabled || isInPictureInPictureMode) return
-        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
-        val inFullscreen = tabController.state.value.isInFullscreen
-        val media = tabController.currentMediaPlaybackState()
-        if (inFullscreen && media.isPlaying) {
-            isInPipMode = true
-            tabController.setPipKeepActive(true)
-            runCatching {
-                enterPictureInPictureMode(buildPipParams(media, autoEnter = false))
-            }.onFailure {
+        if (::tabController.isInitialized &&
+            currentSettings.pictureInPictureEnabled &&
+            !isInPictureInPictureMode &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        ) {
+            val inFullscreen = tabController.state.value.isInFullscreen
+            val media = tabController.currentMediaPlaybackState()
+            if (inFullscreen && media.isPlaying) {
+                isInPipMode = true
+                tabController.setPipKeepActive(true)
+                val entered = runCatching {
+                    enterPictureInPictureMode(buildPipParams(media))
+                }.getOrDefault(false)
+                if (entered) {
+                    return
+                }
                 isInPipMode = false
                 tabController.setPipKeepActive(false)
             }
         }
-    }
-
-    override fun onPictureInPictureUiStateChanged(pipState: PictureInPictureUiState) {
-        super.onPictureInPictureUiStateChanged(pipState)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (pipState.isTransitioningToPip || isInPictureInPictureMode) {
-                isInPipMode = true
-                if (::tabController.isInitialized) {
-                    tabController.setPipKeepActive(true)
-                }
-            }
-        }
+        super.onUserLeaveHint()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -511,6 +501,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (isInPictureInPictureMode) {
+            moveTaskToBack(false)
+            startActivity(
+                Intent(this, MainActivity::class.java).setFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+            )
+        }
         setIntent(intent)
         handleIntent(intent)
     }
@@ -829,45 +825,12 @@ class MainActivity : ComponentActivity() {
         if (::tabController.isInitialized) {
             tabController.setPipKeepActive(pipAllowed && (pipActive || (inFullscreen && media.isPlaying)))
         }
-
-        if (packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val shouldAutoEnter = pipAllowed && inFullscreen && media.isPlaying
-                runCatching {
-                    setPictureInPictureParams(buildPipParams(media, autoEnter = shouldAutoEnter))
-                }
-            } else if (pipActive) {
-                runCatching {
-                    setPictureInPictureParams(buildPipParams(media, autoEnter = false))
-                }
-            }
-        }
     }
 
-    private fun buildPipParams(media: MediaPlaybackState, autoEnter: Boolean): PictureInPictureParams {
-        val ratio = computeSafePipRatio(media.videoWidth, media.videoHeight)
-        val togglePi = PendingIntent.getBroadcast(
-            applicationContext,
-            9401,
-            Intent(applicationContext, RufoxNotificationReceiver::class.java).apply {
-                action = RufoxNotificationHub.ACTION_MEDIA_TOGGLE
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val iconRes = if (media.isPlaying) R.drawable.ic_notif_pause else R.drawable.ic_notif_play
-        val label = if (media.isPlaying) "Пауза" else "Воспроизвести"
-        val toggleAction = RemoteAction(
-            Icon.createWithResource(applicationContext, iconRes),
-            label,
-            label,
-            togglePi
-        )
+    private fun buildPipParams(media: MediaPlaybackState): PictureInPictureParams {
         val builder = PictureInPictureParams.Builder()
-            .setAspectRatio(ratio)
-            .setActions(listOf(toggleAction))
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            builder.setAutoEnterEnabled(autoEnter)
-            builder.setSeamlessResizeEnabled(true)
+        if (media.videoWidth > 0L && media.videoHeight > 0L) {
+            builder.setAspectRatio(computeSafePipRatio(media.videoWidth, media.videoHeight))
         }
         return builder.build()
     }

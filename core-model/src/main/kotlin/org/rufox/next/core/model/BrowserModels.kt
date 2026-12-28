@@ -607,7 +607,8 @@ data class MediaPlaybackState(
     val playbackRate: Float = 1f,
     val canSeek: Boolean = false,
     val canNextTrack: Boolean = false,
-    val canPreviousTrack: Boolean = false
+    val canPreviousTrack: Boolean = false,
+    val audioSessionType: String = "auto"
 ) {
     val isPortraitVideo: Boolean?
         get() = if (videoWidth > 0L && videoHeight > 0L) videoHeight > videoWidth else null

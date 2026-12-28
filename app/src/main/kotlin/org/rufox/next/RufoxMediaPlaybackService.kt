@@ -26,7 +26,8 @@ class RufoxMediaPlaybackService : Service() {
     private var mediaSession: MediaSession? = null
     private var audioManager: AudioManager? = null
     private var focusRequest: AudioFocusRequest? = null
-    private var hasAudioFocus: Boolean = false
+    private var focusRequestKey: Pair<String, String>? = null
+    private var playDelayed: Boolean = false
     private var transientFocusLoss: Boolean = false
     private var isForeground: Boolean = false
     private var noisyRegistered: Boolean = false
@@ -43,24 +44,24 @@ class RufoxMediaPlaybackService : Service() {
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         when (change) {
             AudioManager.AUDIOFOCUS_LOSS -> {
-                hasAudioFocus = false
+                focusRequestKey = null
+                playDelayed = false
                 transientFocusLoss = false
                 RufoxNotificationHub.onAudioFocusChanged?.invoke(false, false)
-                RufoxNotificationHub.onMediaPause?.invoke()
             }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 transientFocusLoss = true
+                playDelayed = false
                 RufoxNotificationHub.onAudioFocusChanged?.invoke(false, true)
-                RufoxNotificationHub.onMediaPause?.invoke()
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
-                hasAudioFocus = true
-                RufoxNotificationHub.onAudioFocusChanged?.invoke(true, false)
-                if (transientFocusLoss) {
-                    transientFocusLoss = false
+                val resumeDelayed = playDelayed
+                playDelayed = false
+                transientFocusLoss = false
+                if (resumeDelayed) {
                     RufoxNotificationHub.onMediaPlay?.invoke()
                 }
+                RufoxNotificationHub.onAudioFocusChanged?.invoke(true, false)
             }
         }
     }
@@ -72,7 +73,12 @@ class RufoxMediaPlaybackService : Service() {
         mediaSession = MediaSession(this, "RufoxMediaSession").apply {
             setCallback(object : MediaSession.Callback() {
                 override fun onPlay() {
-                    RufoxNotificationHub.onMediaPlay?.invoke()
+                    focusRequestKey = null
+                    val current = RufoxNotificationHub.latestMediaState
+                    val shouldPlay = !isForeground || requestFocusIfNeeded(current)
+                    if (shouldPlay) {
+                        RufoxNotificationHub.onMediaPlay?.invoke()
+                    }
                 }
 
                 override fun onPause() {
@@ -112,14 +118,17 @@ class RufoxMediaPlaybackService : Service() {
         val needsNotificationUpdate = notifKey != lastNotifiedKey
 
         if (state.isPlaying) {
-            requestFocusIfNeeded()
             registerNoisyIfNeeded()
             if (needsNotificationUpdate || !isForeground) {
                 lastNotifiedKey = notifKey
                 startOrUpdateForeground(buildMediaNotification(state, artwork))
             }
+            requestFocusIfNeeded(state)
         } else {
-            if (!transientFocusLoss) {
+            focusRequestKey = null
+            val wasTransient = transientFocusLoss
+            transientFocusLoss = false
+            if (!wasTransient) {
                 unregisterNoisyIfNeeded()
                 if (isForeground) {
                     stopForeground(STOP_FOREGROUND_DETACH)
@@ -293,21 +302,68 @@ class RufoxMediaPlaybackService : Service() {
         }
     }
 
-    private fun requestFocusIfNeeded() {
-        if (hasAudioFocus) return
-        val am = audioManager ?: return
+    private fun requestFocusIfNeeded(state: MediaPlaybackState): Boolean {
+        val audioType = state.audioSessionType.ifBlank { "auto" }
+        val key = state.tabId to audioType
+        if (focusRequestKey == key) return true
+        if (audioType == "ambient") {
+            focusRequestKey = key
+            return true
+        }
+        val am = audioManager ?: return false
+        val (gain, usage, contentType) = when (audioType) {
+            "play-and-record" -> Triple(
+                AudioManager.AUDIOFOCUS_GAIN,
+                AudioAttributes.USAGE_VOICE_COMMUNICATION,
+                AudioAttributes.CONTENT_TYPE_SPEECH
+            )
+            "transient-solo" -> Triple(
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE,
+                AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE,
+                AudioAttributes.CONTENT_TYPE_SPEECH
+            )
+            "transient" -> Triple(
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+                AudioAttributes.USAGE_NOTIFICATION,
+                AudioAttributes.CONTENT_TYPE_SONIFICATION
+            )
+            else -> Triple(
+                AudioManager.AUDIOFOCUS_GAIN,
+                AudioAttributes.USAGE_MEDIA,
+                AudioAttributes.CONTENT_TYPE_MUSIC
+            )
+        }
         val attrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
-            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+            .setUsage(usage)
+            .setContentType(contentType)
             .build()
-        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+        val req = AudioFocusRequest.Builder(gain)
             .setAudioAttributes(attrs)
+            .setAcceptsDelayedFocusGain(true)
+            .setWillPauseWhenDucked(false)
             .setOnAudioFocusChangeListener(focusListener)
             .build()
         focusRequest = req
-        hasAudioFocus = am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        if (hasAudioFocus) {
-            RufoxNotificationHub.onAudioFocusChanged?.invoke(true, false)
+        val result = am.requestAudioFocus(req)
+        return when (result) {
+            AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
+                playDelayed = false
+                focusRequestKey = key
+                true
+            }
+            AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
+                transientFocusLoss = true
+                playDelayed = true
+                focusRequestKey = null
+                RufoxNotificationHub.onMediaPause?.invoke()
+                false
+            }
+            else -> {
+                playDelayed = false
+                focusRequestKey = null
+                RufoxNotificationHub.onMediaPause?.invoke()
+                false
+            }
         }
     }
 
@@ -318,7 +374,8 @@ class RufoxMediaPlaybackService : Service() {
             runCatching { am.abandonAudioFocusRequest(req) }
         }
         focusRequest = null
-        hasAudioFocus = false
+        focusRequestKey = null
+        playDelayed = false
         transientFocusLoss = false
     }
 

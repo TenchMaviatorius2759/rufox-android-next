@@ -117,13 +117,10 @@ fun TabsScreen(
     activePage: TabsPage,
     viewMode: TabsViewMode,
     hapticsEnabled: Boolean,
-    lastClosedTab: ClosedTabSnapshot? = null,
     onSelectPage: (TabsPage) -> Unit,
     onToggleViewMode: () -> Unit,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
-    onUndoCloseTab: () -> Unit = {},
-    onDismissUndoCloseTab: () -> Unit = {},
     onCreateTab: (isPrivate: Boolean, contextId: String?) -> Unit,
     onCreateTabInGroup: (groupId: String) -> Unit = {},
     onCreateGroup: () -> Unit,
@@ -160,10 +157,9 @@ fun TabsScreen(
         }
     }
 
-    LaunchedEffect(lastClosedTab?.closedAtMillis) {
-        if (lastClosedTab != null) {
-            delay(4800L)
-            onDismissUndoCloseTab()
+    LaunchedEffect(activePage) {
+        if (activePage != TabsPage.NORMAL) {
+            renamingGroup = null
         }
     }
 
@@ -359,17 +355,6 @@ fun TabsScreen(
                 }
             }
         }
-
-        UndoClosedTabBanner(
-            snapshot = lastClosedTab,
-            hapticsEnabled = hapticsEnabled,
-            onUndo = onUndoCloseTab,
-            onDismiss = onDismissUndoCloseTab,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 142.dp)
-        )
 
         val liveMenuGroup = menuGroup?.let { target -> groups.firstOrNull { it.id == target.id } }
         RufoxFloatingMenuOverlay(
@@ -656,7 +641,7 @@ fun TabsScreen(
 }
 
 @Composable
-private fun UndoClosedTabBanner(
+fun RufoxUndoClosedTabBanner(
     snapshot: ClosedTabSnapshot?,
     hapticsEnabled: Boolean,
     onUndo: () -> Unit,

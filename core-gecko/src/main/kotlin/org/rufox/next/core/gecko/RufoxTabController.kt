@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -146,13 +145,6 @@ class RufoxTabController(
     @Volatile
     private var currentMediaArtwork: Bitmap? = null
     private var mediaArtworkRequestId: Long = 0L
-    private var inPipMode: Boolean = false
-    private var pipEnteredAtUptimeMs: Long = 0L
-    private var lastPlayingAtUptimeMs: Long = 0L
-    private var wasPlayingBeforePip: Boolean = false
-    private var userRequestedPauseInPip: Boolean = false
-    private var pipResumeAttempts: Int = 0
-    private var pipResumeRunnable: Runnable? = null
     private var pipKeepActiveTabId: String? = null
     private val paintCurtainRunnables = LinkedHashMap<String, Runnable>()
     @Volatile
@@ -390,49 +382,19 @@ class RufoxTabController(
     }
 
     fun onPipModeChanged(enabled: Boolean) {
-        pipResumeRunnable?.let { mainHandler.removeCallbacks(it) }
-        pipResumeRunnable = null
         val activeId = _state.value.activeTabId
-        if (enabled) {
-            val now = SystemClock.uptimeMillis()
-            val recentlyPlaying = currentMediaState.isPlaying ||
-                (!userRequestedPauseInPip && (now - lastPlayingAtUptimeMs) in 0L..1200L)
-            inPipMode = true
-            pipEnteredAtUptimeMs = now
-            wasPlayingBeforePip = recentlyPlaying
-            userRequestedPauseInPip = false
-            pipResumeAttempts = 0
-            setPipKeepActive(true)
-            if (activeId != null) {
-                sessions[activeId]?.let { session ->
+        setPipKeepActive(enabled)
+        if (activeId != null) {
+            sessions[activeId]?.let { session ->
+                if (enabled) {
                     runCatching { session.settings.setSuspendMediaWhenInactive(false) }
                     session.setActive(true)
-                    session.compositorController.onPipModeChanged(true)
-                }
-            }
-            if (recentlyPlaying && !currentMediaState.isPlaying) {
-                pipResumeAttempts = 1
-                val resumeTask = Runnable {
-                    if (inPipMode && !userRequestedPauseInPip && !currentMediaState.isPlaying) {
-                        activeMediaSession?.play()
-                    }
-                }
-                pipResumeRunnable = resumeTask
-                mainHandler.postDelayed(resumeTask, 220L)
-            }
-        } else {
-            inPipMode = false
-            wasPlayingBeforePip = false
-            userRequestedPauseInPip = false
-            pipResumeAttempts = 0
-            setPipKeepActive(false)
-            if (activeId != null) {
-                sessions[activeId]?.let { session ->
+                } else {
                     runCatching {
                         session.settings.setSuspendMediaWhenInactive(!settingsProvider().backgroundMediaPlayback)
                     }
-                    session.compositorController.onPipModeChanged(false)
                 }
+                session.compositorController.onPipModeChanged(enabled)
             }
         }
     }
@@ -445,15 +407,10 @@ class RufoxTabController(
     }
 
     fun pauseActiveMedia() {
-        userRequestedPauseInPip = true
-        pipResumeRunnable?.let { mainHandler.removeCallbacks(it) }
-        pipResumeRunnable = null
         activeMediaSession?.pause()
     }
 
     fun playActiveMedia() {
-        userRequestedPauseInPip = false
-        activeMediaSession?.notifySystemAudioFocusChange(MediaSession.SYSTEM_AUDIO_FOCUS_GAIN)
         activeMediaSession?.play()
     }
 
@@ -1593,6 +1550,20 @@ class RufoxTabController(
                 }
             }
 
+            override fun onAudioSessionTypeChanged(
+                session: GeckoSession,
+                mediaSession: MediaSession,
+                type: String
+            ) {
+                if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
+                    currentMediaState = currentMediaState.copy(
+                        tabId = tabId,
+                        audioSessionType = type.ifBlank { "auto" }
+                    )
+                    onMediaPlaybackChanged(currentMediaState)
+                }
+            }
+
             override fun onMetadata(
                 session: GeckoSession,
                 mediaSession: MediaSession,
@@ -1660,35 +1631,14 @@ class RufoxTabController(
 
             override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
                 activeMediaSession = mediaSession
-                lastPlayingAtUptimeMs = SystemClock.uptimeMillis()
                 currentMediaState = currentMediaState.copy(tabId = tabId, isPlaying = true, isActive = true)
                 onMediaPlaybackChanged(currentMediaState)
             }
 
             override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
                 if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
-                    if (currentMediaState.isPlaying) {
-                        lastPlayingAtUptimeMs = SystemClock.uptimeMillis()
-                    }
                     currentMediaState = currentMediaState.copy(isPlaying = false, isActive = true)
                     onMediaPlaybackChanged(currentMediaState)
-                    val sincePipMs = SystemClock.uptimeMillis() - pipEnteredAtUptimeMs
-                    if (inPipMode &&
-                        wasPlayingBeforePip &&
-                        !userRequestedPauseInPip &&
-                        sincePipMs in 0L..2200L &&
-                        pipResumeAttempts < 2
-                    ) {
-                        pipResumeAttempts += 1
-                        pipResumeRunnable?.let { mainHandler.removeCallbacks(it) }
-                        val resumeTask = Runnable {
-                            if (inPipMode && !userRequestedPauseInPip && !currentMediaState.isPlaying) {
-                                activeMediaSession?.play()
-                            }
-                        }
-                        pipResumeRunnable = resumeTask
-                        mainHandler.postDelayed(resumeTask, 180L)
-                    }
                 }
             }
 

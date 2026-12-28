@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -110,6 +111,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.GeckoRuntime
@@ -214,6 +216,7 @@ import org.rufox.next.feature.settings.SitePermissionsScreen
 import org.rufox.next.feature.settings.ThemeAndSitesScreen
 import org.rufox.next.feature.settings.TrackingProtectionScreen
 import org.rufox.next.feature.settings.TranslatorSettingsScreen
+import org.rufox.next.feature.tabs.RufoxUndoClosedTabBanner
 import org.rufox.next.feature.tabs.TabsScreen
 import java.io.File
 import java.nio.charset.StandardCharsets
@@ -1071,6 +1074,13 @@ fun RufoxAppRoot(
         }
     }
 
+    LaunchedEffect(engineState.lastClosedTab?.closedAtMillis) {
+        if (engineState.lastClosedTab != null) {
+            delay(4800L)
+            tabController.clearLastClosedTab()
+        }
+    }
+
     LaunchedEffect(engineState.isInFullscreen, isInPipMode) {
         if (engineState.isInFullscreen || isInPipMode) {
             findBarOpen = false
@@ -1604,7 +1614,6 @@ fun RufoxAppRoot(
                                     activePage = activeTabsPage,
                                     viewMode = stored.settings.tabsViewMode,
                                     hapticsEnabled = stored.settings.hapticsEnabled,
-                                    lastClosedTab = engineState.lastClosedTab,
                                     onSelectPage = { activeTabsPage = it },
                                     onToggleViewMode = {
                                         val next = if (stored.settings.tabsViewMode == TabsViewMode.LIST) TabsViewMode.GRID else TabsViewMode.LIST
@@ -1620,12 +1629,6 @@ fun RufoxAppRoot(
                                         navigate(AppRoute.Browser)
                                     },
                                     onCloseTab = { id -> tabController.closeTab(id) },
-                                    onUndoCloseTab = {
-                                        if (tabController.undoLastClosedTab()) {
-                                            navigate(AppRoute.Browser)
-                                        }
-                                    },
-                                    onDismissUndoCloseTab = { tabController.clearLastClosedTab() },
                                     onCreateTab = { isPriv, ctxId ->
                                         homeIsPrivate = isPriv
                                         homeContainerId = if (isPriv) null else ctxId
@@ -3376,6 +3379,31 @@ fun RufoxAppRoot(
             onDismiss = { tabButtonMenuCanClose = null }
         )
 
+        val showUndoClosedBanner = engineState.lastClosedTab != null &&
+            !engineState.isInFullscreen &&
+            !isInPipMode &&
+            currentRoute !is AppRoute.Settings &&
+            !hasBlockingOverlay
+        val undoBannerBottomPadding = when (currentRoute) {
+            AppRoute.Tabs -> 142.dp
+            AppRoute.Browser -> if (engineState.activeTabGroup != null) 172.dp else 128.dp
+            else -> 88.dp
+        }
+        RufoxUndoClosedTabBanner(
+            snapshot = if (showUndoClosedBanner) engineState.lastClosedTab else null,
+            hapticsEnabled = stored.settings.hapticsEnabled,
+            onUndo = {
+                if (tabController.undoLastClosedTab()) {
+                    navigate(AppRoute.Browser)
+                }
+            },
+            onDismiss = { tabController.clearLastClosedTab() },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(start = 16.dp, end = 16.dp, bottom = undoBannerBottomPadding)
+        )
+
         if (!pendingExternalUrl.isNullOrBlank() && stored.settings.askExternalLinkMode) {
             var urlExpanded by remember { mutableStateOf(false) }
             AlertDialog(
@@ -3564,7 +3592,16 @@ private fun AddressBarLongPressSheet(
 ) {
     val liveActions = buildList<AddressLongPressAction> {
         if (!clipboardText.isNullOrBlank()) {
-            add(AddressLongPressAction("Вставить и перейти", clipboardText.take(80), Icons.AutoMirrored.Rounded.OpenInNew) { onPasteAndGo(clipboardText) })
+            val isUrlClip = clipboardText.contains("://") ||
+                (!clipboardText.any { it.isWhitespace() } && clipboardText.contains('.'))
+            val pasteGoTitle = if (isUrlClip) "Вставить и перейти" else "Вставить и найти"
+            add(
+                AddressLongPressAction(
+                    title = pasteGoTitle,
+                    subtitle = "Из буфера: ${clipboardText.take(64)}",
+                    icon = Icons.AutoMirrored.Rounded.OpenInNew
+                ) { onPasteAndGo(clipboardText) }
+            )
             add(AddressLongPressAction("Вставить", null, Icons.Rounded.ContentPaste) { onPaste(clipboardText) })
         }
         if (fromBrowser && !activeTabUrl.isNullOrBlank()) {

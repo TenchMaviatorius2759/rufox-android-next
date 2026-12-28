@@ -218,7 +218,7 @@ fun RufoxGeckoSurface(
     collapseOnScroll: Boolean = false,
     captureHandle: RufoxGeckoCaptureHandle? = null,
     onVerticalDragDelta: (Float) -> Unit = {},
-    onVerticalDragEnd: () -> Unit = {},
+    onVerticalDragEnd: (Float) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -249,6 +249,7 @@ fun RufoxGeckoSurface(
         var downX = 0f
         var downY = 0f
         var lastY = 0f
+        var lastDeltaY = 0f
         var draggingVertical = false
         var startedInEdge = false
 
@@ -268,6 +269,7 @@ fun RufoxGeckoSurface(
                         downX = event.rawX
                         downY = event.rawY
                         lastY = event.rawY
+                        lastDeltaY = 0f
                         draggingVertical = false
                         startedInEdge = w > 0 && (downX <= leftEdge || downX >= w - rightEdge)
                     }
@@ -275,12 +277,14 @@ fun RufoxGeckoSurface(
                         if (currentCollapse && !startedInEdge && event.pointerCount == 1) {
                             val totalDx = event.rawX - downX
                             val totalDy = event.rawY - downY
-                            if (!draggingVertical && abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx) * 1.2f) {
+                            if (!draggingVertical && abs(totalDy) > touchSlop * 1.35f && abs(totalDy) > abs(totalDx) * 1.4f) {
                                 draggingVertical = true
+                                lastY = event.rawY
                             }
                             if (draggingVertical) {
                                 val deltaY = lastY - event.rawY
-                                if (abs(deltaY) > 0.5f) {
+                                if (abs(deltaY) > 1.0f) {
+                                    lastDeltaY = deltaY
                                     currentOnDelta(deltaY)
                                 }
                             }
@@ -290,8 +294,9 @@ fun RufoxGeckoSurface(
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                         if (draggingVertical) {
                             draggingVertical = false
-                            currentOnEnd()
+                            currentOnEnd(lastDeltaY)
                         }
+                        lastDeltaY = 0f
                         startedInEdge = false
                     }
                 }

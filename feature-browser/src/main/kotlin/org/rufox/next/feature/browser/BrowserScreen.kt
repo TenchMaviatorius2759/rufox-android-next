@@ -198,11 +198,11 @@ fun BrowserScreen(
         isDraggingToolbar = false
         prevScrollY = activeScrollY
         if (hiddenAnim.value != 0f) {
-            hiddenAnim.animateTo(0f, RufoxMotion.fastSpatialSpec())
+            hiddenAnim.animateTo(0f, tween(durationMillis = 180, easing = FastOutSlowInEasing))
         }
     }
 
-    LaunchedEffect(activeScrollY, canCollapse, isDraggingToolbar, toolbarHeightPx) {
+    LaunchedEffect(activeScrollY, canCollapse, isDraggingToolbar) {
         if (!canCollapse) {
             prevScrollY = activeScrollY
             if (hiddenAnim.value != 0f) {
@@ -210,22 +210,8 @@ fun BrowserScreen(
             }
             return@LaunchedEffect
         }
-        val maxH = toolbarHeightPx.toFloat()
-        if (!isDraggingToolbar) {
-            val delta = activeScrollY - prevScrollY
-            if (activeScrollY <= 8) {
-                if (hiddenAnim.targetValue != 0f) {
-                    hiddenAnim.animateTo(0f, RufoxMotion.fastSpatialSpec())
-                }
-            } else if (delta > 48 && activeScrollY > toolbarHeightPx) {
-                if (hiddenAnim.targetValue != maxH) {
-                    hiddenAnim.animateTo(maxH, RufoxMotion.fastSpatialSpec())
-                }
-            } else if (delta < -64) {
-                if (hiddenAnim.targetValue != 0f) {
-                    hiddenAnim.animateTo(0f, RufoxMotion.fastSpatialSpec())
-                }
-            }
+        if (!isDraggingToolbar && prevScrollY > 24 && activeScrollY <= 4 && hiddenAnim.targetValue != 0f) {
+            hiddenAnim.animateTo(0f, tween(durationMillis = 190, easing = FastOutSlowInEasing))
         }
         prevScrollY = activeScrollY
     }
@@ -341,22 +327,27 @@ fun BrowserScreen(
                         scope.launch { hiddenAnim.snapTo(next) }
                     }
                 },
-                onVerticalDragEnd = {
+                onVerticalDragEnd = { lastDeltaY ->
                     if (canCollapse) {
                         isDraggingToolbar = false
                         val maxH = toolbarHeightPx.toFloat()
-                        val snapTarget = if (hiddenAnim.value > maxH * 0.35f && activeScrollY > 16) {
-                            maxH
-                        } else {
-                            0f
+                        val cur = hiddenAnim.value
+                        val snapTarget = when {
+                            lastDeltaY > 2.5f && cur > maxH * 0.22f -> maxH
+                            lastDeltaY < -2.5f && cur < maxH * 0.78f -> 0f
+                            cur >= maxH * 0.5f -> maxH
+                            else -> 0f
                         }
                         scope.launch {
-                            hiddenAnim.animateTo(snapTarget, RufoxMotion.fastSpatialSpec())
+                            hiddenAnim.animateTo(
+                                snapTarget,
+                                tween(durationMillis = 185, easing = FastOutSlowInEasing)
+                            )
                         }
                     } else {
                         isDraggingToolbar = false
                         scope.launch {
-                            hiddenAnim.animateTo(0f, RufoxMotion.fastSpatialSpec())
+                            hiddenAnim.animateTo(0f, tween(durationMillis = 170, easing = FastOutSlowInEasing))
                         }
                     }
                 },
