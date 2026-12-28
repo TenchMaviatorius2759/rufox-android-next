@@ -1,0 +1,14 @@
+html:not([data-rufox-cd-ready])::after {
+    content: "" !important;
+    display: block !important;
+    position: fixed !important;
+    inset: 0 !important;
+    background: #000000 !important;
+    z-index: 2147483647 !important;
+    pointer-events: none !important;
+    animation: rufox-cd-expire 1ms step-end 950ms forwards !important;
+}
+
+@keyframes rufox-cd-expire {
+    to { visibility: hidden; }
+}

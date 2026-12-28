@@ -528,6 +528,15 @@ object TabPartitionLogic {
         return groups.filter { it.id in usedIds }
     }
 
+    fun groupForTab(tab: RufoxTab?, groups: List<RufoxTabGroup>): RufoxTabGroup? {
+        val gid = tab?.groupId ?: return null
+        return groups.firstOrNull { it.id == gid }
+    }
+
+    fun tabsInGroup(tabs: List<RufoxTab>, groupId: String): List<RufoxTab> {
+        return tabs.filter { it.groupId == groupId }
+    }
+
     fun containerDetails(tabs: List<RufoxTab>): Map<String, ContainerTabDetails> {
         return tabs
             .filter { !it.isPrivate && !it.contextId.isNullOrBlank() }
@@ -545,6 +554,169 @@ object TabPartitionLogic {
                     .map { ContainerSiteSummary(host = it.key, tabCount = it.value) }
                 ContainerTabDetails(tabCount = list.size, sites = sites)
             }
+    }
+}
+
+object TabHistoryNavigationLogic {
+    fun canonicalDocumentUrl(url: String): String {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return ""
+        val withoutHash = trimmed.substringBefore('#')
+        return if (withoutHash.endsWith("?")) withoutHash.dropLast(1) else withoutHash
+    }
+
+    fun isMeaningfulHistoryUrl(url: String): Boolean {
+        val lower = url.trim().lowercase(Locale.ROOT)
+        return lower.isNotEmpty() && lower != "about:blank"
+    }
+
+    fun resolveBackTargetIndex(entries: List<TabHistoryEntry>, currentUrl: String): Int? {
+        if (entries.isEmpty()) return null
+        val currentPos = entries.indexOfFirst { it.isCurrent }.takeIf { it >= 0 } ?: return null
+        val activeCanon = canonicalDocumentUrl(
+            entries[currentPos].url.ifBlank { currentUrl }
+        )
+        for (pos in currentPos - 1 downTo 0) {
+            val candidate = entries[pos]
+            if (!isMeaningfulHistoryUrl(candidate.url)) continue
+            if (canonicalDocumentUrl(candidate.url) != activeCanon) {
+                return candidate.index
+            }
+        }
+        return null
+    }
+
+    fun resolveForwardTargetIndex(entries: List<TabHistoryEntry>, currentUrl: String): Int? {
+        if (entries.isEmpty()) return null
+        val currentPos = entries.indexOfFirst { it.isCurrent }.takeIf { it >= 0 } ?: return null
+        val activeCanon = canonicalDocumentUrl(
+            entries[currentPos].url.ifBlank { currentUrl }
+        )
+        for (pos in currentPos + 1 until entries.size) {
+            val candidate = entries[pos]
+            if (!isMeaningfulHistoryUrl(candidate.url)) continue
+            if (canonicalDocumentUrl(candidate.url) != activeCanon) {
+                return candidate.index
+            }
+        }
+        return null
+    }
+
+    fun filteredMenuEntries(
+        entries: List<TabHistoryEntry>,
+        currentUrl: String,
+        forward: Boolean
+    ): List<TabHistoryEntry> {
+        if (entries.isEmpty()) return emptyList()
+        val currentPos = entries.indexOfFirst { it.isCurrent }.takeIf { it >= 0 } ?: return emptyList()
+        val activeCanon = canonicalDocumentUrl(entries[currentPos].url.ifBlank { currentUrl })
+        val rawSlice = if (forward) {
+            entries.subList(currentPos + 1, entries.size)
+        } else {
+            entries.subList(0, currentPos).asReversed()
+        }
+        val result = ArrayList<TabHistoryEntry>(rawSlice.size)
+        var lastCanon = activeCanon
+        for (entry in rawSlice) {
+            if (!isMeaningfulHistoryUrl(entry.url)) continue
+            val canon = canonicalDocumentUrl(entry.url)
+            if (canon == activeCanon || canon == lastCanon) continue
+            result.add(entry)
+            lastCanon = canon
+        }
+        return result
+    }
+}
+
+object HomeFolderLogic {
+    fun suggestFolderName(existingFolders: List<HomeFolder>): String {
+        val used = existingFolders.map { it.name.trim().lowercase(Locale.ROOT) }.toSet()
+        var candidate = "Папка"
+        var num = 2
+        while (candidate.lowercase(Locale.ROOT) in used) {
+            candidate = "Папка $num"
+            num += 1
+        }
+        return candidate
+    }
+
+    fun pruneDissolvedFolder(
+        folders: List<HomeFolder>,
+        shortcuts: List<HomeShortcut>,
+        sourceFolderId: String?
+    ): List<HomeFolder> {
+        if (sourceFolderId == null) return folders
+        val remainingCount = shortcuts.count { it.folderId == sourceFolderId }
+        return if (remainingCount == 0) {
+            folders.filterNot { it.id == sourceFolderId }
+        } else {
+            folders
+        }
+    }
+
+    fun createFolderFromShortcuts(
+        folders: List<HomeFolder>,
+        shortcuts: List<HomeShortcut>,
+        draggedId: String,
+        targetId: String,
+        chosenName: String,
+        newFolderId: String
+    ): Pair<List<HomeFolder>, List<HomeShortcut>> {
+        if (draggedId == targetId) return folders to shortcuts
+        val dragged = shortcuts.firstOrNull { it.id == draggedId } ?: return folders to shortcuts
+        val target = shortcuts.firstOrNull { it.id == targetId && it.folderId == null } ?: return folders to shortcuts
+        val sourceFolderId = dragged.folderId
+        val cleanName = chosenName.trim().ifEmpty { suggestFolderName(folders) }
+        val nextShortcuts = shortcuts.map { sc ->
+            if (sc.id == target.id || sc.id == dragged.id) {
+                sc.copy(folderId = newFolderId)
+            } else {
+                sc
+            }
+        }
+        val pruned = pruneDissolvedFolder(folders, nextShortcuts, sourceFolderId)
+        val nextFolders = pruned + HomeFolder(id = newFolderId, name = cleanName)
+        return nextFolders to nextShortcuts
+    }
+
+    fun moveShortcut(
+        folders: List<HomeFolder>,
+        shortcuts: List<HomeShortcut>,
+        shortcutId: String,
+        targetFolderId: String?,
+        reorderTargetId: String? = null,
+        insertAfter: Boolean = false
+    ): Pair<List<HomeFolder>, List<HomeShortcut>> {
+        val dragged = shortcuts.firstOrNull { it.id == shortcutId } ?: return folders to shortcuts
+        val sourceFolderId = dragged.folderId
+        var nextShortcuts = shortcuts.map { sc ->
+            if (sc.id == shortcutId) sc.copy(folderId = targetFolderId) else sc
+        }
+        if (reorderTargetId != null && reorderTargetId != shortcutId) {
+            nextShortcuts = reorderShortcut(nextShortcuts, shortcutId, reorderTargetId, insertAfter)
+        }
+        val nextFolders = pruneDissolvedFolder(folders, nextShortcuts, sourceFolderId)
+        return nextFolders to nextShortcuts
+    }
+
+    fun reorderShortcut(
+        shortcuts: List<HomeShortcut>,
+        draggedId: String,
+        targetId: String,
+        insertAfter: Boolean
+    ): List<HomeShortcut> {
+        if (draggedId == targetId) return shortcuts
+        val list = shortcuts.toMutableList()
+        val fromIdx = list.indexOfFirst { it.id == draggedId }
+        val toIdx = list.indexOfFirst { it.id == targetId }
+        if (fromIdx !in list.indices || toIdx !in list.indices) return shortcuts
+        val targetFolderId = list[toIdx].folderId
+        val item = list.removeAt(fromIdx).copy(folderId = targetFolderId)
+        val newTargetIdx = list.indexOfFirst { it.id == targetId }
+        if (newTargetIdx !in list.indices) return shortcuts
+        val insertIdx = (if (insertAfter) newTargetIdx + 1 else newTargetIdx).coerceIn(0, list.size)
+        list.add(insertIdx, item)
+        return list
     }
 }
 

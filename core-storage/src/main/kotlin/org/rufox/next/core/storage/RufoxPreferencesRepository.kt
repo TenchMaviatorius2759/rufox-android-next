@@ -151,6 +151,18 @@ class RufoxPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun updateHomeAtomic(
+        transform: (List<HomeFolder>, List<HomeShortcut>) -> Pair<List<HomeFolder>, List<HomeShortcut>>
+    ) {
+        context.rufoxDataStore.edit { prefs ->
+            val curFolders = decodeOrDefault<List<HomeFolder>>(prefs, keyFolders, RufoxDefaults.homeFolders)
+            val curShortcuts = decodeOrDefault<List<HomeShortcut>>(prefs, keyShortcuts, RufoxDefaults.homeShortcuts)
+            val (nextFolders, nextShortcuts) = transform(curFolders, curShortcuts)
+            prefs[keyFolders] = json.encodeToString(nextFolders)
+            prefs[keyShortcuts] = json.encodeToString(nextShortcuts)
+        }
+    }
+
     suspend fun updateBookmarks(transform: (List<RufoxBookmark>) -> List<RufoxBookmark>) {
         context.rufoxDataStore.edit { prefs ->
             val current = decodeOrDefault<List<RufoxBookmark>>(prefs, keyBookmarks, emptyList())

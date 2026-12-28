@@ -21,6 +21,7 @@ import org.rufox.next.core.model.RufoxUrlResolver
 import org.rufox.next.core.model.ThemeMode
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 object RufoxDarkModeBridge {
     private const val EXT_ID = "darkreader@rufox"
@@ -31,20 +32,22 @@ object RufoxDarkModeBridge {
     private const val BG_MEDIA_EXT_URI = "resource://android/assets/extensions/bgmedia/"
     private const val NATIVE_APP = "rufox"
 
+    private val syncGeneration = AtomicLong(0L)
+
     @Volatile
-    private var installed: Boolean = false
+    private var darkReaderBinding: Boolean = false
 
     @Volatile
     private var activePort: WebExtension.Port? = null
 
     @Volatile
-    private var chromeInstalled: Boolean = false
+    private var chromeBinding: Boolean = false
 
     @Volatile
     private var chromePort: WebExtension.Port? = null
 
     @Volatile
-    private var bgMediaInstalled: Boolean = false
+    private var bgMediaBinding: Boolean = false
 
     @Volatile
     private var bgMediaPort: WebExtension.Port? = null
@@ -65,6 +68,7 @@ object RufoxDarkModeBridge {
     private var disabledHosts: List<String> = emptyList()
 
     fun syncSettings(runtime: GeckoRuntime, settings: BrowserSettings) {
+        val gen = syncGeneration.incrementAndGet()
         val useChromeLab = settings.darkSitesEnabled && settings.darkSitesMode == DarkSitesMode.CHROME_LAB
         val useDarkReader = settings.darkSitesEnabled && settings.darkSitesMode == DarkSitesMode.DARK_READER
         recolorEnabled = useDarkReader
@@ -110,29 +114,36 @@ object RufoxDarkModeBridge {
         }
 
         if (useDarkReader) {
-            ensureDarkReader(runtime)
-            uninstallBuiltInIfPresent(runtime, CHROME_EXT_ID)
-            chromeInstalled = false
+            chromePort?.let { sendChromeSnapshot(it) }
+            ensureDarkReader(runtime, gen)
+            uninstallBuiltInIfPresent(runtime, CHROME_EXT_ID, gen)
+            chromeBinding = false
             chromePort = null
         } else if (useChromeLab) {
-            ensureChromeDark(runtime)
-            uninstallBuiltInIfPresent(runtime, EXT_ID)
-            installed = false
+            activePort?.let { sendSnapshot(it) }
+            ensureChromeDark(runtime, gen)
+            uninstallBuiltInIfPresent(runtime, EXT_ID, gen)
+            darkReaderBinding = false
             activePort = null
         } else {
-            uninstallBuiltInIfPresent(runtime, EXT_ID)
-            uninstallBuiltInIfPresent(runtime, CHROME_EXT_ID)
-            installed = false
+            activePort?.let { sendSnapshot(it) }
+            chromePort?.let { sendChromeSnapshot(it) }
+            uninstallBuiltInIfPresent(runtime, EXT_ID, gen)
+            uninstallBuiltInIfPresent(runtime, CHROME_EXT_ID, gen)
+            darkReaderBinding = false
             activePort = null
-            chromeInstalled = false
+            chromeBinding = false
             chromePort = null
         }
         ensureBgMedia(runtime)
     }
 
-    private fun uninstallBuiltInIfPresent(runtime: GeckoRuntime, extId: String) {
+    private fun uninstallBuiltInIfPresent(runtime: GeckoRuntime, extId: String, expectedGen: Long) {
         runtime.webExtensionController.list().accept(
             { list ->
+                if (syncGeneration.get() != expectedGen) return@accept
+                if (extId == EXT_ID && recolorEnabled) return@accept
+                if (extId == CHROME_EXT_ID && chromeDarkEnabled) return@accept
                 val target = list.orEmpty().firstOrNull { it.id == extId }
                 if (target != null) {
                     runCatching { runtime.webExtensionController.uninstall(target) }
@@ -142,124 +153,129 @@ object RufoxDarkModeBridge {
         )
     }
 
-    private fun ensureDarkReader(runtime: GeckoRuntime) {
-        if (!installed) {
-            installed = true
-            runtime.webExtensionController.ensureBuiltIn(EXT_URI, EXT_ID).accept(
-                { ext ->
-                    if (ext != null) {
-                        ext.setMessageDelegate(
-                            object : WebExtension.MessageDelegate {
-                                override fun onConnect(port: WebExtension.Port) {
-                                    activePort = port
-                                    port.setDelegate(object : WebExtension.PortDelegate {
-                                        override fun onPortMessage(message: Any, port: WebExtension.Port) {
-                                            val obj = message as? JSONObject ?: return
-                                            if (obj.optString("type") == "getSiteExceptions") {
-                                                sendSnapshot(port)
-                                            }
-                                        }
-
-                                        override fun onDisconnect(port: WebExtension.Port) {
-                                            if (activePort === port) {
-                                                activePort = null
-                                            }
-                                        }
-                                    })
-                                    sendSnapshot(port)
-                                }
-                            },
-                            NATIVE_APP
-                        )
-                    } else {
-                        installed = false
-                    }
-                },
-                { installed = false }
-            )
-        } else {
-            activePort?.let { sendSnapshot(it) }
+    private fun ensureDarkReader(runtime: GeckoRuntime, expectedGen: Long) {
+        val currentPort = activePort
+        if (currentPort != null) {
+            sendSnapshot(currentPort)
+            return
         }
+        if (darkReaderBinding) return
+        darkReaderBinding = true
+        runtime.webExtensionController.ensureBuiltIn(EXT_URI, EXT_ID).accept(
+            { ext ->
+                darkReaderBinding = false
+                if (syncGeneration.get() != expectedGen || !recolorEnabled) return@accept
+                if (ext != null) {
+                    ext.setMessageDelegate(
+                        object : WebExtension.MessageDelegate {
+                            override fun onConnect(port: WebExtension.Port) {
+                                activePort = port
+                                port.setDelegate(object : WebExtension.PortDelegate {
+                                    override fun onPortMessage(message: Any, port: WebExtension.Port) {
+                                        val obj = message as? JSONObject ?: return
+                                        if (obj.optString("type") == "getSiteExceptions") {
+                                            sendSnapshot(port)
+                                        }
+                                    }
+
+                                    override fun onDisconnect(port: WebExtension.Port) {
+                                        if (activePort === port) {
+                                            activePort = null
+                                        }
+                                    }
+                                })
+                                sendSnapshot(port)
+                            }
+                        },
+                        NATIVE_APP
+                    )
+                }
+            },
+            { darkReaderBinding = false }
+        )
     }
 
-    private fun ensureChromeDark(runtime: GeckoRuntime) {
-        if (!chromeInstalled) {
-            chromeInstalled = true
-            runtime.webExtensionController.ensureBuiltIn(CHROME_EXT_URI, CHROME_EXT_ID).accept(
-                { ext ->
-                    if (ext != null) {
-                        ext.setMessageDelegate(
-                            object : WebExtension.MessageDelegate {
-                                override fun onConnect(port: WebExtension.Port) {
-                                    chromePort = port
-                                    port.setDelegate(object : WebExtension.PortDelegate {
-                                        override fun onPortMessage(message: Any, port: WebExtension.Port) {
-                                            val obj = message as? JSONObject ?: return
-                                            if (obj.optString("type") == "getChromeDarkConfig") {
-                                                sendChromeSnapshot(port)
-                                            }
-                                        }
-
-                                        override fun onDisconnect(port: WebExtension.Port) {
-                                            if (chromePort === port) {
-                                                chromePort = null
-                                            }
-                                        }
-                                    })
-                                    sendChromeSnapshot(port)
-                                }
-                            },
-                            NATIVE_APP
-                        )
-                    } else {
-                        chromeInstalled = false
-                    }
-                },
-                { chromeInstalled = false }
-            )
-        } else {
-            chromePort?.let { sendChromeSnapshot(it) }
+    private fun ensureChromeDark(runtime: GeckoRuntime, expectedGen: Long) {
+        val currentPort = chromePort
+        if (currentPort != null) {
+            sendChromeSnapshot(currentPort)
+            return
         }
+        if (chromeBinding) return
+        chromeBinding = true
+        runtime.webExtensionController.ensureBuiltIn(CHROME_EXT_URI, CHROME_EXT_ID).accept(
+            { ext ->
+                chromeBinding = false
+                if (syncGeneration.get() != expectedGen || !chromeDarkEnabled) return@accept
+                if (ext != null) {
+                    ext.setMessageDelegate(
+                        object : WebExtension.MessageDelegate {
+                            override fun onConnect(port: WebExtension.Port) {
+                                chromePort = port
+                                port.setDelegate(object : WebExtension.PortDelegate {
+                                    override fun onPortMessage(message: Any, port: WebExtension.Port) {
+                                        val obj = message as? JSONObject ?: return
+                                        if (obj.optString("type") == "getChromeDarkConfig") {
+                                            sendChromeSnapshot(port)
+                                        }
+                                    }
+
+                                    override fun onDisconnect(port: WebExtension.Port) {
+                                        if (chromePort === port) {
+                                            chromePort = null
+                                        }
+                                    }
+                                })
+                                sendChromeSnapshot(port)
+                            }
+                        },
+                        NATIVE_APP
+                    )
+                }
+            },
+            { chromeBinding = false }
+        )
     }
 
     private fun ensureBgMedia(runtime: GeckoRuntime) {
-        if (!bgMediaInstalled) {
-            bgMediaInstalled = true
-            runtime.webExtensionController.ensureBuiltIn(BG_MEDIA_EXT_URI, BG_MEDIA_EXT_ID).accept(
-                { ext ->
-                    if (ext != null) {
-                        ext.setMessageDelegate(
-                            object : WebExtension.MessageDelegate {
-                                override fun onConnect(port: WebExtension.Port) {
-                                    bgMediaPort = port
-                                    port.setDelegate(object : WebExtension.PortDelegate {
-                                        override fun onPortMessage(message: Any, port: WebExtension.Port) {
-                                            val obj = message as? JSONObject ?: return
-                                            if (obj.optString("type") == "getBgMedia") {
-                                                sendBgMediaSnapshot(port)
-                                            }
-                                        }
-
-                                        override fun onDisconnect(port: WebExtension.Port) {
-                                            if (bgMediaPort === port) {
-                                                bgMediaPort = null
-                                            }
-                                        }
-                                    })
-                                    sendBgMediaSnapshot(port)
-                                }
-                            },
-                            NATIVE_APP
-                        )
-                    } else {
-                        bgMediaInstalled = false
-                    }
-                },
-                { bgMediaInstalled = false }
-            )
-        } else {
-            bgMediaPort?.let { sendBgMediaSnapshot(it) }
+        val currentPort = bgMediaPort
+        if (currentPort != null) {
+            sendBgMediaSnapshot(currentPort)
+            return
         }
+        if (bgMediaBinding) return
+        bgMediaBinding = true
+        runtime.webExtensionController.ensureBuiltIn(BG_MEDIA_EXT_URI, BG_MEDIA_EXT_ID).accept(
+            { ext ->
+                bgMediaBinding = false
+                if (ext != null) {
+                    ext.setMessageDelegate(
+                        object : WebExtension.MessageDelegate {
+                            override fun onConnect(port: WebExtension.Port) {
+                                bgMediaPort = port
+                                port.setDelegate(object : WebExtension.PortDelegate {
+                                    override fun onPortMessage(message: Any, port: WebExtension.Port) {
+                                        val obj = message as? JSONObject ?: return
+                                        if (obj.optString("type") == "getBgMedia") {
+                                            sendBgMediaSnapshot(port)
+                                        }
+                                    }
+
+                                    override fun onDisconnect(port: WebExtension.Port) {
+                                        if (bgMediaPort === port) {
+                                            bgMediaPort = null
+                                        }
+                                    }
+                                })
+                                sendBgMediaSnapshot(port)
+                            }
+                        },
+                        NATIVE_APP
+                    )
+                }
+            },
+            { bgMediaBinding = false }
+        )
     }
 
     private fun sendSnapshot(port: WebExtension.Port) {

@@ -20,9 +20,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -36,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.rufox.next.core.design.LocalRufoxColors
 import org.rufox.next.core.design.RufoxCircleButton
+import org.rufox.next.core.design.RufoxExtensionIcon
 import org.rufox.next.core.design.RufoxMotion
 import org.rufox.next.core.design.RufoxShapes
 import org.rufox.next.core.gecko.ActiveExtensionPopup
@@ -111,11 +110,11 @@ fun RufoxExtensionPopupOverlay(
                                     .background(ext.primarySoft),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Extension,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
+                                RufoxExtensionIcon(
+                                    extensionId = popup.extensionId,
+                                    size = 20.dp,
+                                    cornerRadius = 5.dp,
+                                    tint = MaterialTheme.colorScheme.primary
                                 )
                             }
                             Text(

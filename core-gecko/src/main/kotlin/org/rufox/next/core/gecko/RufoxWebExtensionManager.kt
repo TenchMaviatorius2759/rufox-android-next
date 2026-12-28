@@ -1,5 +1,6 @@
 package org.rufox.next.core.gecko
 
+import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -11,6 +12,7 @@ import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoWebExecutor
+import org.mozilla.geckoview.Image as GeckoImage
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebExtensionController
 import org.mozilla.geckoview.WebResponse
@@ -82,15 +84,25 @@ object RufoxWebExtensionManager {
     @Volatile
     private var statusCallback: ((String) -> Unit)? = null
 
+    @Volatile
+    private var iconReadyCallback: ((String, Bitmap) -> Unit)? = null
+
+    @Volatile
+    private var iconClearCallback: ((String) -> Unit)? = null
+
     fun initialize(
         runtime: GeckoRuntime,
         bridge: RufoxExtensionTabBridge,
         onInstallPrompt: (PendingExtensionInstallPrompt) -> Unit,
-        onStatusMessage: (String) -> Unit = {}
+        onStatusMessage: (String) -> Unit = {},
+        onIconReady: (key: String, bitmap: Bitmap) -> Unit = { _, _ -> },
+        onIconClear: (extensionId: String) -> Unit = {}
     ) {
         tabBridge = bridge
         installPromptCallback = onInstallPrompt
         statusCallback = onStatusMessage
+        iconReadyCallback = onIconReady
+        iconClearCallback = onIconClear
 
         val firstBind = boundRuntime !== runtime
         boundRuntime = runtime
@@ -103,6 +115,7 @@ object RufoxWebExtensionManager {
                 dataCollectionPermissions: Array<out String>
             ): GeckoResult<WebExtension.PermissionPromptResponse> {
                 val result = GeckoResult<WebExtension.PermissionPromptResponse>()
+                decodeExtensionImage("${extension.id}:meta", extension.metaData.icon)
                 val allPerms = (permissions.toList() + origins.toList()).distinct()
                 installPromptCallback?.invoke(
                     PendingExtensionInstallPrompt(
@@ -198,6 +211,7 @@ object RufoxWebExtensionManager {
                 defaultPageActions.remove(extension.id)
                 tabBrowserActions.values.forEach { it.remove(extension.id) }
                 tabPageActions.values.forEach { it.remove(extension.id) }
+                iconClearCallback?.invoke(extension.id)
                 if (_activePopup.value?.extensionId == extension.id) {
                     closePopup()
                 }
@@ -377,6 +391,7 @@ object RufoxWebExtensionManager {
                     defaultPageActions.remove(extensionId)
                     tabBrowserActions.values.forEach { it.remove(extensionId) }
                     tabPageActions.values.forEach { it.remove(extensionId) }
+                    iconClearCallback?.invoke(extensionId)
                     bumpRevision()
                     onDone()
                 },
@@ -456,8 +471,23 @@ object RufoxWebExtensionManager {
         return !ext.isBuiltIn && ext.id !in builtInExtensionIds
     }
 
+    private fun decodeExtensionImage(key: String, image: GeckoImage?) {
+        if (image == null) return
+        runCatching {
+            image.getBitmap(96).accept(
+                { bmp ->
+                    if (bmp != null && !bmp.isRecycled) {
+                        iconReadyCallback?.invoke(key, bmp)
+                    }
+                },
+                {}
+            )
+        }
+    }
+
     private fun registerUserExtension(ext: WebExtension) {
         extensions[ext.id] = ext
+        decodeExtensionImage("${ext.id}:meta", ext.metaData.icon)
 
         ext.setActionDelegate(object : WebExtension.ActionDelegate {
             override fun onBrowserAction(
@@ -465,6 +495,7 @@ object RufoxWebExtensionManager {
                 session: GeckoSession?,
                 action: WebExtension.Action
             ) {
+                decodeExtensionImage("${extension.id}:action", action.icon)
                 val prev = defaultBrowserActions.put(extension.id, action)
                 if (prev == null || prev.badgeText != action.badgeText || prev.enabled != action.enabled) {
                     bumpRevision()
@@ -476,6 +507,7 @@ object RufoxWebExtensionManager {
                 session: GeckoSession?,
                 action: WebExtension.Action
             ) {
+                decodeExtensionImage("${extension.id}:action", action.icon)
                 val prev = defaultPageActions.put(extension.id, action)
                 if (prev == null || prev.badgeText != action.badgeText || prev.enabled != action.enabled) {
                     bumpRevision()
@@ -704,6 +736,7 @@ object RufoxWebExtensionManager {
                     geckoSession: GeckoSession?,
                     action: WebExtension.Action
                 ) {
+                    decodeExtensionImage("${extension.id}:tab:$tabId", action.icon)
                     val map = tabBrowserActions.getOrPut(tabId) { ConcurrentHashMap() }
                     val prev = map.put(extension.id, action)
                     if (prev == null || prev.badgeText != action.badgeText || prev.enabled != action.enabled) {
@@ -716,6 +749,7 @@ object RufoxWebExtensionManager {
                     geckoSession: GeckoSession?,
                     action: WebExtension.Action
                 ) {
+                    decodeExtensionImage("${extension.id}:tab:$tabId", action.icon)
                     val map = tabPageActions.getOrPut(tabId) { ConcurrentHashMap() }
                     val prev = map.put(extension.id, action)
                     if (prev == null || prev.badgeText != action.badgeText || prev.enabled != action.enabled) {

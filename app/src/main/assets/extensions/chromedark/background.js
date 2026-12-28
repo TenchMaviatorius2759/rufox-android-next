@@ -1,6 +1,6 @@
 (() => {
     "use strict";
-    const NATIVE_DARK_KEY = "rufoxChromeDarkNativeHosts";
+    const NATIVE_DARK_KEY = "rufoxArgonDarkNativeHosts_v3";
     const MAX_NATIVE_HOSTS = 500;
     const DEFAULT_NATIVE_DARK = [
         "youtube.com",
@@ -10,9 +10,7 @@
         "web.telegram.org",
         "twitch.tv",
         "spotify.com",
-        "music.yandex.ru",
-        "x.com",
-        "reddit.com"
+        "music.yandex.ru"
     ];
 
     let currentConfig = { enabled: true, amoled: false, disabledFor: [] };
@@ -35,7 +33,8 @@
             const c = normalizeHost(h);
             if (c) excluded.add(c);
         }
-        const key = currentConfig.enabled ? Array.from(excluded).sort().join(",") : "__OFF__";
+        const modeTag = currentConfig.amoled ? "A" : "D";
+        const key = currentConfig.enabled ? `${modeTag}|${Array.from(excluded).sort().join(",")}` : "__OFF__";
         if (key === prepaintKey) return;
         prepaintKey = key;
 
@@ -51,12 +50,13 @@
                     excludeMatches.push(`*://*.${host}/*`);
                 }
             }
+            const cssFile = currentConfig.amoled ? "/prepaint-amoled.css" : "/prepaint.css";
             try {
                 prepaintReg = await browser.contentScripts.register({
                     matches: ["http://*/*", "https://*/*"],
                     excludeMatches,
                     excludeGlobs: ["*.pdf", "*.pdf?*", "*.pdf#*", "*.PDF", "*.PDF?*", "*.PDF#*"],
-                    css: [{ file: "/prepaint.css" }],
+                    css: [{ file: cssFile }],
                     cssOrigin: "user",
                     runAt: "document_start",
                     allFrames: false
@@ -70,7 +70,7 @@
             ...currentConfig,
             nativeDarkHosts: Array.from(nativeDarkHosts)
         };
-        browser.storage.local.set({ rufoxChromeDarkCfg: payload }).catch(() => {});
+        browser.storage.local.set({ rufoxArgonDarkCfg_v3: payload }).catch(() => {});
         updatePrepaintRegistration();
         browser.tabs.query({}).then((tabs) => {
             for (const tab of tabs) {

@@ -11,9 +11,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,6 +37,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import org.rufox.next.core.model.RufoxUrlResolver
 import java.io.ByteArrayOutputStream
@@ -154,6 +163,72 @@ object RufoxFaviconLoader {
     private fun sha256Short(text: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
         return digest.take(12).joinToString("") { "%02x".format(it) }
+    }
+}
+
+object RufoxExtensionIconCache {
+    private val cache = object : LruCache<String, ImageBitmap>(96) {}
+    private val _revision = MutableStateFlow(0)
+    val revision: StateFlow<Int> = _revision.asStateFlow()
+
+    fun put(key: String, bitmap: Bitmap) {
+        if (bitmap.isRecycled) return
+        val safeBmp = if (bitmap.config == Bitmap.Config.HARDWARE) {
+            runCatching { bitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: return
+        } else {
+            bitmap
+        }
+        cache.put(key, safeBmp.asImageBitmap())
+        _revision.update { it + 1 }
+    }
+
+    fun clearExtension(extensionId: String) {
+        val prefix = "$extensionId:"
+        val keys = cache.snapshot().keys.filter { it.startsWith(prefix) }
+        if (keys.isNotEmpty()) {
+            keys.forEach { cache.remove(it) }
+            _revision.update { it + 1 }
+        }
+    }
+
+    fun resolve(extensionId: String, tabId: String? = null): ImageBitmap? {
+        if (!tabId.isNullOrBlank()) {
+            cache.get("$extensionId:tab:$tabId")?.let { return it }
+        }
+        cache.get("$extensionId:action")?.let { return it }
+        return cache.get("$extensionId:meta")
+    }
+}
+
+@Composable
+fun RufoxExtensionIcon(
+    extensionId: String,
+    tabId: String? = null,
+    size: Dp = 20.dp,
+    cornerRadius: Dp = 6.dp,
+    tint: Color = MaterialTheme.colorScheme.primary,
+    modifier: Modifier = Modifier
+) {
+    val rev by RufoxExtensionIconCache.revision.collectAsState()
+    val img = remember(extensionId, tabId, rev) {
+        RufoxExtensionIconCache.resolve(extensionId, tabId)
+    }
+    if (img != null) {
+        Image(
+            bitmap = img,
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = modifier
+                .size(size)
+                .clip(RoundedCornerShape(cornerRadius))
+        )
+    } else {
+        Icon(
+            imageVector = Icons.Rounded.Extension,
+            contentDescription = null,
+            tint = tint,
+            modifier = modifier.size(size)
+        )
     }
 }
 

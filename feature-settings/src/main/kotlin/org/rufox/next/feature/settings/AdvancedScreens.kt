@@ -19,12 +19,12 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
@@ -51,6 +51,7 @@ import org.rufox.next.core.design.LocalRufoxColors
 import org.rufox.next.core.design.RufoxBottomDock
 import org.rufox.next.core.design.RufoxCircleButton
 import org.rufox.next.core.design.RufoxExpandableSearchBar
+import org.rufox.next.core.design.RufoxExtensionIcon
 import org.rufox.next.core.design.RufoxMotion
 import org.rufox.next.core.design.RufoxPillButton
 import org.rufox.next.core.design.RufoxSectionLabel
@@ -149,8 +150,15 @@ fun ExtensionsScreen(
                         title = extInfo.name,
                         subtitle = sub,
                         shape = RufoxShapes.segmented(idx, extensions.size),
-                        icon = Icons.Rounded.Extension,
                         hapticsEnabled = hapticsEnabled,
+                        leadingContent = {
+                            RufoxExtensionIcon(
+                                extensionId = extInfo.id,
+                                size = 22.dp,
+                                cornerRadius = 6.dp,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
                         onClick = { onOpenExtensionDetail(extInfo) },
                         trailing = {
                             Row(
@@ -267,15 +275,34 @@ fun ExtensionDetailScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        RufoxStatusPill(
-                            text = if (extension.enabled) "Работает" else "Отключено",
-                            tone = if (extension.enabled) StatusTone.OK else StatusTone.WARN
-                        )
-                        if (!badge.isNullOrBlank()) {
-                            RufoxStatusPill(text = "Счётчик: $badge", tone = StatusTone.PRIMARY)
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(LocalRufoxColors.current.primarySoft),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            RufoxExtensionIcon(
+                                extensionId = extension.id,
+                                size = 26.dp,
+                                cornerRadius = 7.dp,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RufoxStatusPill(
+                                text = if (extension.enabled) "Работает" else "Отключено",
+                                tone = if (extension.enabled) StatusTone.OK else StatusTone.WARN
+                            )
+                            if (!badge.isNullOrBlank()) {
+                                RufoxStatusPill(text = "Счётчик: $badge", tone = StatusTone.PRIMARY)
+                            }
                         }
                     }
                     if (extension.description.isNotBlank()) {

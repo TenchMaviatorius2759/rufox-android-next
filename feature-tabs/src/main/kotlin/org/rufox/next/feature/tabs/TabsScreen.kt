@@ -2,13 +2,14 @@ package org.rufox.next.feature.tabs
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,7 +17,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.drag
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,26 +37,26 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOff
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -84,25 +84,27 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.rufox.next.core.design.LocalRufoxColors
 import org.rufox.next.core.design.RufoxCircleButton
 import org.rufox.next.core.design.RufoxFaviconIcon
+import org.rufox.next.core.design.RufoxFloatingMenuOverlay
+import org.rufox.next.core.design.RufoxFloatingMenuRow
 import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.design.RufoxIcons
 import org.rufox.next.core.design.RufoxMotion
 import org.rufox.next.core.design.RufoxPillButton
-import org.rufox.next.core.design.RufoxSegmentedGroup
-import org.rufox.next.core.design.RufoxSegmentedRow
 import org.rufox.next.core.design.RufoxShapes
 import org.rufox.next.core.design.RufoxTabCountIcon
+import org.rufox.next.core.model.ClosedTabSnapshot
 import org.rufox.next.core.model.RufoxContainer
+import org.rufox.next.core.model.RufoxDefaults
 import org.rufox.next.core.model.RufoxTab
 import org.rufox.next.core.model.RufoxTabGroup
 import org.rufox.next.core.model.RufoxUrlResolver
 import org.rufox.next.core.model.TabsPage
 import org.rufox.next.core.model.TabsViewMode
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 @Composable
@@ -114,24 +116,30 @@ fun TabsScreen(
     activePage: TabsPage,
     viewMode: TabsViewMode,
     hapticsEnabled: Boolean,
+    lastClosedTab: ClosedTabSnapshot? = null,
     onSelectPage: (TabsPage) -> Unit,
     onToggleViewMode: () -> Unit,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
+    onUndoCloseTab: () -> Unit = {},
+    onDismissUndoCloseTab: () -> Unit = {},
     onCreateTab: (isPrivate: Boolean, contextId: String?) -> Unit,
+    onCreateTabInGroup: (groupId: String) -> Unit = {},
     onCreateGroup: () -> Unit,
     onCreateGroupForTab: (String) -> Unit,
+    onCreateGroupFromTabs: (draggedTabId: String, targetTabId: String) -> Unit = { _, _ -> },
     onMoveTabToGroup: (tabId: String, groupId: String?) -> Unit,
     onReorderTab: (draggedTabId: String, targetTabId: String, insertAfter: Boolean) -> Unit,
     onToggleGroupCollapse: (String) -> Unit,
     onRenameGroup: (String, String) -> Unit,
+    onRecolorGroup: (groupId: String, colorArgb: Long) -> Unit = { _, _ -> },
     onUngroup: (String) -> Unit,
     onDeleteGroup: (String) -> Unit,
     onCopyTabUrl: (String) -> Unit = {},
     onShareTabUrl: (String) -> Unit = {}
 ) {
     val view = LocalView.current
-    var expandedMenuGroupId by remember { mutableStateOf<String?>(null) }
+    var menuGroup by remember { mutableStateOf<RufoxTabGroup?>(null) }
     var renamingGroup by remember { mutableStateOf<RufoxTabGroup?>(null) }
     var managingTab by remember { mutableStateOf<RufoxTab?>(null) }
     var showContainerPicker by remember { mutableStateOf(false) }
@@ -141,11 +149,6 @@ fun TabsScreen(
     val incognitoTabs = remember(tabs) { tabs.filter { it.isPrivate } }
     val containerTabs = remember(tabs) { tabs.filter { !it.isPrivate && it.contextId != null } }
 
-    val pageTabs = when (activePage) {
-        TabsPage.NORMAL -> normalTabs
-        TabsPage.INCOGNITO -> incognitoTabs
-        TabsPage.CONTAINERS -> containerTabs
-    }
     val pageGroups = remember(groups, activePage) {
         groups.filter { group ->
             when (activePage) {
@@ -156,728 +159,393 @@ fun TabsScreen(
         }
     }
 
-    Column(
+    LaunchedEffect(lastClosedTab?.closedAtMillis) {
+        if (lastClosedTab != null) {
+            delay(4800L)
+            onDismissUndoCloseTab()
+        }
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
-            .statusBarsPadding()
-    ) {
-        AnimatedContent(
-            targetState = activePage to viewMode,
-            transitionSpec = {
-                val (prevPage, _) = initialState
-                val (nextPage, _) = targetState
-                if (prevPage != nextPage) {
-                    RufoxMotion.sharedAxisX(forward = nextPage.ordinal > prevPage.ordinal)
-                } else {
-                    RufoxMotion.fadeThrough()
-                }
-            },
-            modifier = Modifier.weight(1f),
-            label = "rufoxTabsPageTransition"
-        ) { (page, mode) ->
-            val currentTabs = when (page) {
-                TabsPage.NORMAL -> normalTabs
-                TabsPage.INCOGNITO -> incognitoTabs
-                TabsPage.CONTAINERS -> containerTabs
-            }
-            val currentGroups = groups.filter { g ->
-                when (page) {
-                    TabsPage.NORMAL -> !g.isPrivate && g.contextId == null
-                    TabsPage.INCOGNITO -> g.isPrivate
-                    TabsPage.CONTAINERS -> !g.isPrivate && g.contextId != null
-                }
-            }
-            TabsCollectionList(
-                pageTabs = currentTabs,
-                pageGroups = currentGroups,
-                containers = containers,
-                activeTabId = activeTabId,
-                viewMode = mode,
-                expandedMenuGroupId = expandedMenuGroupId,
-                hapticsEnabled = hapticsEnabled,
-                onSelectTab = onSelectTab,
-                onOpenTabMenu = { managingTab = it },
-                onCloseTab = onCloseTab,
-                onReorderTab = onReorderTab,
-                onMoveTabToGroup = onMoveTabToGroup,
-                onToggleGroupCollapse = onToggleGroupCollapse,
-                onToggleGroupMenu = { gid ->
-                    expandedMenuGroupId = if (expandedMenuGroupId == gid) null else gid
-                },
-                onRequestRenameGroup = { g ->
-                    expandedMenuGroupId = null
-                    renamingGroup = g
-                },
-                onUngroup = { gid ->
-                    expandedMenuGroupId = null
-                    onUngroup(gid)
-                },
-                onDeleteGroup = { gid ->
-                    expandedMenuGroupId = null
-                    onDeleteGroup(gid)
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                RufoxCircleButton(
-                    icon = if (viewMode == TabsViewMode.LIST) Icons.Rounded.GridView else Icons.Rounded.ViewAgenda,
-                    contentDescription = "Переключить вид",
-                    hapticsEnabled = hapticsEnabled,
-                    onClick = onToggleViewMode
-                )
-                RufoxCircleButton(
-                    icon = Icons.Rounded.CreateNewFolder,
-                    contentDescription = "Создать группу",
-                    hapticsEnabled = hapticsEnabled,
-                    onClick = onCreateGroup
-                )
-                Box(
-                    modifier = Modifier
-                        .size(56.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(MaterialTheme.colorScheme.primary)
-                        .combinedClickable(
-                            onClick = {
-                                RufoxHaptics.confirm(view, hapticsEnabled)
-                                when (activePage) {
-                                    TabsPage.NORMAL -> onCreateTab(false, null)
-                                    TabsPage.INCOGNITO -> onCreateTab(true, null)
-                                    TabsPage.CONTAINERS -> {
-                                        if (containers.size > 1) {
-                                            showContainerPicker = true
-                                        } else {
-                                            onCreateTab(false, containers.firstOrNull()?.id)
-                                        }
-                                    }
-                                }
-                            },
-                            onLongClick = {
-                                RufoxHaptics.longPress(view, hapticsEnabled)
-                                showModePicker = true
-                            }
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = "Новая вкладка",
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                PageSwitcherPill(
-                    selected = activePage == TabsPage.NORMAL,
-                    onClick = {
-                        RufoxHaptics.tap(view, hapticsEnabled)
-                        onSelectPage(TabsPage.NORMAL)
-                    },
-                    modifier = Modifier.weight(1f)
-                ) { fg ->
-                    RufoxTabCountIcon(count = normalTabs.size, tint = fg, size = 21.dp)
-                }
-                PageSwitcherPill(
-                    selected = activePage == TabsPage.INCOGNITO,
-                    onClick = {
-                        RufoxHaptics.tap(view, hapticsEnabled)
-                        onSelectPage(TabsPage.INCOGNITO)
-                    },
-                    modifier = Modifier.weight(1f)
-                ) { fg ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = RufoxIcons.IncognitoMask,
-                            contentDescription = "Инкогнито",
-                            tint = fg,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        if (incognitoTabs.isNotEmpty()) {
-                            Text(
-                                text = incognitoTabs.size.toString(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = fg
-                            )
-                        }
-                    }
-                }
-                PageSwitcherPill(
-                    selected = activePage == TabsPage.CONTAINERS,
-                    onClick = {
-                        RufoxHaptics.tap(view, hapticsEnabled)
-                        onSelectPage(TabsPage.CONTAINERS)
-                    },
-                    modifier = Modifier.weight(1f)
-                ) { fg ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = RufoxIcons.Container,
-                            contentDescription = "Контейнеры",
-                            tint = fg,
-                            modifier = Modifier.size(21.dp)
-                        )
-                        if (containerTabs.isNotEmpty()) {
-                            Text(
-                                text = containerTabs.size.toString(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = fg
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if (showContainerPicker || showModePicker) {
-        TabNewModePickerSheet(
-            containersOnly = showContainerPicker && !showModePicker,
-            normalTabCount = normalTabs.size,
-            tabs = tabs,
-            containers = containers,
-            hapticsEnabled = hapticsEnabled,
-            onDismiss = {
-                showContainerPicker = false
-                showModePicker = false
-            },
-            onSelectMode = { isPriv, ctxId ->
-                showContainerPicker = false
-                showModePicker = false
-                onCreateTab(isPriv, ctxId)
-            }
-        )
-    }
-
-    TabManagementDialogs(
-        renamingGroup = renamingGroup,
-        managingTab = managingTab,
-        availableGroups = pageGroups,
-        hapticsEnabled = hapticsEnabled,
-        onDismissRename = { renamingGroup = null },
-        onConfirmRename = { id, title ->
-            onRenameGroup(id, title)
-            renamingGroup = null
-        },
-        onDismissTab = { managingTab = null },
-        onCreateGroupForTab = { tid ->
-            onCreateGroupForTab(tid)
-            managingTab = null
-        },
-        onMoveTabToGroup = { tid, gid ->
-            onMoveTabToGroup(tid, gid)
-            managingTab = null
-        },
-        onCopyTabUrl = { url ->
-            onCopyTabUrl(url)
-            managingTab = null
-        },
-        onShareTabUrl = { url ->
-            onShareTabUrl(url)
-            managingTab = null
-        },
-        onCloseTab = { tid ->
-            onCloseTab(tid)
-            managingTab = null
-        }
-    )
-}
-
-@Composable
-fun SideTabDrawerOverlay(
-    visible: Boolean,
-    tabs: List<RufoxTab>,
-    groups: List<RufoxTabGroup>,
-    containers: List<RufoxContainer>,
-    activeTabId: String?,
-    viewMode: TabsViewMode,
-    hapticsEnabled: Boolean,
-    onDismiss: () -> Unit,
-    onSelectTab: (String) -> Unit,
-    onCloseTab: (String) -> Unit,
-    onToggleViewMode: () -> Unit,
-    onCreateTab: (isPrivate: Boolean, contextId: String?) -> Unit,
-    onCreateGroup: (isPrivate: Boolean, contextId: String?) -> Unit,
-    onCreateGroupForTab: (String) -> Unit,
-    onMoveTabToGroup: (tabId: String, groupId: String?) -> Unit,
-    onReorderTab: (draggedTabId: String, targetTabId: String, insertAfter: Boolean) -> Unit,
-    onToggleGroupCollapse: (String) -> Unit,
-    onRenameGroup: (String, String) -> Unit,
-    onUngroup: (String) -> Unit,
-    onDeleteGroup: (String) -> Unit,
-    onCopyTabUrl: (String) -> Unit = {},
-    onShareTabUrl: (String) -> Unit = {}
-) {
-    val view = LocalView.current
-    val ext = LocalRufoxColors.current
-    var drawerPage by remember { mutableStateOf(TabsPage.NORMAL) }
-    var expandedMenuGroupId by remember { mutableStateOf<String?>(null) }
-    var renamingGroup by remember { mutableStateOf<RufoxTabGroup?>(null) }
-    var managingTab by remember { mutableStateOf<RufoxTab?>(null) }
-    var showContainerPicker by remember { mutableStateOf(false) }
-    var showModePicker by remember { mutableStateOf(false) }
-
-    LaunchedEffect(visible, activeTabId) {
-        if (visible) {
-            val current = tabs.firstOrNull { it.id == activeTabId }
-            drawerPage = when {
-                current?.isPrivate == true -> TabsPage.INCOGNITO
-                current?.contextId != null -> TabsPage.CONTAINERS
-                else -> TabsPage.NORMAL
-            }
-        }
-    }
-
-    val pageTabs = remember(tabs, drawerPage) {
-        when (drawerPage) {
-            TabsPage.NORMAL -> tabs.filter { !it.isPrivate && it.contextId == null }
-            TabsPage.INCOGNITO -> tabs.filter { it.isPrivate }
-            TabsPage.CONTAINERS -> tabs.filter { !it.isPrivate && it.contextId != null }
-        }
-    }
-    val pageGroups = remember(groups, drawerPage) {
-        groups.filter { group ->
-            when (drawerPage) {
-                TabsPage.NORMAL -> !group.isPrivate && group.contextId == null
-                TabsPage.INCOGNITO -> group.isPrivate
-                TabsPage.CONTAINERS -> !group.isPrivate && group.contextId != null
-            }
-        }
-    }
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        AnimatedVisibility(
-            visible = visible,
-            enter = fadeIn(RufoxMotion.effectsSpec(180)),
-            exit = fadeOut(RufoxMotion.effectsSpec(150))
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(ext.scrim)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onDismiss
-                    )
-            )
-        }
-
-        AnimatedVisibility(
-            visible = visible,
-            enter = slideInHorizontally(RufoxMotion.spatialSpec()) { -it },
-            exit = slideOutHorizontally(RufoxMotion.effectsSpec(180)) { -it }
-        ) {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .fillMaxWidth(0.84f)
-            ) {
-                Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-                    TabsCollectionList(
-                        pageTabs = pageTabs,
-                        pageGroups = pageGroups,
-                        containers = containers,
-                        activeTabId = activeTabId,
-                        viewMode = viewMode,
-                        expandedMenuGroupId = expandedMenuGroupId,
-                        hapticsEnabled = hapticsEnabled,
-                        onSelectTab = { id ->
-                            onSelectTab(id)
-                            onDismiss()
-                        },
-                        onOpenTabMenu = { managingTab = it },
-                        onCloseTab = onCloseTab,
-                        onReorderTab = onReorderTab,
-                        onMoveTabToGroup = onMoveTabToGroup,
-                        onToggleGroupCollapse = onToggleGroupCollapse,
-                        onToggleGroupMenu = { gid ->
-                            expandedMenuGroupId = if (expandedMenuGroupId == gid) null else gid
-                        },
-                        onRequestRenameGroup = { g ->
-                            expandedMenuGroupId = null
-                            renamingGroup = g
-                        },
-                        onUngroup = { gid ->
-                            expandedMenuGroupId = null
-                            onUngroup(gid)
-                        },
-                        onDeleteGroup = { gid ->
-                            expandedMenuGroupId = null
-                            onDeleteGroup(gid)
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .navigationBarsPadding()
-                                .padding(horizontal = 10.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                RufoxCircleButton(
-                                    icon = if (viewMode == TabsViewMode.LIST) Icons.Rounded.GridView else Icons.Rounded.ViewAgenda,
-                                    contentDescription = "Вид",
-                                    hapticsEnabled = hapticsEnabled,
-                                    onClick = onToggleViewMode
-                                )
-                                RufoxCircleButton(
-                                    icon = Icons.Rounded.CreateNewFolder,
-                                    contentDescription = "Группа",
-                                    hapticsEnabled = hapticsEnabled,
-                                    onClick = {
-                                        val isPriv = drawerPage == TabsPage.INCOGNITO
-                                        val ctx = if (drawerPage == TabsPage.CONTAINERS) pageTabs.firstOrNull()?.contextId else null
-                                        onCreateGroup(isPriv, ctx)
-                                    }
-                                )
-                                Spacer(Modifier.weight(1f))
-                                Box(
-                                    modifier = Modifier
-                                        .size(42.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primary)
-                                        .combinedClickable(
-                                            onClick = {
-                                                RufoxHaptics.confirm(view, hapticsEnabled)
-                                                if (drawerPage == TabsPage.CONTAINERS && containers.size > 1) {
-                                                    showContainerPicker = true
-                                                } else {
-                                                    onDismiss()
-                                                    onCreateTab(
-                                                        drawerPage == TabsPage.INCOGNITO,
-                                                        if (drawerPage == TabsPage.CONTAINERS) containers.firstOrNull()?.id else null
-                                                    )
-                                                }
-                                            },
-                                            onLongClick = {
-                                                RufoxHaptics.longPress(view, hapticsEnabled)
-                                                showModePicker = true
-                                            }
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Add,
-                                        contentDescription = "Новая вкладка",
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-
-                            val normalCount = remember(tabs) { tabs.count { !it.isPrivate && it.contextId == null } }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(44.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                    .padding(3.dp),
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                PageSwitcherPill(
-                                    selected = drawerPage == TabsPage.NORMAL,
-                                    onClick = {
-                                        RufoxHaptics.tap(view, hapticsEnabled)
-                                        drawerPage = TabsPage.NORMAL
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) { fg ->
-                                    RufoxTabCountIcon(count = normalCount, tint = fg, size = 19.dp)
-                                }
-                                PageSwitcherPill(
-                                    selected = drawerPage == TabsPage.INCOGNITO,
-                                    onClick = {
-                                        RufoxHaptics.tap(view, hapticsEnabled)
-                                        drawerPage = TabsPage.INCOGNITO
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) { fg ->
-                                    Icon(
-                                        imageVector = RufoxIcons.IncognitoMask,
-                                        contentDescription = "Инкогнито",
-                                        tint = fg,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                                PageSwitcherPill(
-                                    selected = drawerPage == TabsPage.CONTAINERS,
-                                    onClick = {
-                                        RufoxHaptics.tap(view, hapticsEnabled)
-                                        drawerPage = TabsPage.CONTAINERS
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) { fg ->
-                                    Icon(
-                                        imageVector = RufoxIcons.Container,
-                                        contentDescription = "Контейнеры",
-                                        tint = fg,
-                                        modifier = Modifier.size(19.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if (showContainerPicker || showModePicker) {
-        val drawerNormalCount = remember(tabs) { tabs.count { !it.isPrivate && it.contextId == null } }
-        TabNewModePickerSheet(
-            containersOnly = showContainerPicker && !showModePicker,
-            normalTabCount = drawerNormalCount,
-            tabs = tabs,
-            containers = containers,
-            hapticsEnabled = hapticsEnabled,
-            onDismiss = {
-                showContainerPicker = false
-                showModePicker = false
-            },
-            onSelectMode = { isPriv, ctxId ->
-                showContainerPicker = false
-                showModePicker = false
-                onDismiss()
-                onCreateTab(isPriv, ctxId)
-            }
-        )
-    }
-
-    TabManagementDialogs(
-        renamingGroup = renamingGroup,
-        managingTab = managingTab,
-        availableGroups = pageGroups,
-        hapticsEnabled = hapticsEnabled,
-        onDismissRename = { renamingGroup = null },
-        onConfirmRename = { id, title ->
-            onRenameGroup(id, title)
-            renamingGroup = null
-        },
-        onDismissTab = { managingTab = null },
-        onCreateGroupForTab = { tid ->
-            onCreateGroupForTab(tid)
-            managingTab = null
-        },
-        onMoveTabToGroup = { tid, gid ->
-            onMoveTabToGroup(tid, gid)
-            managingTab = null
-        },
-        onCopyTabUrl = { url ->
-            onCopyTabUrl(url)
-            managingTab = null
-        },
-        onShareTabUrl = { url ->
-            onShareTabUrl(url)
-            managingTab = null
-        },
-        onCloseTab = { tid ->
-            onCloseTab(tid)
-            managingTab = null
-        }
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun TabNewModePickerSheet(
-    containersOnly: Boolean,
-    normalTabCount: Int,
-    tabs: List<RufoxTab>,
-    containers: List<RufoxContainer>,
-    hapticsEnabled: Boolean,
-    onDismiss: () -> Unit,
-    onSelectMode: (isPrivate: Boolean, contextId: String?) -> Unit
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        shape = RufoxShapes.SheetCompact
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .fillMaxSize()
+                .statusBarsPadding()
         ) {
-            Text(
-                text = if (containersOnly) "Открыть в контейнере" else "Новая вкладка",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(horizontal = 4.dp)
-            )
-            if (!containersOnly) {
-                RufoxSegmentedGroup {
-                    RufoxSegmentedRow(
-                        title = "Обычная вкладка",
-                        subtitle = "Стандартный профиль браузера",
-                        shape = RufoxShapes.segmented(0, 2),
-                        hapticsEnabled = hapticsEnabled,
-                        leadingContent = {
-                            RufoxTabCountIcon(
-                                count = normalTabCount,
-                                tint = MaterialTheme.colorScheme.primary,
-                                size = 19.dp
-                            )
-                        },
-                        onClick = { onSelectMode(false, null) }
-                    )
-                    RufoxSegmentedRow(
-                        title = "Инкогнито",
-                        subtitle = "Без истории и сохранения cookie",
-                        shape = RufoxShapes.segmented(1, 2),
-                        icon = RufoxIcons.IncognitoMask,
-                        hapticsEnabled = hapticsEnabled,
-                        onClick = { onSelectMode(true, null) }
-                    )
+            AnimatedContent(
+                targetState = activePage to viewMode,
+                transitionSpec = {
+                    val (prevPage, _) = initialState
+                    val (nextPage, _) = targetState
+                    if (prevPage != nextPage) {
+                        RufoxMotion.sharedAxisX(forward = nextPage.ordinal > prevPage.ordinal)
+                    } else {
+                        RufoxMotion.fadeThrough()
+                    }
+                },
+                modifier = Modifier.weight(1f),
+                label = "rufoxTabsPageTransition"
+            ) { (page, mode) ->
+                val currentTabs = when (page) {
+                    TabsPage.NORMAL -> normalTabs
+                    TabsPage.INCOGNITO -> incognitoTabs
+                    TabsPage.CONTAINERS -> containerTabs
                 }
-            }
-            if (containers.isNotEmpty()) {
-                RufoxSegmentedGroup {
-                    containers.forEachIndexed { idx, container ->
-                        val c = Color(container.colorArgb)
-                        val count = tabs.count { !it.isPrivate && it.contextId == container.id }
-                        RufoxSegmentedRow(
-                            title = container.name,
-                            subtitle = if (count > 0) "Открыто вкладок: $count" else null,
-                            shape = RufoxShapes.segmented(idx, containers.size),
-                            icon = RufoxIcons.containerIcon(container.iconKey),
-                            iconTint = c,
-                            iconBackground = c.copy(alpha = 0.16f),
-                            hapticsEnabled = hapticsEnabled,
-                            onClick = { onSelectMode(false, container.id) }
-                        )
+                val currentGroups = groups.filter { g ->
+                    when (page) {
+                        TabsPage.NORMAL -> !g.isPrivate && g.contextId == null
+                        TabsPage.INCOGNITO -> g.isPrivate
+                        TabsPage.CONTAINERS -> !g.isPrivate && g.contextId != null
                     }
                 }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun TabManagementDialogs(
-    renamingGroup: RufoxTabGroup?,
-    managingTab: RufoxTab?,
-    availableGroups: List<RufoxTabGroup>,
-    hapticsEnabled: Boolean,
-    onDismissRename: () -> Unit,
-    onConfirmRename: (String, String) -> Unit,
-    onDismissTab: () -> Unit,
-    onCreateGroupForTab: (String) -> Unit,
-    onMoveTabToGroup: (String, String?) -> Unit,
-    onCopyTabUrl: (String) -> Unit,
-    onShareTabUrl: (String) -> Unit,
-    onCloseTab: (String) -> Unit
-) {
-    val ext = LocalRufoxColors.current
-    renamingGroup?.let { target ->
-        var text by remember(target.id) { mutableStateOf(target.title) }
-        AlertDialog(
-            onDismissRequest = onDismissRename,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
-            title = { Text("Переименовать группу", style = MaterialTheme.typography.titleMedium) },
-            text = {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                TabsCollectionList(
+                    pageTabs = currentTabs,
+                    pageGroups = currentGroups,
+                    containers = containers,
+                    activeTabId = activeTabId,
+                    viewMode = mode,
+                    hapticsEnabled = hapticsEnabled,
+                    onSelectTab = onSelectTab,
+                    onOpenTabMenu = { managingTab = it },
+                    onCloseTab = onCloseTab,
+                    onReorderTab = onReorderTab,
+                    onMoveTabToGroup = onMoveTabToGroup,
+                    onCreateGroupFromTabs = onCreateGroupFromTabs,
+                    onCreateTabInGroup = onCreateTabInGroup,
+                    onToggleGroupCollapse = onToggleGroupCollapse,
+                    onOpenGroupMenu = { grp -> menuGroup = grp },
+                    modifier = Modifier.fillMaxSize()
                 )
-            },
-            dismissButton = { RufoxPillButton(text = "Отмена", primary = false, onClick = onDismissRename) },
-            confirmButton = { RufoxPillButton(text = "Сохранить") { onConfirmRename(target.id, text) } }
-        )
-    }
+            }
 
-    managingTab?.let { tab ->
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        val otherGroups = availableGroups.filter { it.id != tab.groupId }
-        val host = RufoxUrlResolver.extractHost(tab.url).ifEmpty { tab.url }
-        val groupActions = buildList<Triple<String, androidx.compose.ui.graphics.vector.ImageVector, () -> Unit>> {
-            if (tab.groupId == null) {
-                add(Triple("Создать новую группу", Icons.Rounded.CreateNewFolder) { onCreateGroupForTab(tab.id) })
-            } else {
-                add(Triple("Убрать из группы", Icons.Rounded.FolderOff) { onMoveTabToGroup(tab.id, null) })
-            }
-            otherGroups.forEach { grp ->
-                add(Triple("В группу «${grp.title}»", Icons.Rounded.Folder) { onMoveTabToGroup(tab.id, grp.id) })
-            }
-        }
-        ModalBottomSheet(
-            onDismissRequest = onDismissTab,
-            sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-            shape = RufoxShapes.SheetCompact
-        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RufoxCircleButton(
+                        icon = if (viewMode == TabsViewMode.LIST) Icons.Rounded.GridView else Icons.Rounded.ViewAgenda,
+                        contentDescription = "Переключить вид",
+                        hapticsEnabled = hapticsEnabled,
+                        onClick = onToggleViewMode
+                    )
+                    RufoxCircleButton(
+                        icon = Icons.Rounded.CreateNewFolder,
+                        contentDescription = "Создать группу",
+                        hapticsEnabled = hapticsEnabled,
+                        onClick = onCreateGroup
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(MaterialTheme.colorScheme.primary)
+                            .combinedClickable(
+                                onClick = {
+                                    RufoxHaptics.confirm(view, hapticsEnabled)
+                                    when (activePage) {
+                                        TabsPage.NORMAL -> onCreateTab(false, null)
+                                        TabsPage.INCOGNITO -> onCreateTab(true, null)
+                                        TabsPage.CONTAINERS -> {
+                                            if (containers.size > 1) {
+                                                showContainerPicker = true
+                                            } else {
+                                                onCreateTab(false, containers.firstOrNull()?.id)
+                                            }
+                                        }
+                                    }
+                                },
+                                onLongClick = {
+                                    RufoxHaptics.longPress(view, hapticsEnabled)
+                                    showModePicker = true
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "Новая вкладка",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
+                        .height(52.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    PageSwitcherPill(
+                        selected = activePage == TabsPage.NORMAL,
+                        onClick = {
+                            RufoxHaptics.tap(view, hapticsEnabled)
+                            onSelectPage(TabsPage.NORMAL)
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { fg ->
+                        RufoxTabCountIcon(count = normalTabs.size, tint = fg, size = 21.dp)
+                    }
+                    PageSwitcherPill(
+                        selected = activePage == TabsPage.INCOGNITO,
+                        onClick = {
+                            RufoxHaptics.tap(view, hapticsEnabled)
+                            onSelectPage(TabsPage.INCOGNITO)
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { fg ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = RufoxIcons.IncognitoMask,
+                                contentDescription = "Инкогнито",
+                                tint = fg,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            if (incognitoTabs.isNotEmpty()) {
+                                Text(
+                                    text = incognitoTabs.size.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = fg
+                                )
+                            }
+                        }
+                    }
+                    PageSwitcherPill(
+                        selected = activePage == TabsPage.CONTAINERS,
+                        onClick = {
+                            RufoxHaptics.tap(view, hapticsEnabled)
+                            onSelectPage(TabsPage.CONTAINERS)
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { fg ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = RufoxIcons.Container,
+                                contentDescription = "Контейнеры",
+                                tint = fg,
+                                modifier = Modifier.size(21.dp)
+                            )
+                            if (containerTabs.isNotEmpty()) {
+                                Text(
+                                    text = containerTabs.size.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = fg
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        UndoClosedTabBanner(
+            snapshot = lastClosedTab,
+            hapticsEnabled = hapticsEnabled,
+            onUndo = onUndoCloseTab,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 142.dp)
+        )
+
+        val liveMenuGroup = menuGroup?.let { target -> groups.firstOrNull { it.id == target.id } }
+        RufoxFloatingMenuOverlay(
+            visible = liveMenuGroup != null,
+            alignment = Alignment.Center,
+            bottomPadding = 24.dp,
+            onDismiss = { menuGroup = null }
+        ) {
+            if (liveMenuGroup != null) {
+                Text(
+                    text = liveMenuGroup.title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RufoxDefaults.groupPalette.forEach { swatchArgb ->
+                        val selected = liveMenuGroup.colorArgb == swatchArgb
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(Color(swatchArgb))
+                                .clickable {
+                                    RufoxHaptics.tap(view, hapticsEnabled)
+                                    onRecolorGroup(liveMenuGroup.id, swatchArgb)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = Color.Black,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                RufoxFloatingMenuRow(
+                    title = "Новая вкладка в группе",
+                    icon = Icons.Rounded.Add,
+                    hapticsEnabled = hapticsEnabled,
+                    onClick = {
+                        menuGroup = null
+                        onCreateTabInGroup(liveMenuGroup.id)
+                    }
+                )
+                RufoxFloatingMenuRow(
+                    title = "Переименовать",
+                    icon = Icons.Rounded.Edit,
+                    hapticsEnabled = hapticsEnabled,
+                    onClick = {
+                        menuGroup = null
+                        renamingGroup = liveMenuGroup
+                    }
+                )
+                RufoxFloatingMenuRow(
+                    title = "Расформировать группу",
+                    icon = Icons.Rounded.FolderOff,
+                    hapticsEnabled = hapticsEnabled,
+                    onClick = {
+                        menuGroup = null
+                        onUngroup(liveMenuGroup.id)
+                    }
+                )
+                RufoxFloatingMenuRow(
+                    title = "Удалить группу и вкладки",
+                    icon = Icons.Rounded.DeleteOutline,
+                    danger = true,
+                    hapticsEnabled = hapticsEnabled,
+                    onClick = {
+                        menuGroup = null
+                        onDeleteGroup(liveMenuGroup.id)
+                    }
+                )
+            }
+        }
+
+        RufoxFloatingMenuOverlay(
+            visible = showContainerPicker || showModePicker,
+            alignment = Alignment.BottomEnd,
+            bottomPadding = 136.dp,
+            onDismiss = {
+                showContainerPicker = false
+                showModePicker = false
+            }
+        ) {
+            val containersOnly = showContainerPicker && !showModePicker
+            Text(
+                text = if (containersOnly) "Открыть в контейнере" else "Новая вкладка",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+            if (!containersOnly) {
+                RufoxFloatingMenuRow(
+                    title = "Обычная вкладка",
+                    leadingContent = {
+                        RufoxTabCountIcon(
+                            count = normalTabs.size,
+                            tint = MaterialTheme.colorScheme.primary,
+                            size = 18.dp
+                        )
+                    },
+                    hapticsEnabled = hapticsEnabled,
+                    onClick = {
+                        showContainerPicker = false
+                        showModePicker = false
+                        onCreateTab(false, null)
+                    }
+                )
+                RufoxFloatingMenuRow(
+                    title = "Инкогнито",
+                    icon = RufoxIcons.IncognitoMask,
+                    hapticsEnabled = hapticsEnabled,
+                    onClick = {
+                        showContainerPicker = false
+                        showModePicker = false
+                        onCreateTab(true, null)
+                    }
+                )
+            }
+            containers.forEach { container ->
+                val c = Color(container.colorArgb)
+                val count = tabs.count { !it.isPrivate && it.contextId == container.id }
+                RufoxFloatingMenuRow(
+                    title = container.name,
+                    subtitle = if (count > 0) "Открыто: $count" else null,
+                    icon = RufoxIcons.containerIcon(container.iconKey),
+                    iconTint = c,
+                    hapticsEnabled = hapticsEnabled,
+                    onClick = {
+                        showContainerPicker = false
+                        showModePicker = false
+                        onCreateTab(false, container.id)
+                    }
+                )
+            }
+        }
+
+        val currentManagingTab = managingTab
+        RufoxFloatingMenuOverlay(
+            visible = currentManagingTab != null,
+            alignment = Alignment.Center,
+            bottomPadding = 24.dp,
+            onDismiss = { managingTab = null }
+        ) {
+            if (currentManagingTab != null) {
+                val otherGroups = pageGroups.filter { it.id != currentManagingTab.groupId }
+                val host = RufoxUrlResolver.extractHost(currentManagingTab.url).ifEmpty { currentManagingTab.url }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     RufoxFaviconIcon(
-                        url = tab.url,
-                        fallbackText = tab.title.take(2),
-                        fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        size = 30.dp,
+                        url = currentManagingTab.url,
+                        fallbackText = currentManagingTab.title.take(2),
+                        fallbackColor = MaterialTheme.colorScheme.surfaceContainer,
+                        size = 28.dp,
                         cornerRadius = 8.dp
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = tab.title,
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            text = currentManagingTab.title,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -890,42 +558,152 @@ private fun TabManagementDialogs(
                         )
                     }
                 }
-                if (groupActions.isNotEmpty()) {
-                    RufoxSegmentedGroup {
-                        groupActions.forEachIndexed { idx, (label, icon, fn) ->
-                            RufoxSegmentedRow(
-                                title = label,
-                                icon = icon,
-                                shape = RufoxShapes.segmented(idx, groupActions.size),
-                                hapticsEnabled = hapticsEnabled,
-                                onClick = fn
-                            )
+                if (currentManagingTab.groupId == null) {
+                    RufoxFloatingMenuRow(
+                        title = "Создать новую группу",
+                        icon = Icons.Rounded.CreateNewFolder,
+                        hapticsEnabled = hapticsEnabled,
+                        onClick = {
+                            managingTab = null
+                            onCreateGroupForTab(currentManagingTab.id)
                         }
-                    }
+                    )
+                } else {
+                    RufoxFloatingMenuRow(
+                        title = "Убрать из группы",
+                        icon = Icons.Rounded.FolderOff,
+                        hapticsEnabled = hapticsEnabled,
+                        onClick = {
+                            managingTab = null
+                            onMoveTabToGroup(currentManagingTab.id, null)
+                        }
+                    )
                 }
-                RufoxSegmentedGroup {
-                    RufoxSegmentedRow(
-                        title = "Копировать ссылку",
-                        icon = Icons.Rounded.ContentCopy,
-                        shape = RufoxShapes.segmented(0, 3),
+                otherGroups.forEach { grp ->
+                    RufoxFloatingMenuRow(
+                        title = "В группу «${grp.title}»",
+                        icon = Icons.Rounded.Folder,
+                        iconTint = Color(grp.colorArgb),
                         hapticsEnabled = hapticsEnabled,
-                        onClick = { onCopyTabUrl(tab.url) }
+                        onClick = {
+                            managingTab = null
+                            onMoveTabToGroup(currentManagingTab.id, grp.id)
+                        }
                     )
-                    RufoxSegmentedRow(
-                        title = "Поделиться",
-                        icon = Icons.Rounded.Share,
-                        shape = RufoxShapes.segmented(1, 3),
-                        hapticsEnabled = hapticsEnabled,
-                        onClick = { onShareTabUrl(tab.url) }
+                }
+                RufoxFloatingMenuRow(
+                    title = "Копировать ссылку",
+                    icon = Icons.Rounded.ContentCopy,
+                    hapticsEnabled = hapticsEnabled,
+                    onClick = {
+                        managingTab = null
+                        onCopyTabUrl(currentManagingTab.url)
+                    }
+                )
+                RufoxFloatingMenuRow(
+                    title = "Поделиться",
+                    icon = Icons.Rounded.Share,
+                    hapticsEnabled = hapticsEnabled,
+                    onClick = {
+                        managingTab = null
+                        onShareTabUrl(currentManagingTab.url)
+                    }
+                )
+                RufoxFloatingMenuRow(
+                    title = "Закрыть вкладку",
+                    icon = Icons.Rounded.DeleteOutline,
+                    danger = true,
+                    hapticsEnabled = hapticsEnabled,
+                    onClick = {
+                        managingTab = null
+                        onCloseTab(currentManagingTab.id)
+                    }
+                )
+            }
+        }
+    }
+
+    renamingGroup?.let { target ->
+        var text by remember(target.id) { mutableStateOf(target.title) }
+        AlertDialog(
+            onDismissRequest = { renamingGroup = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RufoxShapes.Dialog,
+            title = { Text("Переименовать группу", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            dismissButton = { RufoxPillButton(text = "Отмена", primary = false) { renamingGroup = null } },
+            confirmButton = {
+                RufoxPillButton(text = "Сохранить") {
+                    onRenameGroup(target.id, text)
+                    renamingGroup = null
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun UndoClosedTabBanner(
+    snapshot: ClosedTabSnapshot?,
+    hapticsEnabled: Boolean,
+    onUndo: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val view = LocalView.current
+    AnimatedVisibility(
+        visible = snapshot != null,
+        enter = slideInVertically(RufoxMotion.fastSpatialSpec()) { it } + fadeIn(RufoxMotion.effectsSpec(150)),
+        exit = slideOutVertically(RufoxMotion.effectsSpec(130)) { it } + fadeOut(RufoxMotion.effectsSpec(110)),
+        modifier = modifier
+    ) {
+        val current = snapshot ?: return@AnimatedVisibility
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shadowElevation = 8.dp
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Закрыта: ${current.tab.title}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary)
+                        .clickable {
+                            RufoxHaptics.confirm(view, hapticsEnabled)
+                            onUndo()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Undo,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(15.dp)
                     )
-                    RufoxSegmentedRow(
-                        title = "Закрыть вкладку",
-                        icon = Icons.Rounded.DeleteOutline,
-                        iconTint = MaterialTheme.colorScheme.error,
-                        iconBackground = ext.dangerSoft,
-                        shape = RufoxShapes.segmented(2, 3),
-                        hapticsEnabled = hapticsEnabled,
-                        onClick = { onCloseTab(tab.id) }
+                    Text(
+                        text = "Вернуть",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onPrimary
                     )
                 }
             }
@@ -940,18 +718,16 @@ private fun TabsCollectionList(
     containers: List<RufoxContainer>,
     activeTabId: String?,
     viewMode: TabsViewMode,
-    expandedMenuGroupId: String?,
     hapticsEnabled: Boolean,
     onSelectTab: (String) -> Unit,
     onOpenTabMenu: (RufoxTab) -> Unit,
     onCloseTab: (String) -> Unit,
     onReorderTab: (draggedTabId: String, targetTabId: String, insertAfter: Boolean) -> Unit,
     onMoveTabToGroup: (tabId: String, groupId: String?) -> Unit,
+    onCreateGroupFromTabs: (draggedTabId: String, targetTabId: String) -> Unit,
+    onCreateTabInGroup: (groupId: String) -> Unit,
     onToggleGroupCollapse: (String) -> Unit,
-    onToggleGroupMenu: (String) -> Unit,
-    onRequestRenameGroup: (RufoxTabGroup) -> Unit,
-    onUngroup: (String) -> Unit,
-    onDeleteGroup: (String) -> Unit,
+    onOpenGroupMenu: (RufoxTabGroup) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val view = LocalView.current
@@ -959,14 +735,16 @@ private fun TabsCollectionList(
     val density = LocalDensity.current
     val touchSlop = LocalViewConfiguration.current.touchSlop
     val dragThresholdPx = with(density) { 12.dp.toPx() }
+    val swipeCloseThresholdPx = with(density) { 92.dp.toPx() }
     val ungrouped = remember(pageTabs) { pageTabs.filter { it.groupId == null } }
+    val groupedTabIds = remember(pageTabs) { pageTabs.filter { it.groupId != null }.map { it.id }.toSet() }
 
     var closingTabIds by remember { mutableStateOf(setOf<String>()) }
     fun requestCloseTabAnimated(tabId: String) {
         if (tabId in closingTabIds) return
         closingTabIds = closingTabIds + tabId
         scope.launch {
-            delay(210L)
+            delay(200L)
             onCloseTab(tabId)
             closingTabIds = closingTabIds - tabId
         }
@@ -977,10 +755,12 @@ private fun TabsCollectionList(
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var dragMovedFar by remember { mutableStateOf(false) }
     var hoverGroupId by remember { mutableStateOf<String?>(null) }
+    var hoverMergeTabId by remember { mutableStateOf<String?>(null) }
     var hoverTabInsert by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
 
     fun updateTabHover(sourceTabId: String, centerY: Float) {
         var matchedGroup: String? = null
+        var matchedMergeTab: String? = null
         var matchedTab: Pair<String, Boolean>? = null
         for ((key, rect) in itemBounds) {
             if (key.startsWith("grphead_") && centerY in rect.top..rect.bottom) {
@@ -993,13 +773,26 @@ private fun TabsCollectionList(
                 if (key.startsWith("tab_")) {
                     val tid = key.removePrefix("tab_")
                     if (tid != sourceTabId && centerY in rect.top..rect.bottom) {
-                        matchedTab = tid to (centerY >= rect.center.y)
+                        val isTargetUngrouped = tid !in groupedTabIds
+                        val edgeY = rect.height * 0.26f
+                        val inCenterZone = centerY in (rect.top + edgeY)..(rect.bottom - edgeY)
+                        if (isTargetUngrouped && inCenterZone) {
+                            matchedMergeTab = tid
+                        } else {
+                            matchedTab = tid to (centerY >= rect.center.y)
+                        }
                         break
                     }
                 }
             }
         }
+        val prevMerge = hoverGroupId ?: hoverMergeTabId
+        val nextMerge = matchedGroup ?: matchedMergeTab
+        if (nextMerge != null && nextMerge != prevMerge) {
+            RufoxHaptics.tap(view, hapticsEnabled)
+        }
         hoverGroupId = matchedGroup
+        hoverMergeTabId = matchedMergeTab
         hoverTabInsert = matchedTab
     }
 
@@ -1008,6 +801,7 @@ private fun TabsCollectionList(
         dragOffsetY = 0f
         dragMovedFar = false
         hoverGroupId = null
+        hoverMergeTabId = null
         hoverTabInsert = null
     }
 
@@ -1025,12 +819,12 @@ private fun TabsCollectionList(
                     tabs = groupTabs,
                     activeTabId = activeTabId,
                     viewMode = viewMode,
-                    menuOpen = expandedMenuGroupId == group.id,
                     highlighted = isGroupDropTarget,
                     draggedTabId = draggedTabId,
                     dragOffsetY = dragOffsetY,
                     hoverTabInsert = hoverTabInsert,
                     closingTabIds = closingTabIds,
+                    swipeCloseThresholdPx = swipeCloseThresholdPx,
                     hapticsEnabled = hapticsEnabled,
                     onHeaderPositioned = { rect -> itemBounds["grphead_${group.id}"] = rect },
                     onTabPositioned = { tid, rect ->
@@ -1055,16 +849,18 @@ private fun TabsCollectionList(
                     onTabDragEnd = { tab, finished ->
                         val moved = dragMovedFar
                         val grpTarget = hoverGroupId
+                        val mergeTarget = hoverMergeTabId
                         val tabTarget = hoverTabInsert
                         clearDrag()
-                        if (!finished) {
-                            return@TabGroupBlock
-                        }
+                        if (!finished) return@TabGroupBlock
                         if (!moved) {
                             onOpenTabMenu(tab)
                         } else if (grpTarget != null) {
                             RufoxHaptics.confirm(view, hapticsEnabled)
                             onMoveTabToGroup(tab.id, grpTarget)
+                        } else if (mergeTarget != null) {
+                            RufoxHaptics.confirm(view, hapticsEnabled)
+                            onCreateGroupFromTabs(tab.id, mergeTarget)
                         } else if (tabTarget != null) {
                             RufoxHaptics.confirm(view, hapticsEnabled)
                             onReorderTab(tab.id, tabTarget.first, tabTarget.second)
@@ -1073,11 +869,9 @@ private fun TabsCollectionList(
                     onOpenTabMenu = onOpenTabMenu,
                     onSelectTab = onSelectTab,
                     onCloseTab = { requestCloseTabAnimated(it) },
+                    onAddTabInGroup = { onCreateTabInGroup(group.id) },
                     onToggleCollapse = { onToggleGroupCollapse(group.id) },
-                    onToggleMenu = { onToggleGroupMenu(group.id) },
-                    onRename = { onRequestRenameGroup(group) },
-                    onUngroup = { onUngroup(group.id) },
-                    onDelete = { onDeleteGroup(group.id) }
+                    onOpenGroupMenu = { onOpenGroupMenu(group) }
                 )
             }
         }
@@ -1086,7 +880,11 @@ private fun TabsCollectionList(
             items(ungrouped, key = { "tab_${it.id}" }) { tab ->
                 val containerBadge = containers.firstOrNull { it.id == tab.contextId }?.name
                 val isDragged = draggedTabId == tab.id
+                val isMergeTarget = hoverMergeTabId == tab.id
                 val insertTarget = hoverTabInsert?.takeIf { it.first == tab.id }
+                val swipeOffsetX = remember(tab.id) { Animatable(0f) }
+                var swipeDetentCrossed by remember(tab.id) { mutableStateOf(false) }
+
                 Box(
                     modifier = Modifier
                         .animateItem()
@@ -1095,19 +893,53 @@ private fun TabsCollectionList(
                             if (!isDragged) itemBounds["tab_${tab.id}"] = coords.boundsInRoot()
                         }
                         .graphicsLayer {
+                            val sx = swipeOffsetX.value
                             if (isDragged) {
                                 translationY = dragOffsetY
                                 scaleX = 1.03f
                                 scaleY = 1.03f
                                 alpha = 0.94f
+                            } else if (isMergeTarget) {
+                                scaleX = 1.03f
+                                scaleY = 1.03f
+                            } else if (abs(sx) > 0.5f) {
+                                translationX = sx
+                                alpha = (1f - abs(sx) / (swipeCloseThresholdPx * 2.2f)).coerceIn(0.35f, 1f)
                             }
                         }
                         .pointerInput(tab.id, pageTabs, pageGroups, hapticsEnabled) {
-                            detectTabRowTapOrDrag(
+                            detectTabRowGesture(
                                 touchSlop = touchSlop,
                                 onTap = {
                                     RufoxHaptics.tap(view, hapticsEnabled)
                                     onSelectTab(tab.id)
+                                },
+                                onHorizontalSwipeDelta = { dx ->
+                                    val next = swipeOffsetX.value + dx
+                                    val crossed = abs(next) >= swipeCloseThresholdPx
+                                    if (crossed && !swipeDetentCrossed) {
+                                        swipeDetentCrossed = true
+                                        RufoxHaptics.tap(view, hapticsEnabled)
+                                    } else if (!crossed && swipeDetentCrossed) {
+                                        swipeDetentCrossed = false
+                                    }
+                                    scope.launch { swipeOffsetX.snapTo(next) }
+                                },
+                                onHorizontalSwipeEnd = {
+                                    val finalX = swipeOffsetX.value
+                                    swipeDetentCrossed = false
+                                    if (abs(finalX) >= swipeCloseThresholdPx) {
+                                        RufoxHaptics.confirm(view, hapticsEnabled)
+                                        scope.launch {
+                                            val exitTarget = if (finalX > 0f) swipeCloseThresholdPx * 3.2f else -swipeCloseThresholdPx * 3.2f
+                                            swipeOffsetX.animateTo(exitTarget, RufoxMotion.effectsSpec(140))
+                                            requestCloseTabAnimated(tab.id)
+                                        }
+                                    } else {
+                                        scope.launch {
+                                            swipeOffsetX.animateTo(0f, RufoxMotion.fastSpatialSpec())
+                                        }
+                                    }
                                 },
                                 onLongPressStart = {
                                     RufoxHaptics.longPress(view, hapticsEnabled)
@@ -1128,14 +960,18 @@ private fun TabsCollectionList(
                                 onLongPressEnd = { finished ->
                                     val moved = dragMovedFar
                                     val grpTarget = hoverGroupId
+                                    val mergeTarget = hoverMergeTabId
                                     val tabTarget = hoverTabInsert
                                     clearDrag()
-                                    if (!finished) return@detectTabRowTapOrDrag
+                                    if (!finished) return@detectTabRowGesture
                                     if (!moved) {
                                         onOpenTabMenu(tab)
                                     } else if (grpTarget != null) {
                                         RufoxHaptics.confirm(view, hapticsEnabled)
                                         onMoveTabToGroup(tab.id, grpTarget)
+                                    } else if (mergeTarget != null) {
+                                        RufoxHaptics.confirm(view, hapticsEnabled)
+                                        onCreateGroupFromTabs(tab.id, mergeTarget)
                                     } else if (tabTarget != null) {
                                         RufoxHaptics.confirm(view, hapticsEnabled)
                                         onReorderTab(tab.id, tabTarget.first, tabTarget.second)
@@ -1152,6 +988,7 @@ private fun TabsCollectionList(
                             TabRowItem(
                                 tab = tab,
                                 active = tab.id == activeTabId,
+                                mergeHighlighted = isMergeTarget,
                                 containerLabel = containerBadge,
                                 shape = RoundedCornerShape(14.dp),
                                 hapticsEnabled = hapticsEnabled,
@@ -1208,9 +1045,11 @@ private fun CollapsingTabSlot(
     }
 }
 
-private suspend fun PointerInputScope.detectTabRowTapOrDrag(
+private suspend fun PointerInputScope.detectTabRowGesture(
     touchSlop: Float,
     onTap: () -> Unit,
+    onHorizontalSwipeDelta: (Float) -> Unit,
+    onHorizontalSwipeEnd: () -> Unit,
     onLongPressStart: () -> Unit,
     onDragDeltaY: (Float) -> Unit,
     onLongPressEnd: (finished: Boolean) -> Unit
@@ -1221,6 +1060,7 @@ private suspend fun PointerInputScope.detectTabRowTapOrDrag(
         val downPos = down.position
         var tapped = false
         var aborted = false
+        var horizontalSwiping = false
 
         val waitOutcome = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
             while (true) {
@@ -1237,7 +1077,19 @@ private suspend fun PointerInputScope.detectTabRowTapOrDrag(
                     }
                     return@withTimeoutOrNull false
                 }
-                if (change.isConsumed || (change.position - downPos).getDistance() > touchSlop) {
+                val dx = change.position.x - downPos.x
+                val dy = change.position.y - downPos.y
+                if (change.isConsumed) {
+                    aborted = true
+                    return@withTimeoutOrNull false
+                }
+                if (abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.35f) {
+                    horizontalSwiping = true
+                    change.consume()
+                    onHorizontalSwipeDelta(dx)
+                    return@withTimeoutOrNull false
+                }
+                if (abs(dy) > touchSlop) {
                     aborted = true
                     return@withTimeoutOrNull false
                 }
@@ -1246,6 +1098,18 @@ private suspend fun PointerInputScope.detectTabRowTapOrDrag(
 
         if (tapped) {
             onTap()
+            return@awaitEachGesture
+        }
+        if (horizontalSwiping) {
+            try {
+                drag(down.id) { change ->
+                    val dx = change.positionChange().x
+                    change.consume()
+                    onHorizontalSwipeDelta(dx)
+                }
+            } finally {
+                onHorizontalSwipeEnd()
+            }
             return@awaitEachGesture
         }
         if (aborted || waitOutcome != null) {
@@ -1284,12 +1148,12 @@ private fun TabGroupBlock(
     tabs: List<RufoxTab>,
     activeTabId: String?,
     viewMode: TabsViewMode,
-    menuOpen: Boolean,
     highlighted: Boolean,
     draggedTabId: String?,
     dragOffsetY: Float,
     hoverTabInsert: Pair<String, Boolean>?,
     closingTabIds: Set<String>,
+    swipeCloseThresholdPx: Float,
     hapticsEnabled: Boolean,
     onHeaderPositioned: (Rect) -> Unit,
     onTabPositioned: (String, Rect) -> Unit,
@@ -1299,12 +1163,11 @@ private fun TabGroupBlock(
     onOpenTabMenu: (RufoxTab) -> Unit,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
+    onAddTabInGroup: () -> Unit,
     onToggleCollapse: () -> Unit,
-    onToggleMenu: () -> Unit,
-    onRename: () -> Unit,
-    onUngroup: () -> Unit,
-    onDelete: () -> Unit
+    onOpenGroupMenu: () -> Unit
 ) {
+    val groupScope = rememberCoroutineScope()
     val borderMod = if (highlighted) {
         Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(18.dp))
     } else {
@@ -1335,7 +1198,7 @@ private fun TabGroupBlock(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(8.dp)
+                        .size(9.dp)
                         .clip(CircleShape)
                         .background(Color(group.colorArgb))
                 )
@@ -1357,7 +1220,21 @@ private fun TabGroupBlock(
                 animationSpec = RufoxMotion.spatialSpec(),
                 label = "groupChevronAngle"
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onAddTabInGroup),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Новая вкладка в группе",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
                     contentDescription = null,
@@ -1368,9 +1245,9 @@ private fun TabGroupBlock(
                 )
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
+                        .size(30.dp)
                         .clip(CircleShape)
-                        .clickable(onClick = onToggleMenu),
+                        .clickable(onClick = onOpenGroupMenu),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -1380,18 +1257,6 @@ private fun TabGroupBlock(
                         modifier = Modifier.size(18.dp)
                     )
                 }
-            }
-        }
-
-        AnimatedVisibility(
-            visible = menuOpen,
-            enter = expandVertically(RufoxMotion.spatialSpec()) + fadeIn(RufoxMotion.effectsSpec(140)),
-            exit = shrinkVertically(RufoxMotion.effectsSpec(150)) + fadeOut(RufoxMotion.effectsSpec(110))
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                RufoxPillButton(text = "Имя", primary = false, hapticsEnabled = hapticsEnabled, onClick = onRename)
-                RufoxPillButton(text = "Расформировать", primary = false, hapticsEnabled = hapticsEnabled, onClick = onUngroup)
-                RufoxPillButton(text = "Удалить", primary = false, danger = true, hapticsEnabled = hapticsEnabled, onClick = onDelete)
             }
         }
 
@@ -1407,24 +1272,58 @@ private fun TabGroupBlock(
                     tabs.forEachIndexed { idx, tab ->
                         val isDragged = draggedTabId == tab.id
                         val insertTarget = hoverTabInsert?.takeIf { it.first == tab.id }
+                        val swipeOffsetX = remember(tab.id) { Animatable(0f) }
+                        var swipeDetentCrossed by remember(tab.id) { mutableStateOf(false) }
+
                         Box(
                             modifier = Modifier
                                 .zIndex(if (isDragged) 10f else 0f)
                                 .onGloballyPositioned { onTabPositioned(tab.id, it.boundsInRoot()) }
                                 .graphicsLayer {
+                                    val sx = swipeOffsetX.value
                                     if (isDragged) {
                                         translationY = dragOffsetY
                                         scaleX = 1.03f
                                         scaleY = 1.03f
                                         alpha = 0.94f
+                                    } else if (abs(sx) > 0.5f) {
+                                        translationX = sx
+                                        alpha = (1f - abs(sx) / (swipeCloseThresholdPx * 2.2f)).coerceIn(0.35f, 1f)
                                     }
                                 }
                                 .pointerInput(tab.id, tabs, hapticsEnabled) {
-                                    detectTabRowTapOrDrag(
+                                    detectTabRowGesture(
                                         touchSlop = groupTouchSlop,
                                         onTap = {
                                             RufoxHaptics.tap(groupView, hapticsEnabled)
                                             onSelectTab(tab.id)
+                                        },
+                                        onHorizontalSwipeDelta = { dx ->
+                                            val next = swipeOffsetX.value + dx
+                                            val crossed = abs(next) >= swipeCloseThresholdPx
+                                            if (crossed && !swipeDetentCrossed) {
+                                                swipeDetentCrossed = true
+                                                RufoxHaptics.tap(groupView, hapticsEnabled)
+                                            } else if (!crossed && swipeDetentCrossed) {
+                                                swipeDetentCrossed = false
+                                            }
+                                            groupScope.launch { swipeOffsetX.snapTo(next) }
+                                        },
+                                        onHorizontalSwipeEnd = {
+                                            val finalX = swipeOffsetX.value
+                                            swipeDetentCrossed = false
+                                            if (abs(finalX) >= swipeCloseThresholdPx) {
+                                                RufoxHaptics.confirm(groupView, hapticsEnabled)
+                                                groupScope.launch {
+                                                    val exitTarget = if (finalX > 0f) swipeCloseThresholdPx * 3.2f else -swipeCloseThresholdPx * 3.2f
+                                                    swipeOffsetX.animateTo(exitTarget, RufoxMotion.effectsSpec(140))
+                                                    onCloseTab(tab.id)
+                                                }
+                                            } else {
+                                                groupScope.launch {
+                                                    swipeOffsetX.animateTo(0f, RufoxMotion.fastSpatialSpec())
+                                                }
+                                            }
                                         },
                                         onLongPressStart = { onTabDragStart(tab.id) },
                                         onDragDeltaY = { dy -> onTabDrag(tab.id, dy) },
@@ -1440,6 +1339,7 @@ private fun TabGroupBlock(
                                     TabRowItem(
                                         tab = tab,
                                         active = tab.id == activeTabId,
+                                        mergeHighlighted = false,
                                         containerLabel = null,
                                         shape = RufoxShapes.segmented(idx, tabs.size),
                                         hapticsEnabled = hapticsEnabled,
@@ -1491,6 +1391,7 @@ private fun TabGroupBlock(
 private fun TabRowItem(
     tab: RufoxTab,
     active: Boolean,
+    mergeHighlighted: Boolean,
     containerLabel: String?,
     shape: Shape,
     hapticsEnabled: Boolean,
@@ -1501,12 +1402,18 @@ private fun TabRowItem(
     val host = RufoxUrlResolver.extractHost(tab.url).ifEmpty { tab.url }
     val desktopTag = if (tab.isDesktopMode) " · ПК" else ""
     val ctxTag = if (!containerLabel.isNullOrBlank()) " · $containerLabel" else ""
+    val borderMod = if (mergeHighlighted) {
+        Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape)
+    } else {
+        Modifier
+    }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(if (active) ext.primarySoft else MaterialTheme.colorScheme.surfaceContainer)
+            .background(if (active || mergeHighlighted) ext.primarySoft else MaterialTheme.colorScheme.surfaceContainer)
+            .then(borderMod)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1522,14 +1429,14 @@ private fun TabRowItem(
             Text(
                 text = tab.title,
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                color = if (active || mergeHighlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "$host$desktopTag$ctxTag",
+                text = if (mergeHighlighted) "Отпустите, чтобы создать группу" else "$host$desktopTag$ctxTag",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (mergeHighlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1569,7 +1476,7 @@ private fun TabGridCard(
     val host = RufoxUrlResolver.extractHost(tab.url).ifEmpty { tab.url }
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(13.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(if (active) ext.primarySoft else MaterialTheme.colorScheme.surfaceContainer)
             .combinedClickable(
                 onClick = {
@@ -1581,17 +1488,24 @@ private fun TabGridCard(
                     onLongClick()
                 }
             )
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+            .padding(11.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            RufoxFaviconIcon(
+                url = tab.url,
+                fallbackText = tab.title.take(2),
+                fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                size = 22.dp,
+                cornerRadius = 6.dp
+            )
             Text(
                 text = tab.title,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

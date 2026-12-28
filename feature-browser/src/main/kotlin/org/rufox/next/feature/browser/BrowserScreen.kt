@@ -7,14 +7,17 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,8 +35,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -44,7 +48,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Refresh
@@ -89,6 +92,7 @@ import kotlinx.coroutines.launch
 import org.mozilla.geckoview.GeckoSession
 import org.rufox.next.core.design.LocalRufoxColors
 import org.rufox.next.core.design.RufoxAnimatedDownloadIcon
+import org.rufox.next.core.design.RufoxFaviconIcon
 import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.design.RufoxIcons
 import org.rufox.next.core.design.RufoxMotion
@@ -99,6 +103,7 @@ import org.rufox.next.core.gecko.RufoxGeckoSurface
 import org.rufox.next.core.model.PageTranslationState
 import org.rufox.next.core.model.RufoxContainer
 import org.rufox.next.core.model.RufoxTab
+import org.rufox.next.core.model.RufoxTabGroup
 import org.rufox.next.core.model.RufoxUrlResolver
 import org.rufox.next.core.model.TabSwipeOutcome
 import kotlin.math.abs
@@ -108,6 +113,8 @@ import kotlin.math.roundToInt
 fun BrowserScreen(
     activeTab: RufoxTab?,
     activeSession: GeckoSession?,
+    activeGroup: RufoxTabGroup? = null,
+    activeGroupTabs: List<RufoxTab> = emptyList(),
     containers: List<RufoxContainer>,
     tabCount: Int,
     swipeEnabled: Boolean,
@@ -146,7 +153,10 @@ fun BrowserScreen(
     onLongPressTabs: () -> Unit = {},
     onOpenMenu: () -> Unit,
     onOpenDownloads: () -> Unit = {},
-    onOpenSideDrawer: () -> Unit,
+    onSelectGroupTab: (String) -> Unit = {},
+    onCloseGroupTab: (String) -> Unit = {},
+    onAddTabToActiveGroup: () -> Unit = {},
+    onOpenActiveGroupMenu: () -> Unit = {},
     onOpenAddressEdit: () -> Unit,
     onLongPressAddressBar: () -> Unit = {},
     onOpenSiteInfo: () -> Unit,
@@ -239,6 +249,16 @@ fun BrowserScreen(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            BrowserTabGroupStrip(
+                group = activeGroup,
+                groupTabs = activeGroupTabs,
+                activeTabId = activeTab?.id,
+                hapticsEnabled = hapticsEnabled,
+                onOpenGroupMenu = onOpenActiveGroupMenu,
+                onSelectTab = onSelectGroupTab,
+                onCloseTab = onCloseGroupTab,
+                onAddTabInGroup = onAddTabToActiveGroup
+            )
             UrlCapsuleWithOutlineProgress(
                 tab = activeTab,
                 container = activeContainer,
@@ -248,7 +268,6 @@ fun BrowserScreen(
                 activeDownloadCount = activeDownloadCount,
                 activeDownloadProgress = activeDownloadProgress,
                 hapticsEnabled = hapticsEnabled,
-                onOpenSideDrawer = onOpenSideDrawer,
                 onOpenSiteInfo = onOpenSiteInfo,
                 onOpenAddressEdit = onOpenAddressEdit,
                 onLongPressAddressBar = onLongPressAddressBar,
@@ -549,6 +568,159 @@ private fun BrowserFindBar(
 }
 
 @Composable
+private fun BrowserTabGroupStrip(
+    group: RufoxTabGroup?,
+    groupTabs: List<RufoxTab>,
+    activeTabId: String?,
+    hapticsEnabled: Boolean,
+    onOpenGroupMenu: () -> Unit,
+    onSelectTab: (String) -> Unit,
+    onCloseTab: (String) -> Unit,
+    onAddTabInGroup: () -> Unit
+) {
+    val view = LocalView.current
+    val ext = LocalRufoxColors.current
+    val visible = group != null && groupTabs.isNotEmpty()
+    AnimatedVisibility(
+        visible = visible,
+        enter = expandVertically(RufoxMotion.fastSpatialSpec()) + fadeIn(RufoxMotion.effectsSpec(140)),
+        exit = shrinkVertically(RufoxMotion.effectsSpec(130)) + fadeOut(RufoxMotion.effectsSpec(100))
+    ) {
+        val currentGroup = group ?: return@AnimatedVisibility
+        val groupColor = Color(currentGroup.colorArgb)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(36.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            val groupChipInteraction = remember { MutableInteractionSource() }
+            Row(
+                modifier = Modifier
+                    .height(32.dp)
+                    .rufoxPressScale(groupChipInteraction, pressedScale = 0.94f)
+                    .clip(CircleShape)
+                    .background(groupColor.copy(alpha = 0.18f))
+                    .clickable(interactionSource = groupChipInteraction, indication = null) {
+                        RufoxHaptics.tap(view, hapticsEnabled)
+                        onOpenGroupMenu()
+                    }
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(groupColor)
+                )
+                Text(
+                    text = currentGroup.title,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 96.dp)
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                groupTabs.forEach { tab ->
+                    val isSelected = tab.id == activeTabId
+                    val pillInteraction = remember { MutableInteractionSource() }
+                    val hostLabel = remember(tab.url, tab.title) {
+                        tab.title.takeIf { it.isNotBlank() && it != "Новая вкладка" }
+                            ?: RufoxUrlResolver.extractHost(tab.url).removePrefix("www.").ifBlank { "Вкладка" }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .height(32.dp)
+                            .rufoxPressScale(pillInteraction, pressedScale = 0.94f)
+                            .clip(CircleShape)
+                            .background(
+                                if (isSelected) ext.primarySoft else MaterialTheme.colorScheme.surfaceContainer
+                            )
+                            .clickable(interactionSource = pillInteraction, indication = null) {
+                                RufoxHaptics.tap(view, hapticsEnabled)
+                                if (!isSelected) {
+                                    onSelectTab(tab.id)
+                                }
+                            }
+                            .padding(horizontal = if (isSelected) 8.dp else 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        RufoxFaviconIcon(
+                            url = tab.url,
+                            fallbackText = hostLabel.take(2),
+                            fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            size = 20.dp,
+                            cornerRadius = 6.dp
+                        )
+                        if (isSelected) {
+                            Text(
+                                text = hostLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 88.dp)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        RufoxHaptics.tap(view, hapticsEnabled)
+                                        onCloseTab(tab.id)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Закрыть вкладку",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            val addInteraction = remember { MutableInteractionSource() }
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .rufoxPressScale(addInteraction, pressedScale = 0.92f)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .clickable(interactionSource = addInteraction, indication = null) {
+                        RufoxHaptics.confirm(view, hapticsEnabled)
+                        onAddTabInGroup()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "Новая вкладка в группе",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun UrlCapsuleWithOutlineProgress(
     tab: RufoxTab?,
     container: RufoxContainer?,
@@ -558,7 +730,6 @@ private fun UrlCapsuleWithOutlineProgress(
     activeDownloadCount: Int,
     activeDownloadProgress: Float?,
     hapticsEnabled: Boolean,
-    onOpenSideDrawer: () -> Unit,
     onOpenSiteInfo: () -> Unit,
     onOpenAddressEdit: () -> Unit,
     onLongPressAddressBar: () -> Unit,
@@ -752,27 +923,31 @@ private fun UrlCapsuleWithOutlineProgress(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            val drawerInteraction = remember { MutableInteractionSource() }
+            val shieldInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .size(34.dp)
-                    .rufoxPressScale(drawerInteraction, pressedScale = 0.94f)
+                    .rufoxPressScale(shieldInteraction, pressedScale = 0.94f)
                     .clip(CircleShape)
                     .background(
                         containerColor?.copy(alpha = 0.22f)
                             ?: MaterialTheme.colorScheme.surfaceContainerHigh
                     )
-                    .clickable(interactionSource = drawerInteraction, indication = null) {
+                    .clickable(interactionSource = shieldInteraction, indication = null) {
                         RufoxHaptics.tap(view, hapticsEnabled)
-                        onOpenSideDrawer()
+                        onOpenSiteInfo()
                     },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Layers,
-                    contentDescription = "Боковая панель вкладок",
-                    tint = containerColor ?: MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(18.dp)
+                    imageVector = if (tab?.isSecure == true) Icons.Rounded.Shield else Icons.Rounded.Lock,
+                    contentDescription = "Сведения о сайте",
+                    tint = when {
+                        tab?.isSecure == false -> ext.warn
+                        containerColor != null -> containerColor
+                        else -> MaterialTheme.colorScheme.onSurface
+                    },
+                    modifier = Modifier.size(17.dp)
                 )
             }
 
@@ -783,24 +958,6 @@ private fun UrlCapsuleWithOutlineProgress(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .clickable {
-                            RufoxHaptics.tap(view, hapticsEnabled)
-                            onOpenSiteInfo()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (tab?.isSecure == true) Icons.Rounded.Shield else Icons.Rounded.Lock,
-                        contentDescription = "Сведения о сайте",
-                        tint = if (tab?.isSecure == true) MaterialTheme.colorScheme.onSurfaceVariant else ext.warn,
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
-                Spacer(Modifier.width(2.dp))
                 Box(
                     modifier = Modifier
                         .weight(1f, fill = false)

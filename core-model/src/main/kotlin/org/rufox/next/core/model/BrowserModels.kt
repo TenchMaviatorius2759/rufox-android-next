@@ -11,7 +11,7 @@ enum class ThemeMode {
 
 @Serializable
 enum class DarkSitesMode(val label: String) {
-    CHROME_LAB("Как в Chrome (CIELAB)"),
+    CHROME_LAB("Argon / Chrome (CIELAB)"),
     DARK_READER("Dark Reader (динамический)")
 }
 
@@ -477,13 +477,21 @@ data class ImportPreviewStats(
     val includesSettings: Boolean
 )
 
+data class ClosedTabSnapshot(
+    val tab: RufoxTab,
+    val group: RufoxTabGroup?,
+    val closedAtMillis: Long
+)
+
 data class ContextMenuData(
     val linkUri: String?,
     val srcUri: String?,
     val title: String?,
     val linkText: String?,
     val isImage: Boolean,
-    val isVideo: Boolean
+    val isVideo: Boolean,
+    val screenX: Int = -1,
+    val screenY: Int = -1
 )
 
 data class InstalledExtensionInfo(

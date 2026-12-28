@@ -2,6 +2,7 @@ package org.rufox.next.feature.browser
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -9,14 +10,19 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,7 +35,6 @@ import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Layers
@@ -43,9 +48,11 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,15 +60,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import org.rufox.next.core.design.LocalRufoxColors
 import org.rufox.next.core.design.RufoxAnimatedDownloadIcon
 import org.rufox.next.core.design.RufoxCircleButton
+import org.rufox.next.core.design.RufoxExtensionIcon
 import org.rufox.next.core.design.RufoxFaviconIcon
+import org.rufox.next.core.design.RufoxFloatingMenuRow
 import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.design.RufoxIcons
 import org.rufox.next.core.design.RufoxMotion
@@ -73,6 +86,7 @@ import org.rufox.next.core.design.RufoxStatusPill
 import org.rufox.next.core.design.RufoxSwitchRow
 import org.rufox.next.core.design.StatusTone
 import org.rufox.next.core.design.rufoxPressScale
+import kotlin.math.roundToInt
 import org.rufox.next.core.model.AutoplayPolicy
 import org.rufox.next.core.model.ContextMenuData
 import org.rufox.next.core.model.InstalledExtensionInfo
@@ -278,11 +292,12 @@ fun RufoxMenuBottomSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Extension,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
+                            RufoxExtensionIcon(
+                                extensionId = extInfo.id,
+                                tabId = activeTab?.id,
+                                size = 18.dp,
+                                cornerRadius = 5.dp,
+                                tint = MaterialTheme.colorScheme.primary
                             )
                             Text(
                                 text = extInfo.name,
@@ -375,7 +390,6 @@ fun RufoxMenuBottomSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RufoxContextMenuSheet(
     data: ContextMenuData,
@@ -390,9 +404,9 @@ fun RufoxContextMenuSheet(
     onCopyUrl: (String) -> Unit,
     onShareUrl: (String) -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val view = LocalView.current
     val ext = LocalRufoxColors.current
+    val density = LocalDensity.current
     val primaryUrl = data.linkUri ?: data.srcUri ?: return
     val linkUri = data.linkUri
     val srcUri = data.srcUri
@@ -406,169 +420,214 @@ fun RufoxContextMenuSheet(
         else -> "Ссылка"
     }
     var urlExpanded by remember(primaryUrl) { mutableStateOf(false) }
+    val enterAnim = remember(primaryUrl) { Animatable(0f) }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        shape = RufoxShapes.SheetCompact,
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 10.dp, bottom = 6.dp)
-                    .size(width = 40.dp, height = 4.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f))
-            )
+    LaunchedEffect(primaryUrl) {
+        RufoxHaptics.longPress(view, hapticsEnabled)
+        enterAnim.animateTo(1f, RufoxMotion.fastSpatialSpec())
+    }
+
+    val rows = remember(linkUri, srcUri, data.isImage, data.isVideo, cleanLinkText, primaryUrl) {
+        buildList<Triple<String, ImageVector, () -> Unit>> {
+            if (linkUri != null) {
+                add(Triple("Открыть в новой вкладке", Icons.AutoMirrored.Rounded.OpenInNew) { onOpenNewTab(linkUri) })
+                add(Triple("Открыть в фоновой вкладке", Icons.Rounded.Layers) { onOpenBackgroundTab(linkUri) })
+                add(Triple("Открыть в Инкогнито", RufoxIcons.IncognitoMask) { onOpenPrivateTab(linkUri) })
+                add(Triple("Открыть в контейнере", RufoxIcons.Container) { onOpenInContainer(linkUri) })
+            }
+            if (srcUri != null && (data.isImage || data.isVideo)) {
+                val mediaOpenLabel = if (data.isVideo) "Открыть видео в новой вкладке" else "Открыть изображение"
+                add(Triple(mediaOpenLabel, if (data.isVideo) Icons.Rounded.PlayArrow else Icons.Rounded.Image) { onOpenNewTab(srcUri) })
+            }
+            if (cleanLinkText != null && cleanLinkText != primaryUrl) {
+                add(Triple("Копировать текст ссылки", Icons.Rounded.ContentCopy) { onCopyText(cleanLinkText) })
+            }
         }
+    }
+
+    val progress = enterAnim.value
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ext.scrim.copy(alpha = 0.44f * progress))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss
+            )
+            .statusBarsPadding()
+            .navigationBarsPadding()
     ) {
+        val maxW = constraints.maxWidth.toFloat()
+        val maxH = constraints.maxHeight.toFloat()
+        val cardWidthPx = with(density) { 304.dp.toPx() }.coerceAtMost(maxW - with(density) { 32.dp.toPx() })
+        val estHeightPx = with(density) { (142 + rows.size * 48).dp.toPx() }
+        val padPx = with(density) { 16.dp.toPx() }
+        val hasTouch = data.screenX > 0 && data.screenY > 0
+        val anchorX = if (hasTouch) data.screenX.toFloat() else maxW * 0.5f
+        val anchorY = if (hasTouch) data.screenY.toFloat() else maxH * 0.52f
+        val leftPx = (anchorX - cardWidthPx * 0.5f).coerceIn(padPx, (maxW - cardWidthPx - padPx).coerceAtLeast(padPx))
+        val preferAbove = anchorY > maxH * 0.55f
+        val rawTop = if (preferAbove) anchorY - estHeightPx - with(density) { 12.dp.toPx() } else anchorY + with(density) { 12.dp.toPx() }
+        val topPx = rawTop.coerceIn(padPx, (maxH - estHeightPx - padPx).coerceAtLeast(padPx))
+        val originX = ((anchorX - leftPx) / cardWidthPx.coerceAtLeast(1f)).coerceIn(0.15f, 0.85f)
+        val originY = if (preferAbove) 0.92f else 0.08f
+
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RufoxShapes.Card)
-                    .background(MaterialTheme.colorScheme.surfaceContainer)
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { urlExpanded = !urlExpanded },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    if (data.isImage || data.isVideo) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(ext.primarySoft),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (data.isVideo) Icons.Rounded.PlayArrow else Icons.Rounded.Image,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(21.dp)
-                            )
-                        }
-                    } else {
-                        RufoxFaviconIcon(
-                            url = primaryUrl,
-                            fallbackText = headerTitle.take(2),
-                            fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            size = 40.dp,
-                            cornerRadius = 12.dp
-                        )
-                    }
-
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = headerTitle,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            RufoxStatusPill(text = typeLabel, tone = StatusTone.PRIMARY)
-                        }
-                        Text(
-                            text = primaryUrl,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (urlExpanded) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = if (urlExpanded) 6 else 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                .offset { IntOffset(leftPx.roundToInt(), topPx.roundToInt()) }
+                .widthIn(max = 304.dp)
+                .graphicsLayer {
+                    val s = 0.88f + 0.12f * progress
+                    scaleX = s
+                    scaleY = s
+                    alpha = progress
+                    transformOrigin = TransformOrigin(originX, originY)
                 }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {},
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shadowElevation = 12.dp,
+                tonalElevation = 4.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    SiteInlineIconChip(
-                        icon = Icons.Rounded.ContentCopy,
-                        contentDescription = "Копировать адрес",
-                        active = false,
-                        onClick = {
-                            RufoxHaptics.confirm(view, hapticsEnabled)
-                            onCopyUrl(primaryUrl)
-                            onDismiss()
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    SiteInlineIconChip(
-                        icon = Icons.Rounded.Share,
-                        contentDescription = "Поделиться",
-                        active = false,
-                        onClick = {
-                            RufoxHaptics.tap(view, hapticsEnabled)
-                            onShareUrl(primaryUrl)
-                            onDismiss()
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    val downloadTarget = srcUri ?: linkUri
-                    if (downloadTarget != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { urlExpanded = !urlExpanded },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (data.isImage || data.isVideo) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(ext.primarySoft),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (data.isVideo) Icons.Rounded.PlayArrow else Icons.Rounded.Image,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        } else {
+                            RufoxFaviconIcon(
+                                url = primaryUrl,
+                                fallbackText = headerTitle.take(2),
+                                fallbackColor = MaterialTheme.colorScheme.surfaceContainer,
+                                size = 36.dp,
+                                cornerRadius = 10.dp
+                            )
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = headerTitle,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                RufoxStatusPill(text = typeLabel, tone = StatusTone.PRIMARY)
+                            }
+                            Text(
+                                text = primaryUrl,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (urlExpanded) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = if (urlExpanded) 5 else 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         SiteInlineIconChip(
-                            icon = Icons.Rounded.Download,
-                            contentDescription = "Скачать",
+                            icon = Icons.Rounded.ContentCopy,
+                            contentDescription = "Копировать адрес",
                             active = false,
                             onClick = {
                                 RufoxHaptics.confirm(view, hapticsEnabled)
-                                onDownloadUrl(downloadTarget)
+                                onCopyUrl(primaryUrl)
                                 onDismiss()
                             },
                             modifier = Modifier.weight(1f)
                         )
+                        SiteInlineIconChip(
+                            icon = Icons.Rounded.Share,
+                            contentDescription = "Поделиться",
+                            active = false,
+                            onClick = {
+                                RufoxHaptics.tap(view, hapticsEnabled)
+                                onShareUrl(primaryUrl)
+                                onDismiss()
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        val downloadTarget = srcUri ?: linkUri
+                        if (downloadTarget != null) {
+                            SiteInlineIconChip(
+                                icon = Icons.Rounded.Download,
+                                contentDescription = "Скачать",
+                                active = false,
+                                onClick = {
+                                    RufoxHaptics.confirm(view, hapticsEnabled)
+                                    onDownloadUrl(downloadTarget)
+                                    onDismiss()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
             }
 
-            val rows = buildList<Triple<String, ImageVector, () -> Unit>> {
-                if (linkUri != null) {
-                    add(Triple("Открыть в новой вкладке", Icons.AutoMirrored.Rounded.OpenInNew) { onOpenNewTab(linkUri) })
-                    add(Triple("Открыть в фоновой вкладке", Icons.Rounded.Layers) { onOpenBackgroundTab(linkUri) })
-                    add(Triple("Открыть в Инкогнито", RufoxIcons.IncognitoMask) { onOpenPrivateTab(linkUri) })
-                    add(Triple("Открыть в контейнере", RufoxIcons.Container) { onOpenInContainer(linkUri) })
-                }
-                if (srcUri != null && (data.isImage || data.isVideo)) {
-                    val mediaOpenLabel = if (data.isVideo) "Открыть видео в новой вкладке" else "Открыть изображение"
-                    add(Triple(mediaOpenLabel, if (data.isVideo) Icons.Rounded.PlayArrow else Icons.Rounded.Image) { onOpenNewTab(srcUri) })
-                }
-                if (cleanLinkText != null && cleanLinkText != primaryUrl) {
-                    add(Triple("Копировать текст ссылки", Icons.Rounded.ContentCopy) { onCopyText(cleanLinkText) })
-                }
-            }
-
             if (rows.isNotEmpty()) {
-                RufoxSegmentedGroup {
-                    rows.forEachIndexed { idx, (label, icon, action) ->
-                        RufoxSegmentedRow(
-                            title = label,
-                            icon = icon,
-                            shape = RufoxShapes.segmented(idx, rows.size),
-                            hapticsEnabled = hapticsEnabled,
-                            onClick = {
-                                onDismiss()
-                                action()
-                            }
-                        )
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shadowElevation = 12.dp,
+                    tonalElevation = 4.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        rows.forEach { (label, icon, action) ->
+                            RufoxFloatingMenuRow(
+                                title = label,
+                                icon = icon,
+                                hapticsEnabled = hapticsEnabled,
+                                onClick = {
+                                    onDismiss()
+                                    action()
+                                }
+                            )
+                        }
                     }
                 }
             }

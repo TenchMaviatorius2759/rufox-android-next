@@ -653,8 +653,8 @@ fun ThemeAndSitesScreen(
                     val darkModes = listOf(
                         Triple(
                             DarkSitesMode.CHROME_LAB,
-                            "Как в Chrome (CIELAB)",
-                            "Перцептивная инверсия светлоты без вспышек и искажения фото"
+                            "Argon / Chrome (CIELAB)",
+                            "Перцептивная инверсия светлоты с истинным чёрным AMOLED-фоном без вспышек"
                         ),
                         Triple(
                             DarkSitesMode.DARK_READER,

@@ -7,16 +7,34 @@
     const STYLE_ID = "rufox-chromedark-base";
     const ATTR_MARK = "data-rufox-cd";
     const READY_ATTR = "data-rufox-cd-ready";
-    const CACHE_KEY = "__rufox_cd_native_dark_v2";
-    const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "LINK", "META", "HEAD", "TITLE", "IMG", "VIDEO", "AUDIO", "CANVAS", "PICTURE", "SOURCE", "IFRAME", "OBJECT", "EMBED", "BR", "WBR"]);
+    const CACHE_KEY = "__rufox_argon_native_dark_v3";
+    const CFG_STORAGE_KEY = "rufoxArgonDarkCfg_v3";
+    const SKIP_TAGS = new Set([
+        "SCRIPT", "STYLE", "NOSCRIPT", "LINK", "META", "HEAD", "TITLE",
+        "IMG", "VIDEO", "AUDIO", "CANVAS", "PICTURE", "SOURCE", "IFRAME",
+        "OBJECT", "EMBED", "BR", "WBR", "TRACK", "MAP", "AREA"
+    ]);
+    const BORDER_SIDES = [
+        ["borderTopWidth", "borderTopColor", "border-top-color", "bt0"],
+        ["borderRightWidth", "borderRightColor", "border-right-color", "br0"],
+        ["borderBottomWidth", "borderBottomColor", "border-bottom-color", "bb0"],
+        ["borderLeftWidth", "borderLeftColor", "border-left-color", "bl0"]
+    ];
+    const CHUNK_SYNC_LIMIT = 650;
+    const CHUNK_FRAME_LIMIT = 450;
 
     let cfg = { enabled: false, amoled: false, disabledFor: [], nativeDarkHosts: [] };
     let active = false;
     let observer = null;
     let scanScheduled = false;
     let pendingNodes = new Set();
+    let walkQueue = [];
+    let walkRafId = 0;
     const touchedNodes = new Set();
-    const colorCache = new Map();
+    const bgCache = new Map();
+    const amoledBgCache = new Map();
+    const fgCache = new Map();
+    const borderCache = new Map();
 
     function markReady() {
         const root = document.documentElement;
@@ -26,7 +44,7 @@
     }
 
     function normalizeHost(h) {
-        return (h || "").toLowerCase().replace(/^www\./, "");
+        return (h || "").toLowerCase().replace(/^www\./, "").trim();
     }
 
     function isHostInList(host, list) {
@@ -48,6 +66,18 @@
         const clamped = v < 0 ? 0 : v > 1 ? 1 : v;
         const s = clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
         return Math.round(Math.max(0, Math.min(255, s * 255)));
+    }
+
+    function relativeLuminance(r, g, b) {
+        return 0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.0722 * srgbToLinear(b);
+    }
+
+    function contrastRatio(rgb1, rgb2) {
+        const l1 = relativeLuminance(rgb1[0], rgb1[1], rgb1[2]);
+        const l2 = relativeLuminance(rgb2[0], rgb2[1], rgb2[2]);
+        const hi = Math.max(l1, l2);
+        const lo = Math.min(l1, l2);
+        return (hi + 0.05) / (lo + 0.05);
     }
 
     function rgbToLab(r, g, b) {
@@ -81,6 +111,15 @@
         return [linearToSrgb(rl), linearToSrgb(gl), linearToSrgb(bl)];
     }
 
+    function adjustGray(rgb) {
+        const [r, g, b] = rgb;
+        if (Math.abs(r - g) <= 2 && Math.abs(g - b) <= 2 && r >= 18 && r <= 32) {
+            const lifted = Math.min(36, Math.round(r + (r - 18) * 0.25));
+            return [lifted, lifted, lifted];
+        }
+        return rgb;
+    }
+
     function parseRgb(str) {
         if (!str || str === "transparent" || str === "none") return null;
         const m = str.match(/rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)/i);
@@ -90,56 +129,170 @@
         return [parseFloat(m[1]), parseFloat(m[2]), parseFloat(m[3]), a];
     }
 
-    function invertLabColor(raw, role, amoled) {
-        const key = role + "|" + (amoled ? "1" : "0") + "|" + raw;
-        if (colorCache.has(key)) return colorCache.get(key);
+    function formatRgba(nr, ng, nb, alpha) {
+        return alpha >= 0.995
+            ? `rgb(${nr}, ${ng}, ${nb})`
+            : `rgba(${nr}, ${ng}, ${nb}, ${alpha.toFixed(3)})`;
+    }
+
+    function invertBackgroundColor(raw, amoled) {
+        const cache = amoled ? amoledBgCache : bgCache;
+        if (cache.has(raw)) return cache.get(raw);
         const rgba = parseRgb(raw);
         if (!rgba) {
-            colorCache.set(key, null);
+            cache.set(raw, null);
             return null;
         }
         const [r, g, b, alpha] = rgba;
         const [L, a, lb] = rgbToLab(r, g, b);
-        let nextL = L;
-        let chromaScale = 1.0;
-
-        if (role === "bg") {
-            if (L < 38) {
-                colorCache.set(key, null);
-                return null;
-            }
-            const floorL = amoled ? 0 : 7.5;
-            const ceilL = amoled ? 24 : 28;
-            const t = Math.max(0, Math.min(1, (100 - L) / 62));
-            nextL = floorL + t * (ceilL - floorL);
-            chromaScale = 0.78;
-        } else if (role === "fg") {
-            if (L > 64) {
-                colorCache.set(key, null);
-                return null;
-            }
-            const t = Math.max(0, Math.min(1, L / 64));
-            nextL = 92 - t * 20;
-            chromaScale = 0.85;
-        } else {
-            if (L < 42) {
-                colorCache.set(key, null);
-                return null;
-            }
-            nextL = 22 + (100 - L) * 0.22;
-            chromaScale = 0.7;
+        const minLightL = amoled ? 52 : 55;
+        if (L < minLightL) {
+            cache.set(raw, null);
+            return null;
         }
-
-        const [nr, ng, nb] = labToRgb(nextL, a * chromaScale, lb * chromaScale);
-        const out = alpha >= 0.995
-            ? `rgb(${nr}, ${ng}, ${nb})`
-            : `rgba(${nr}, ${ng}, ${nb}, ${alpha.toFixed(3)})`;
-        if (colorCache.size > 4000) colorCache.clear();
-        colorCache.set(key, out);
+        let nextL;
+        if (amoled) {
+            nextL = Math.max(0, Math.min(100 - L, 100));
+        } else {
+            nextL = Math.max(8, Math.min(110 - L, 100));
+        }
+        let rgb = labToRgb(nextL, a * 0.80, lb * 0.80);
+        if (!amoled) {
+            rgb = adjustGray(rgb);
+        }
+        const out = formatRgba(rgb[0], rgb[1], rgb[2], alpha);
+        if (cache.size > 3000) cache.clear();
+        cache.set(raw, out);
         return out;
     }
 
-    function hasNativeDarkSignals() {
+    function invertForegroundColor(raw) {
+        if (fgCache.has(raw)) return fgCache.get(raw);
+        const rgba = parseRgb(raw);
+        if (!rgba) {
+            fgCache.set(raw, null);
+            return null;
+        }
+        const [r, g, b, alpha] = rgba;
+        const [L, a, lb] = rgbToLab(r, g, b);
+        if (L > 64) {
+            fgCache.set(raw, null);
+            return null;
+        }
+        let nextL = Math.max(70, Math.min(110 - L, 95));
+        let rgb = labToRgb(nextL, a * 0.88, lb * 0.88);
+        const canvasRef = [18, 18, 20];
+        let guard = 0;
+        while (contrastRatio(rgb, canvasRef) < 4.5 && nextL < 96 && guard < 6) {
+            nextL = Math.min(96, nextL + 5);
+            rgb = labToRgb(nextL, a * 0.82, lb * 0.82);
+            guard += 1;
+        }
+        const out = formatRgba(rgb[0], rgb[1], rgb[2], alpha);
+        if (fgCache.size > 3000) fgCache.clear();
+        fgCache.set(raw, out);
+        return out;
+    }
+
+    function invertBorderColor(raw) {
+        if (borderCache.has(raw)) return borderCache.get(raw);
+        const rgba = parseRgb(raw);
+        if (!rgba) {
+            borderCache.set(raw, null);
+            return null;
+        }
+        const [r, g, b, alpha] = rgba;
+        const [L, a, lb] = rgbToLab(r, g, b);
+        if (L < 42) {
+            borderCache.set(raw, null);
+            return null;
+        }
+        const nextL = Math.max(18, Math.min(44, 16 + (100 - L) * 0.34));
+        const rgb = labToRgb(nextL, a * 0.70, lb * 0.70);
+        const out = formatRgba(rgb[0], rgb[1], rgb[2], alpha);
+        if (borderCache.size > 2000) borderCache.clear();
+        borderCache.set(raw, out);
+        return out;
+    }
+
+    function invertGradientIfLight(bgImage, amoled) {
+        if (!bgImage || bgImage === "none" || bgImage.includes("url(")) return null;
+        if (!/(?:linear|radial|conic)-gradient\(/i.test(bgImage)) return null;
+        let replaced = false;
+        const next = bgImage.replace(/rgba?\([^)]+\)/gi, (match) => {
+            const inv = invertBackgroundColor(match, amoled);
+            if (inv) {
+                replaced = true;
+                return inv;
+            }
+            return match;
+        });
+        return replaced ? next : null;
+    }
+
+    function isOnlyLightOptOut() {
+        const meta = document.querySelector('meta[name="color-scheme"]');
+        if (meta) {
+            const content = (meta.content || "").trim().toLowerCase().replace(/\s+/g, " ");
+            if (content === "only light") return true;
+        }
+        const root = document.documentElement;
+        if (root) {
+            const cs = getComputedStyle(root);
+            const scheme = (cs.colorScheme || "").trim().toLowerCase().replace(/\s+/g, " ");
+            if (scheme === "only light") return true;
+        }
+        return false;
+    }
+
+    function readCanvasLightness() {
+        const ownStyle = document.getElementById(STYLE_ID);
+        const prevDisabled = ownStyle ? ownStyle.disabled : false;
+        if (ownStyle) ownStyle.disabled = true;
+        const savedInline = [];
+        const targets = [document.body, document.documentElement];
+        for (const el of targets) {
+            if (!el) continue;
+            const attr = ATTR_MARK + "-bg0";
+            if (el.hasAttribute(attr)) {
+                savedInline.push([
+                    el,
+                    el.style.getPropertyValue("background-color"),
+                    el.style.getPropertyPriority("background-color")
+                ]);
+                const orig = el.getAttribute(attr);
+                if (orig) el.style.setProperty("background-color", orig);
+                else el.style.removeProperty("background-color");
+            }
+        }
+        let foundL = null;
+        try {
+            for (const el of targets) {
+                if (!el) continue;
+                const cs = getComputedStyle(el);
+                const rgba = parseRgb(cs.backgroundColor);
+                if (rgba && rgba[3] > 0.45) {
+                    const [L] = rgbToLab(rgba[0], rgba[1], rgba[2]);
+                    foundL = L;
+                    break;
+                }
+            }
+        } finally {
+            for (const [el, val, prio] of savedInline) {
+                if (val) el.style.setProperty("background-color", val, prio);
+                else el.style.removeProperty("background-color");
+            }
+            if (ownStyle) ownStyle.disabled = prevDisabled;
+        }
+        return foundL;
+    }
+
+    function hasVerifiedNativeDark() {
+        const canvasL = readCanvasLightness();
+        if (canvasL !== null) {
+            if (canvasL < 40) return true;
+            if (canvasL >= 58) return false;
+        }
         const root = document.documentElement;
         if (root) {
             if (
@@ -154,45 +307,17 @@
                 root.dataset.bsTheme === "dark" ||
                 (root.dataset.theme && root.dataset.theme.toLowerCase().includes("dark"))
             ) {
-                return true;
+                return canvasL === null || canvasL < 58;
             }
         }
         const meta = document.querySelector('meta[name="color-scheme"]');
         if (meta) {
-            const content = (meta.content || "").trim().toLowerCase();
-            const tokens = content ? content.split(/\s+/) : [];
-            if (
-                content === "dark" ||
-                content === "only dark" ||
-                (matchMedia("(prefers-color-scheme: dark)").matches && tokens.includes("dark"))
-            ) {
-                return true;
+            const content = (meta.content || "").trim().toLowerCase().replace(/\s+/g, " ");
+            if (content === "dark" || content === "only dark") {
+                return canvasL === null || canvasL < 58;
             }
         }
         return false;
-    }
-
-    function isPageBackgroundAlreadyDark() {
-        const ownStyle = document.getElementById(STYLE_ID);
-        const prevDisabled = ownStyle ? ownStyle.disabled : false;
-        if (ownStyle) ownStyle.disabled = true;
-        let result = false;
-        try {
-            const targets = [document.body, document.documentElement];
-            for (const el of targets) {
-                if (!el) continue;
-                const cs = getComputedStyle(el);
-                const rgba = parseRgb(cs.backgroundColor);
-                if (rgba && rgba[3] > 0.4) {
-                    const [L] = rgbToLab(rgba[0], rgba[1], rgba[2]);
-                    result = L < 42;
-                    break;
-                }
-            }
-        } finally {
-            if (ownStyle) ownStyle.disabled = prevDisabled;
-        }
-        return result;
     }
 
     function reportNativeDark() {
@@ -213,8 +338,8 @@
             (document.head || document.documentElement).appendChild(style);
         }
         const bg = amoled ? "#000000" : "#121214";
-        const surface = amoled ? "#0E0E10" : "#1B1B1F";
-        const border = amoled ? "#242428" : "#2E2E35";
+        const surface = amoled ? "#0B0B0D" : "#1B1B1F";
+        const border = amoled ? "#222226" : "#2E2E35";
         style.textContent = `
             :root { color-scheme: dark !important; }
             html, body { background-color: ${bg} !important; color: #E8EAED !important; }
@@ -223,6 +348,7 @@
                 color: #E8EAED;
                 border-color: ${border};
             }
+            ::placeholder { color: #9AA0A6 !important; }
             a { color: #8AB4F8; }
             a:visited { color: #C58AF9; }
             img, video, picture, canvas { filter: none !important; }
@@ -239,7 +365,7 @@
             const rect = el.getBoundingClientRect();
             if (rect.width > 0 && rect.width <= 48 && rect.height > 0 && rect.height <= 48) {
                 const cs = getComputedStyle(el);
-                const fillRgba = parseRgb(cs.fill) || parseRgb(cs.color);
+                const fillRgba = parseRgb(cs.fill) || parseRgb(cs.color) || parseRgb(cs.stroke);
                 if (fillRgba) {
                     const [L] = rgbToLab(fillRgba[0], fillRgba[1], fillRgba[2]);
                     if (L < 38) {
@@ -252,9 +378,9 @@
         }
 
         const cs = getComputedStyle(el);
-        const bgInv = invertLabColor(cs.backgroundColor, "bg", cfg.amoled);
-        const fgInv = invertLabColor(cs.color, "fg", cfg.amoled);
-        const borderInv = cs.borderTopWidth !== "0px" ? invertLabColor(cs.borderTopColor, "border", cfg.amoled) : null;
+        const bgInv = invertBackgroundColor(cs.backgroundColor, cfg.amoled);
+        const gradInv = invertGradientIfLight(cs.backgroundImage, cfg.amoled);
+        const fgInv = invertForegroundColor(cs.color);
 
         let changed = false;
         if (bgInv) {
@@ -264,6 +390,13 @@
             el.style.setProperty("background-color", bgInv, "important");
             changed = true;
         }
+        if (gradInv) {
+            if (!el.hasAttribute(ATTR_MARK + "-bgi0")) {
+                el.setAttribute(ATTR_MARK + "-bgi0", el.style.getPropertyValue("background-image"));
+            }
+            el.style.setProperty("background-image", gradInv, "important");
+            changed = true;
+        }
         if (fgInv) {
             if (!el.hasAttribute(ATTR_MARK + "-fg0")) {
                 el.setAttribute(ATTR_MARK + "-fg0", el.style.getPropertyValue("color"));
@@ -271,30 +404,53 @@
             el.style.setProperty("color", fgInv, "important");
             changed = true;
         }
-        if (borderInv) {
-            if (!el.hasAttribute(ATTR_MARK + "-bd0")) {
-                el.setAttribute(ATTR_MARK + "-bd0", el.style.getPropertyValue("border-color"));
+        for (const [wProp, cProp, cssProp, attrKey] of BORDER_SIDES) {
+            if (cs[wProp] && cs[wProp] !== "0px") {
+                const bInv = invertBorderColor(cs[cProp]);
+                if (bInv) {
+                    if (!el.hasAttribute(ATTR_MARK + "-" + attrKey)) {
+                        el.setAttribute(ATTR_MARK + "-" + attrKey, el.style.getPropertyValue(cssProp));
+                    }
+                    el.style.setProperty(cssProp, bInv, "important");
+                    changed = true;
+                }
             }
-            el.style.setProperty("border-color", borderInv, "important");
-            changed = true;
         }
         if (changed) {
             el.setAttribute(ATTR_MARK, "1");
             touchedNodes.add(el);
         }
+        if (el.shadowRoot) {
+            enqueueSubtree(el.shadowRoot);
+        }
     }
 
-    function processSubtree(root) {
+    function drainWalkQueue(budget) {
+        let processed = 0;
+        while (active && walkQueue.length > 0 && processed < budget) {
+            const walker = walkQueue[0];
+            const node = walker.nextNode();
+            if (!node) {
+                walkQueue.shift();
+                continue;
+            }
+            processElement(node);
+            processed += 1;
+        }
+        if (active && walkQueue.length > 0 && !walkRafId) {
+            walkRafId = requestAnimationFrame(() => {
+                walkRafId = 0;
+                drainWalkQueue(CHUNK_FRAME_LIMIT);
+            });
+        }
+    }
+
+    function enqueueSubtree(root) {
         if (!active || !root) return;
         if (root instanceof Element) processElement(root);
         const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
-        let count = 0;
-        let node = walker.nextNode();
-        while (node && count < 2500) {
-            processElement(node);
-            count += 1;
-            node = walker.nextNode();
-        }
+        walkQueue.push(walker);
+        drainWalkQueue(CHUNK_SYNC_LIMIT);
     }
 
     function flushPending() {
@@ -306,7 +462,7 @@
         const batch = Array.from(pendingNodes);
         pendingNodes.clear();
         for (const n of batch) {
-            if (n.isConnected) processSubtree(n);
+            if (n.isConnected) enqueueSubtree(n);
         }
     }
 
@@ -319,33 +475,37 @@
         }
     }
 
+    function restoreProp(el, attrSuffix, cssProp) {
+        const attr = ATTR_MARK + "-" + attrSuffix;
+        if (el.hasAttribute(attr)) {
+            const orig = el.getAttribute(attr);
+            if (orig) el.style.setProperty(cssProp, orig);
+            else el.style.removeProperty(cssProp);
+            el.removeAttribute(attr);
+        }
+    }
+
     function disableDark() {
         active = false;
         observer?.disconnect();
         observer = null;
         pendingNodes.clear();
+        walkQueue = [];
+        if (walkRafId) {
+            cancelAnimationFrame(walkRafId);
+            walkRafId = 0;
+        }
         const style = document.getElementById(STYLE_ID);
         if (style) style.remove();
         for (const el of touchedNodes) {
             if (!el.isConnected) continue;
-            if (el.hasAttribute(ATTR_MARK + "-bg0")) {
-                const orig = el.getAttribute(ATTR_MARK + "-bg0");
-                if (orig) el.style.setProperty("background-color", orig);
-                else el.style.removeProperty("background-color");
-                el.removeAttribute(ATTR_MARK + "-bg0");
-            }
-            if (el.hasAttribute(ATTR_MARK + "-fg0")) {
-                const orig = el.getAttribute(ATTR_MARK + "-fg0");
-                if (orig) el.style.setProperty("color", orig);
-                else el.style.removeProperty("color");
-                el.removeAttribute(ATTR_MARK + "-fg0");
-            }
-            if (el.hasAttribute(ATTR_MARK + "-bd0")) {
-                const orig = el.getAttribute(ATTR_MARK + "-bd0");
-                if (orig) el.style.setProperty("border-color", orig);
-                else el.style.removeProperty("border-color");
-                el.removeAttribute(ATTR_MARK + "-bd0");
-            }
+            restoreProp(el, "bg0", "background-color");
+            restoreProp(el, "bgi0", "background-image");
+            restoreProp(el, "fg0", "color");
+            restoreProp(el, "bt0", "border-top-color");
+            restoreProp(el, "br0", "border-right-color");
+            restoreProp(el, "bb0", "border-bottom-color");
+            restoreProp(el, "bl0", "border-left-color");
             el.removeAttribute(ATTR_MARK);
             el.removeAttribute(ATTR_MARK + "-svg");
         }
@@ -353,43 +513,58 @@
         markReady();
     }
 
-    function evaluateAndApply() {
+    function evaluateAndApply(forceRestyle = false) {
         if (!cfg.enabled || isHostInList(location.hostname, cfg.disabledFor)) {
             disableDark();
             return;
         }
-        if (isHostInList(location.hostname, cfg.nativeDarkHosts) || hasNativeDarkSignals()) {
-            reportNativeDark();
+        if (isOnlyLightOptOut()) {
             disableDark();
             return;
         }
-        if (document.body && isPageBackgroundAlreadyDark()) {
+        if (isHostInList(location.hostname, cfg.nativeDarkHosts)) {
+            disableDark();
+            return;
+        }
+        if (document.body && hasVerifiedNativeDark()) {
             reportNativeDark();
             disableDark();
             return;
         }
 
+        if (forceRestyle && active) {
+            disableDark();
+        }
         const wasActive = active;
         active = true;
         installBaseStyle(cfg.amoled);
         if (document.body) {
-            processSubtree(document.body);
+            enqueueSubtree(document.body);
         }
         markReady();
 
         if (!wasActive && !observer && document.documentElement) {
             observer = new MutationObserver((mutations) => {
                 if (!active) return;
-                if (hasNativeDarkSignals()) {
-                    reportNativeDark();
-                    disableDark();
-                    return;
-                }
+                let rootAttrChanged = false;
                 for (const m of mutations) {
-                    if (m.type === "childList") {
+                    if (m.type === "attributes" && (m.target === document.documentElement || m.target === document.body)) {
+                        rootAttrChanged = true;
+                    } else if (m.type === "childList") {
                         for (const added of m.addedNodes) {
                             if (added instanceof Element) scheduleSubtree(added);
                         }
+                    }
+                }
+                if (rootAttrChanged) {
+                    if (isOnlyLightOptOut()) {
+                        disableDark();
+                        return;
+                    }
+                    if (hasVerifiedNativeDark()) {
+                        reportNativeDark();
+                        disableDark();
+                        return;
                     }
                 }
             });
@@ -411,53 +586,64 @@
             disabledFor: Array.isArray(nextCfg.disabledFor) ? nextCfg.disabledFor : [],
             nativeDarkHosts: Array.isArray(nextCfg.nativeDarkHosts) ? nextCfg.nativeDarkHosts : []
         };
-        if (amoledChanged) colorCache.clear();
         if (!cfg.enabled || isHostInList(location.hostname, cfg.disabledFor) || isHostInList(location.hostname, cfg.nativeDarkHosts)) {
             disableDark();
             return;
         }
         let cachedNative = false;
         try { cachedNative = sessionStorage.getItem(CACHE_KEY) === "1"; } catch {}
-        if (cachedNative || hasNativeDarkSignals()) {
+        if (cachedNative && document.body && hasVerifiedNativeDark()) {
             disableDark();
             return;
         }
         if (document.readyState !== "loading") {
-            evaluateAndApply();
+            evaluateAndApply(amoledChanged);
         }
     }
 
-    if (hasNativeDarkSignals()) {
-        markReady();
-    }
-
-    setTimeout(markReady, 1000);
+    setTimeout(markReady, 950);
 
     document.addEventListener("DOMContentLoaded", () => {
-        evaluateAndApply();
+        evaluateAndApply(false);
     }, { once: true });
 
     window.addEventListener("load", () => {
         if (cfg.enabled && !isHostInList(location.hostname, cfg.disabledFor) && !isHostInList(location.hostname, cfg.nativeDarkHosts)) {
-            evaluateAndApply();
+            evaluateAndApply(false);
         } else {
             markReady();
         }
     }, { once: true });
 
-    browser.runtime.onMessage.addListener((msg) => {
-        if (msg && msg.type === "rufoxChromeDarkConfig") {
-            onConfigUpdated(msg.config);
-        }
+    window.addEventListener("popstate", () => {
+        if (cfg.enabled) setTimeout(() => evaluateAndApply(false), 120);
+    });
+    window.addEventListener("hashchange", () => {
+        if (cfg.enabled) setTimeout(() => evaluateAndApply(false), 120);
     });
 
-    browser.storage.local.get("rufoxChromeDarkCfg").then((res) => {
-        if (res && res.rufoxChromeDarkCfg) {
-            onConfigUpdated(res.rufoxChromeDarkCfg);
-        } else {
-            return browser.runtime.sendMessage({ type: "queryChromeDarkConfig" }).then(onConfigUpdated);
+    if (typeof browser !== "undefined" && browser.runtime?.onMessage) {
+        browser.runtime.onMessage.addListener((msg) => {
+            if (msg && msg.type === "rufoxChromeDarkConfig") {
+                onConfigUpdated(msg.config);
+            }
+        });
+    }
+
+    if (typeof browser !== "undefined" && browser.storage?.local) {
+        browser.storage.local.get(CFG_STORAGE_KEY).then((res) => {
+            if (res && res[CFG_STORAGE_KEY]) {
+                onConfigUpdated(res[CFG_STORAGE_KEY]);
+            } else {
+                return browser.runtime.sendMessage({ type: "queryChromeDarkConfig" }).then(onConfigUpdated);
+            }
+        }).catch(() => {
+            markReady();
+        });
+    } else if (typeof globalThis.__rufoxTestConfig === "object" && globalThis.__rufoxTestConfig) {
+        onConfigUpdated(globalThis.__rufoxTestConfig);
+        if (document.readyState !== "loading") {
+            evaluateAndApply(false);
         }
-    }).catch(() => {
-        markReady();
-    });
+    }
 })();

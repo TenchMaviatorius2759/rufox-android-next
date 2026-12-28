@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,6 +20,7 @@ import org.mozilla.geckoview.TranslationsController
 import org.mozilla.geckoview.WebResponse
 import org.rufox.next.core.model.AutoplayPolicy
 import org.rufox.next.core.model.BrowserSettings
+import org.rufox.next.core.model.ClosedTabSnapshot
 import org.rufox.next.core.model.ContextMenuData
 import org.rufox.next.core.model.MediaPlaybackState
 import org.rufox.next.core.model.MinistryCertPolicy
@@ -33,6 +35,7 @@ import org.rufox.next.core.model.RufoxTranslationLanguages
 import org.rufox.next.core.model.RufoxUrlResolver
 import org.rufox.next.core.model.SearchEngineConfig
 import org.rufox.next.core.model.TabHistoryEntry
+import org.rufox.next.core.model.TabHistoryNavigationLogic
 import org.rufox.next.core.model.TabPartitionLogic
 import org.rufox.next.core.model.TabSwipeOutcome
 import org.rufox.next.core.model.TrackingProtectionLevel
@@ -62,10 +65,17 @@ data class BrowserEngineState(
     val fullscreenTabId: String? = null,
     val tabHistory: Map<String, List<TabHistoryEntry>> = emptyMap(),
     val localTranslations: Map<String, PageTranslationState> = emptyMap(),
-    val localDetectedLanguages: Map<String, String> = emptyMap()
+    val localDetectedLanguages: Map<String, String> = emptyMap(),
+    val lastClosedTab: ClosedTabSnapshot? = null
 ) {
     val activeTab: RufoxTab?
         get() = tabs.firstOrNull { it.id == activeTabId }
+
+    val activeTabGroup: RufoxTabGroup?
+        get() = TabPartitionLogic.groupForTab(activeTab, groups)
+
+    val activeGroupTabs: List<RufoxTab>
+        get() = activeTabGroup?.let { TabPartitionLogic.tabsInGroup(tabs, it.id) }.orEmpty()
 
     val activeTabHistory: List<TabHistoryEntry>
         get() = activeTabId?.let { tabHistory[it] }.orEmpty()
@@ -123,6 +133,13 @@ class RufoxTabController(
     @Volatile
     private var currentMediaArtwork: Bitmap? = null
     private var mediaArtworkRequestId: Long = 0L
+    private var inPipMode: Boolean = false
+    private var pipEnteredAtUptimeMs: Long = 0L
+    private var lastPlayingAtUptimeMs: Long = 0L
+    private var wasPlayingBeforePip: Boolean = false
+    private var userRequestedPauseInPip: Boolean = false
+    private var pipResumeAttempts: Int = 0
+    private var pipResumeRunnable: Runnable? = null
     @Volatile
     private var clearColorArgb: Int = 0xFF15141A.toInt()
 
@@ -333,8 +350,41 @@ class RufoxTabController(
     }
 
     fun onPipModeChanged(enabled: Boolean) {
-        val activeId = _state.value.activeTabId ?: return
-        sessions[activeId]?.compositorController?.onPipModeChanged(enabled)
+        pipResumeRunnable?.let { mainHandler.removeCallbacks(it) }
+        pipResumeRunnable = null
+        val activeId = _state.value.activeTabId
+        if (enabled) {
+            val now = SystemClock.uptimeMillis()
+            val recentlyPlaying = currentMediaState.isPlaying ||
+                (!userRequestedPauseInPip && (now - lastPlayingAtUptimeMs) in 0L..1200L)
+            inPipMode = true
+            pipEnteredAtUptimeMs = now
+            wasPlayingBeforePip = recentlyPlaying
+            userRequestedPauseInPip = false
+            pipResumeAttempts = 0
+            if (activeId != null) {
+                sessions[activeId]?.setActive(true)
+                sessions[activeId]?.compositorController?.onPipModeChanged(true)
+            }
+            if (recentlyPlaying && !currentMediaState.isPlaying) {
+                pipResumeAttempts = 1
+                val resumeTask = Runnable {
+                    if (inPipMode && !userRequestedPauseInPip && !currentMediaState.isPlaying) {
+                        activeMediaSession?.play()
+                    }
+                }
+                pipResumeRunnable = resumeTask
+                mainHandler.postDelayed(resumeTask, 180L)
+            }
+        } else {
+            inPipMode = false
+            wasPlayingBeforePip = false
+            userRequestedPauseInPip = false
+            pipResumeAttempts = 0
+            if (activeId != null) {
+                sessions[activeId]?.compositorController?.onPipModeChanged(false)
+            }
+        }
     }
 
     fun syncMediaSettings(backgroundMediaPlayback: Boolean) {
@@ -345,10 +395,14 @@ class RufoxTabController(
     }
 
     fun pauseActiveMedia() {
+        userRequestedPauseInPip = true
+        pipResumeRunnable?.let { mainHandler.removeCallbacks(it) }
+        pipResumeRunnable = null
         activeMediaSession?.pause()
     }
 
     fun playActiveMedia() {
+        userRequestedPauseInPip = false
         activeMediaSession?.play()
     }
 
@@ -373,17 +427,34 @@ class RufoxTabController(
     }
 
     fun goBack(): Boolean {
-        val active = _state.value.activeTab ?: return false
+        val cur = _state.value
+        val active = cur.activeTab ?: return false
         if (!active.canGoBack) return false
-        sessions[active.id]?.goBack()
+        val session = sessions[active.id] ?: return false
+        val entries = cur.tabHistory[active.id].orEmpty()
+        if (entries.isNotEmpty()) {
+            val targetIdx = TabHistoryNavigationLogic.resolveBackTargetIndex(entries, active.url)
+                ?: return false
+            session.gotoHistoryIndex(targetIdx)
+            return true
+        }
+        session.goBack()
         return true
     }
 
     fun goForward() {
-        val active = _state.value.activeTab ?: return
-        if (active.canGoForward) {
-            sessions[active.id]?.goForward()
+        val cur = _state.value
+        val active = cur.activeTab ?: return
+        if (!active.canGoForward) return
+        val session = sessions[active.id] ?: return
+        val entries = cur.tabHistory[active.id].orEmpty()
+        if (entries.isNotEmpty()) {
+            val targetIdx = TabHistoryNavigationLogic.resolveForwardTargetIndex(entries, active.url)
+                ?: return
+            session.gotoHistoryIndex(targetIdx)
+            return
         }
+        session.goForward()
     }
 
     fun gotoHistoryIndex(index: Int) {
@@ -705,6 +776,15 @@ class RufoxTabController(
         } else {
             cur.activeTabId
         }
+        val closedSnapshot = if (!target.isPrivate && RufoxUrlResolver.isSafeNavigableUrl(target.url) && target.url != "about:blank") {
+            ClosedTabSnapshot(
+                tab = target,
+                group = target.groupId?.let { gid -> cur.groups.firstOrNull { it.id == gid } },
+                closedAtMillis = System.currentTimeMillis()
+            )
+        } else {
+            cur.lastClosedTab
+        }
         _state.value = cur.copy(
             tabs = remaining,
             groups = prunedGroups,
@@ -712,11 +792,93 @@ class RufoxTabController(
             fullscreenTabId = if (cur.fullscreenTabId == tabId) null else cur.fullscreenTabId,
             tabHistory = cur.tabHistory - tabId,
             localTranslations = cur.localTranslations - tabId,
-            localDetectedLanguages = cur.localDetectedLanguages - tabId
+            localDetectedLanguages = cur.localDetectedLanguages - tabId,
+            lastClosedTab = closedSnapshot
         )
         updateSessionActivity(nextActiveId)
         persistCurrent()
         return emptiedActivePartition
+    }
+
+    fun undoLastClosedTab(): Boolean {
+        val snapshot = _state.value.lastClosedTab ?: return false
+        val savedTab = snapshot.tab
+        val restoredGroupId = snapshot.group?.let { grp ->
+            val exists = _state.value.groups.any { it.id == grp.id }
+            if (!exists) {
+                _state.update { cur -> cur.copy(groups = cur.groups + grp) }
+            }
+            grp.id
+        }
+        openNewTab(
+            url = savedTab.url,
+            isPrivate = savedTab.isPrivate,
+            contextId = savedTab.contextId,
+            groupId = restoredGroupId,
+            desktopMode = savedTab.isDesktopMode,
+            select = true
+        )
+        _state.update { it.copy(lastClosedTab = null) }
+        return true
+    }
+
+    fun clearLastClosedTab() {
+        if (_state.value.lastClosedTab != null) {
+            _state.update { it.copy(lastClosedTab = null) }
+        }
+    }
+
+    fun createGroupFromTabs(draggedTabId: String, targetTabId: String): RufoxTabGroup? {
+        if (draggedTabId == targetTabId) return null
+        val cur = _state.value
+        val dragged = cur.tabs.firstOrNull { it.id == draggedTabId } ?: return null
+        val target = cur.tabs.firstOrNull { it.id == targetTabId } ?: return null
+        if (dragged.isPrivate != target.isPrivate || dragged.contextId != target.contextId) return null
+        val existingTargetGroupId = target.groupId
+        if (existingTargetGroupId != null) {
+            addTabToGroup(draggedTabId, existingTargetGroupId)
+            return cur.groups.firstOrNull { it.id == existingTargetGroupId }
+        }
+        val existingNames = cur.groups.map { it.title }.toSet()
+        val title = RufoxTabGroupName.suggestFromUrls(listOf(target.url, dragged.url), existingNames)
+        val color = RufoxDefaults.groupPalette[cur.groups.size % RufoxDefaults.groupPalette.size]
+        val group = RufoxTabGroup(
+            id = UUID.randomUUID().toString(),
+            title = title,
+            colorArgb = color,
+            isPrivate = target.isPrivate,
+            contextId = target.contextId
+        )
+        _state.update { stateNow ->
+            val nextTabs = stateNow.tabs.map { tab ->
+                if (tab.id == target.id || tab.id == dragged.id) tab.copy(groupId = group.id) else tab
+            }
+            stateNow.copy(
+                tabs = nextTabs,
+                groups = TabPartitionLogic.pruneEmptyGroups(nextTabs, stateNow.groups + group)
+            )
+        }
+        persistCurrent()
+        return group
+    }
+
+    fun recolorGroup(groupId: String, colorArgb: Long) {
+        _state.update { cur ->
+            cur.copy(groups = cur.groups.map { if (it.id == groupId) it.copy(colorArgb = colorArgb) else it })
+        }
+        persistCurrent()
+    }
+
+    fun openNewTabInGroup(groupId: String, url: String = "about:blank"): RufoxTab? {
+        val group = _state.value.groups.firstOrNull { it.id == groupId } ?: return null
+        return openNewTab(
+            url = url,
+            isPrivate = group.isPrivate,
+            contextId = group.contextId,
+            groupId = group.id,
+            desktopMode = settingsProvider().sitePermissions.alwaysDesktopSite,
+            select = true
+        )
     }
 
     fun createGroupForTab(tabId: String): RufoxTabGroup? {
@@ -829,11 +991,11 @@ class RufoxTabController(
     fun currentMediaArtwork(): Bitmap? = currentMediaArtwork
 
     fun toggleActiveMediaPlayPause() {
-        val media = activeMediaSession ?: return
+        if (activeMediaSession == null) return
         if (currentMediaState.isPlaying) {
-            media.pause()
+            pauseActiveMedia()
         } else {
-            media.play()
+            playActiveMedia()
         }
     }
 
@@ -1368,14 +1530,35 @@ class RufoxTabController(
 
             override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
                 activeMediaSession = mediaSession
+                lastPlayingAtUptimeMs = SystemClock.uptimeMillis()
                 currentMediaState = currentMediaState.copy(tabId = tabId, isPlaying = true, isActive = true)
                 onMediaPlaybackChanged(currentMediaState)
             }
 
             override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
                 if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
+                    if (currentMediaState.isPlaying) {
+                        lastPlayingAtUptimeMs = SystemClock.uptimeMillis()
+                    }
                     currentMediaState = currentMediaState.copy(isPlaying = false, isActive = true)
                     onMediaPlaybackChanged(currentMediaState)
+                    val sincePipMs = SystemClock.uptimeMillis() - pipEnteredAtUptimeMs
+                    if (inPipMode &&
+                        wasPlayingBeforePip &&
+                        !userRequestedPauseInPip &&
+                        sincePipMs in 0L..2200L &&
+                        pipResumeAttempts < 2
+                    ) {
+                        pipResumeAttempts += 1
+                        pipResumeRunnable?.let { mainHandler.removeCallbacks(it) }
+                        val resumeTask = Runnable {
+                            if (inPipMode && !userRequestedPauseInPip && !currentMediaState.isPlaying) {
+                                activeMediaSession?.play()
+                            }
+                        }
+                        pipResumeRunnable = resumeTask
+                        mainHandler.postDelayed(resumeTask, 180L)
+                    }
                 }
             }
 
@@ -1508,7 +1691,9 @@ class RufoxTabController(
                             title = element.title ?: element.altText,
                             linkText = element.linkText,
                             isImage = element.type == GeckoSession.ContentDelegate.ContextElement.TYPE_IMAGE,
-                            isVideo = element.type == GeckoSession.ContentDelegate.ContextElement.TYPE_VIDEO
+                            isVideo = element.type == GeckoSession.ContentDelegate.ContextElement.TYPE_VIDEO,
+                            screenX = screenX,
+                            screenY = screenY
                         )
                     )
                 }
@@ -1548,7 +1733,19 @@ class RufoxTabController(
                     }
                 }
                 _state.update { cur ->
-                    cur.copy(tabHistory = cur.tabHistory + (tabId to entries))
+                    val tabUrl = cur.tabs.firstOrNull { it.id == tabId }?.url.orEmpty()
+                    val effBack = TabHistoryNavigationLogic.resolveBackTargetIndex(entries, tabUrl) != null
+                    val effForward = TabHistoryNavigationLogic.resolveForwardTargetIndex(entries, tabUrl) != null
+                    cur.copy(
+                        tabs = cur.tabs.map { tab ->
+                            if (tab.id == tabId) {
+                                tab.copy(canGoBack = effBack, canGoForward = effForward)
+                            } else {
+                                tab
+                            }
+                        },
+                        tabHistory = cur.tabHistory + (tabId to entries)
+                    )
                 }
             }
         }
@@ -1654,11 +1851,27 @@ class RufoxTabController(
             }
 
             override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
-                updateTab(tabId) { it.copy(canGoBack = canGoBack) }
+                val cur = _state.value
+                val entries = cur.tabHistory[tabId].orEmpty()
+                val effective = if (entries.isNotEmpty()) {
+                    val tabUrl = cur.tabs.firstOrNull { it.id == tabId }?.url.orEmpty()
+                    canGoBack && TabHistoryNavigationLogic.resolveBackTargetIndex(entries, tabUrl) != null
+                } else {
+                    canGoBack
+                }
+                updateTab(tabId) { it.copy(canGoBack = effective) }
             }
 
             override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
-                updateTab(tabId) { it.copy(canGoForward = canGoForward) }
+                val cur = _state.value
+                val entries = cur.tabHistory[tabId].orEmpty()
+                val effective = if (entries.isNotEmpty()) {
+                    val tabUrl = cur.tabs.firstOrNull { it.id == tabId }?.url.orEmpty()
+                    canGoForward && TabHistoryNavigationLogic.resolveForwardTargetIndex(entries, tabUrl) != null
+                } else {
+                    canGoForward
+                }
+                updateTab(tabId) { it.copy(canGoForward = effective) }
             }
 
             override fun onLoadRequest(

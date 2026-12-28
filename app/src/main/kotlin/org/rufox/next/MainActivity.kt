@@ -1,12 +1,15 @@
 package org.rufox.next
 
 import android.Manifest
+import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.app.RemoteAction
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -37,6 +40,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.GeckoSession
+import org.rufox.next.core.design.RufoxExtensionIconCache
 import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.gecko.PendingDownloadRequest
 import org.rufox.next.core.gecko.RufoxCookieBridge
@@ -244,6 +248,12 @@ class MainActivity : ComponentActivity() {
             },
             onStatusMessage = { msg ->
                 pendingExtensionError = msg
+            },
+            onIconReady = { key, bmp ->
+                RufoxExtensionIconCache.put(key, bmp)
+            },
+            onIconClear = { extId ->
+                RufoxExtensionIconCache.clearExtension(extId)
             }
         )
 
@@ -327,7 +337,7 @@ class MainActivity : ComponentActivity() {
                 RufoxNotificationHub.updatePrivateTabsNotification(applicationContext, privateTabCount)
             }
 
-            LaunchedEffect(stored.settings) {
+            LaunchedEffect(stored.isLoaded, stored.settings) {
                 currentSettings = stored.settings
                 val bgHex = when (stored.settings.themeMode) {
                     ThemeMode.AMOLED -> "#000000"
@@ -338,6 +348,7 @@ class MainActivity : ComponentActivity() {
                 currentSurfaceColorArgb = bgInt
                 window.decorView.setBackgroundColor(bgInt)
                 tabController.updateSurfaceClearColor(bgInt)
+                if (!stored.isLoaded) return@LaunchedEffect
                 RufoxGeckoRuntime.applyRuntimeSettings(runtime, stored.settings)
                 RufoxDarkModeBridge.syncSettings(runtime, stored.settings)
                 RufoxPageTranslator.syncRuntime(runtime, stored.settings.translator)
@@ -428,7 +439,12 @@ class MainActivity : ComponentActivity() {
         val inFullscreen = tabController.state.value.isInFullscreen
         val media = tabController.currentMediaPlaybackState()
         if (inFullscreen && media.isPlaying) {
-            runCatching { enterPictureInPictureMode(buildPipParams(media, autoEnter = false)) }
+            isInPipMode = true
+            runCatching {
+                enterPictureInPictureMode(buildPipParams(media, autoEnter = false))
+            }.onFailure {
+                isInPipMode = false
+            }
         }
     }
 
@@ -755,19 +771,21 @@ class MainActivity : ComponentActivity() {
         pipAllowed: Boolean
     ) {
         val insetsController = WindowCompat.getInsetsController(window, window.decorView)
-        if (inFullscreen && !pipActive) {
-            insetsController.systemBarsBehavior =
-                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            insetsController.hide(WindowInsetsCompat.Type.systemBars())
-            window.attributes = window.attributes.apply {
-                layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
-        } else {
-            insetsController.show(WindowInsetsCompat.Type.systemBars())
-            window.attributes = window.attributes.apply {
-                layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+        if (!pipActive) {
+            if (inFullscreen) {
+                insetsController.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                insetsController.hide(WindowInsetsCompat.Type.systemBars())
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            } else {
+                insetsController.show(WindowInsetsCompat.Type.systemBars())
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                }
             }
         }
 
@@ -784,19 +802,41 @@ class MainActivity : ComponentActivity() {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
-        ) {
-            val shouldAutoEnter = pipAllowed && inFullscreen && media.isPlaying
-            runCatching {
-                setPictureInPictureParams(buildPipParams(media, autoEnter = shouldAutoEnter))
+        if (packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val shouldAutoEnter = pipAllowed && inFullscreen && media.isPlaying
+                runCatching {
+                    setPictureInPictureParams(buildPipParams(media, autoEnter = shouldAutoEnter))
+                }
+            } else if (pipActive) {
+                runCatching {
+                    setPictureInPictureParams(buildPipParams(media, autoEnter = false))
+                }
             }
         }
     }
 
     private fun buildPipParams(media: MediaPlaybackState, autoEnter: Boolean): PictureInPictureParams {
         val ratio = computeSafePipRatio(media.videoWidth, media.videoHeight)
-        val builder = PictureInPictureParams.Builder().setAspectRatio(ratio)
+        val togglePi = PendingIntent.getBroadcast(
+            applicationContext,
+            9401,
+            Intent(applicationContext, RufoxNotificationReceiver::class.java).apply {
+                action = RufoxNotificationHub.ACTION_MEDIA_TOGGLE
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val iconRes = if (media.isPlaying) R.drawable.ic_notif_pause else R.drawable.ic_notif_play
+        val label = if (media.isPlaying) "Пауза" else "Воспроизвести"
+        val toggleAction = RemoteAction(
+            Icon.createWithResource(applicationContext, iconRes),
+            label,
+            label,
+            togglePi
+        )
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(ratio)
+            .setActions(listOf(toggleAction))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setAutoEnterEnabled(autoEnter)
             builder.setSeamlessResizeEnabled(true)

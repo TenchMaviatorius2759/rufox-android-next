@@ -3,6 +3,7 @@ package org.rufox.next.feature.home
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -38,15 +40,13 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,6 +55,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -69,15 +71,20 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import org.rufox.next.core.design.LocalRufoxColors
 import org.rufox.next.core.design.RufoxCircleButton
 import org.rufox.next.core.design.RufoxFaviconIcon
+import org.rufox.next.core.design.RufoxFloatingMenuOverlay
+import org.rufox.next.core.design.RufoxFloatingMenuRow
 import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.design.RufoxIcons
 import org.rufox.next.core.design.RufoxMotion
@@ -89,9 +96,11 @@ import org.rufox.next.core.design.RufoxTabCountIcon
 import org.rufox.next.core.design.rufoxPressScale
 import org.rufox.next.core.model.BrowserSettings
 import org.rufox.next.core.model.HomeFolder
+import org.rufox.next.core.model.HomeFolderLogic
 import org.rufox.next.core.model.HomeShortcut
 import org.rufox.next.core.model.RufoxContainer
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 private class HomeBoundsHolder(var rect: Rect = Rect.Zero)
 
@@ -101,7 +110,6 @@ private sealed interface HomeTileItem {
     data object AddTile : HomeTileItem
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     settings: BrowserSettings,
@@ -120,7 +128,10 @@ fun HomeScreen(
     onLongPressTabs: () -> Unit = {},
     onOpenMenu: () -> Unit,
     onMoveShortcutToFolder: (shortcutId: String, folderId: String?) -> Unit,
-    onCreateFolderFromShortcuts: (draggedId: String, targetId: String) -> Unit = { _, _ -> },
+    onDropShortcutFromFolder: (shortcutId: String, targetFolderId: String?, reorderTargetId: String?, insertAfter: Boolean) -> Unit = { id, fid, _, _ ->
+        onMoveShortcutToFolder(id, fid)
+    },
+    onCreateFolderFromShortcuts: (draggedId: String, targetId: String, folderName: String) -> Unit = { _, _, _ -> },
     onReorderShortcut: (draggedId: String, targetId: String, insertAfter: Boolean) -> Unit,
     onUpdateShortcut: (shortcutId: String, title: String, url: String) -> Unit,
     onRemoveShortcut: (shortcutId: String) -> Unit,
@@ -134,11 +145,13 @@ fun HomeScreen(
     val density = LocalDensity.current
     val touchSlop = LocalViewConfiguration.current.touchSlop
     val dragThresholdPx = with(density) { 12.dp.toPx() }
+    val folderEscapeMarginPx = with(density) { 14.dp.toPx() }
 
     var openFolderId by remember { mutableStateOf<String?>(null) }
     var folderOrigin by remember { mutableStateOf(TransformOrigin.Center) }
     var editingShortcut by remember { mutableStateOf<HomeShortcut?>(null) }
     var editingFolder by remember { mutableStateOf<HomeFolder?>(null) }
+    var pendingCreateFolder by remember { mutableStateOf<Pair<HomeShortcut, HomeShortcut>?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
     var showEngineMenu by remember { mutableStateOf(false) }
     var showModeSheet by remember { mutableStateOf(false) }
@@ -151,6 +164,15 @@ fun HomeScreen(
     var hoverFolderId by remember { mutableStateOf<String?>(null) }
     var hoverMergeSiteId by remember { mutableStateOf<String?>(null) }
     var hoverInsertSite by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+
+    val folderCardBoundsHolder = remember { HomeBoundsHolder() }
+    val folderTileBounds = remember { HashMap<String, Rect>() }
+    var folderDragSite by remember { mutableStateOf<HomeShortcut?>(null) }
+    var folderDragOriginRect by remember { mutableStateOf<Rect?>(null) }
+    var folderDragOffset by remember { mutableStateOf(Offset.Zero) }
+    var folderDragMovedFar by remember { mutableStateOf(false) }
+    var folderDragEscaped by remember { mutableStateOf(false) }
+    var hoverInFolderInsert by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
 
     val rootShortcuts = remember(shortcuts) { shortcuts.filter { it.folderId == null } }
     val gridItems = remember(rootShortcuts, folders, shortcuts) {
@@ -170,7 +192,7 @@ fun HomeScreen(
         settings.search.engines.filter { it.enabled }
     }
 
-    val blurActive = openFolderId != null
+    val blurActive = openFolderId != null && !folderDragEscaped
     val animatedBlur by animateDpAsState(
         targetValue = if (blurActive) 18.dp else 0.dp,
         animationSpec = RufoxMotion.effectsSpec(180),
@@ -182,13 +204,14 @@ fun HomeScreen(
         Modifier.fillMaxSize()
     }
 
-    fun updateDropHover(sourceId: String, currentCenter: Offset) {
+    fun updateDropHover(sourceId: String, currentCenter: Offset, excludeFolderId: String? = null) {
         var matchedFolder: String? = null
         var matchedMergeSite: String? = null
         var matchedSite: Pair<String, Boolean>? = null
         for ((key, rect) in tileBounds) {
             if (key.startsWith("folder_")) {
                 val fid = key.removePrefix("folder_")
+                if (fid == excludeFolderId) continue
                 val insetX = rect.width * 0.16f
                 val insetY = rect.height * 0.16f
                 val inner = Rect(rect.left + insetX, rect.top + insetY, rect.right - insetX, rect.bottom - insetY)
@@ -232,10 +255,36 @@ fun HomeScreen(
         hoverInsertSite = matchedSite
     }
 
+    fun updateInFolderHover(sourceId: String, currentCenter: Offset) {
+        var matched: Pair<String, Boolean>? = null
+        for ((sid, rect) in folderTileBounds) {
+            if (sid != sourceId && rect.contains(currentCenter)) {
+                matched = sid to (currentCenter.x >= rect.center.x)
+                break
+            }
+        }
+        if (matched != null && matched != hoverInFolderInsert) {
+            RufoxHaptics.tap(view, settings.hapticsEnabled)
+        }
+        hoverInFolderInsert = matched
+    }
+
     fun clearDragState() {
         draggedSiteId = null
         dragOffset = Offset.Zero
         dragMovedFar = false
+        hoverFolderId = null
+        hoverMergeSiteId = null
+        hoverInsertSite = null
+    }
+
+    fun clearFolderDragState() {
+        folderDragSite = null
+        folderDragOriginRect = null
+        folderDragOffset = Offset.Zero
+        folderDragMovedFar = false
+        folderDragEscaped = false
+        hoverInFolderInsert = null
         hoverFolderId = null
         hoverMergeSiteId = null
         hoverInsertSite = null
@@ -414,8 +463,11 @@ fun HomeScreen(
                                                     RufoxHaptics.confirm(view, settings.hapticsEnabled)
                                                     onMoveShortcutToFolder(item.shortcut.id, targetFolder)
                                                 } else if (targetMerge != null) {
-                                                    RufoxHaptics.confirm(view, settings.hapticsEnabled)
-                                                    onCreateFolderFromShortcuts(item.shortcut.id, targetMerge)
+                                                    val targetSc = rootShortcuts.firstOrNull { it.id == targetMerge }
+                                                    if (targetSc != null) {
+                                                        RufoxHaptics.confirm(view, settings.hapticsEnabled)
+                                                        pendingCreateFolder = item.shortcut to targetSc
+                                                    }
                                                 } else if (targetSite != null) {
                                                     RufoxHaptics.confirm(view, settings.hapticsEnabled)
                                                     onReorderShortcut(item.shortcut.id, targetSite.first, targetSite.second)
@@ -636,17 +688,30 @@ fun HomeScreen(
         if (openedFolder != null) {
             cachedFolder = openedFolder
         }
+        val folderOverlayVisible = openedFolder != null
+        val folderCardAlpha by animateFloatAsState(
+            targetValue = if (folderDragEscaped) 0f else 1f,
+            animationSpec = RufoxMotion.effectsSpec(150),
+            label = "homeFolderEscapeAlpha"
+        )
+        val folderCardScale by animateFloatAsState(
+            targetValue = if (folderDragEscaped) 0.90f else 1f,
+            animationSpec = RufoxMotion.fastSpatialSpec(),
+            label = "homeFolderEscapeScale"
+        )
 
         AnimatedVisibility(
-            visible = openedFolder != null,
+            visible = folderOverlayVisible,
             enter = fadeIn(RufoxMotion.effectsSpec(150)),
             exit = fadeOut(RufoxMotion.effectsSpec(120))
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .graphicsLayer { alpha = folderCardAlpha }
                     .background(ext.scrim)
                     .clickable(
+                        enabled = !folderDragEscaped,
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
                     ) { openFolderId = null }
@@ -654,7 +719,7 @@ fun HomeScreen(
         }
 
         AnimatedVisibility(
-            visible = openedFolder != null,
+            visible = folderOverlayVisible,
             enter = RufoxMotion.folderModalEnter(folderOrigin),
             exit = RufoxMotion.folderModalExit(folderOrigin)
         ) {
@@ -665,6 +730,7 @@ fun HomeScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .clickable(
+                            enabled = !folderDragEscaped,
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
                         ) { openFolderId = null },
@@ -676,7 +742,18 @@ fun HomeScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 24.dp)
+                            .graphicsLayer {
+                                alpha = folderCardAlpha
+                                scaleX = folderCardScale
+                                scaleY = folderCardScale
+                            }
+                            .onGloballyPositioned { coords ->
+                                if (!folderDragEscaped) {
+                                    folderCardBoundsHolder.rect = coords.boundsInRoot()
+                                }
+                            }
                             .clickable(
+                                enabled = !folderDragEscaped,
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
                             ) {}
@@ -689,7 +766,7 @@ fun HomeScreen(
                                 text = shownFolder.name,
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.clickable {
+                                modifier = Modifier.clickable(enabled = !folderDragEscaped) {
                                     RufoxHaptics.tap(view, settings.hapticsEnabled)
                                     openFolderId = null
                                     editingFolder = shownFolder
@@ -711,31 +788,136 @@ fun HomeScreen(
                                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
                                             chunk.forEach { sc ->
-                                                val tileInteraction = remember { MutableInteractionSource() }
+                                                val isDraggedInFolder = folderDragSite?.id == sc.id
+                                                val inFolderInsert = hoverInFolderInsert?.takeIf { it.first == sc.id }
                                                 Box(
                                                     modifier = Modifier
                                                         .weight(1f)
-                                                        .rufoxPressScale(tileInteraction, pressedScale = 0.94f)
-                                                        .combinedClickable(
-                                                            interactionSource = tileInteraction,
-                                                            indication = null,
-                                                            onClick = {
-                                                                RufoxHaptics.tap(view, settings.hapticsEnabled)
-                                                                openFolderId = null
-                                                                onOpenUrl(sc.url)
-                                                            },
-                                                            onLongClick = {
-                                                                RufoxHaptics.longPress(view, settings.hapticsEnabled)
-                                                                openFolderId = null
-                                                                editingShortcut = sc
+                                                        .zIndex(if (isDraggedInFolder) 12f else 0f)
+                                                        .onGloballyPositioned { coords ->
+                                                            if (!isDraggedInFolder) {
+                                                                folderTileBounds[sc.id] = coords.boundsInRoot()
                                                             }
-                                                        ),
+                                                        }
+                                                        .graphicsLayer {
+                                                            if (isDraggedInFolder) {
+                                                                if (folderDragEscaped) {
+                                                                    alpha = 0f
+                                                                } else {
+                                                                    translationX = folderDragOffset.x
+                                                                    translationY = folderDragOffset.y
+                                                                    scaleX = 1.08f
+                                                                    scaleY = 1.08f
+                                                                    alpha = 0.94f
+                                                                }
+                                                            }
+                                                        }
+                                                        .pointerInput(sc.id, shownFolder.id, folderItems, rootShortcuts, folders, settings.hapticsEnabled) {
+                                                            detectHomeTileTapOrDrag(
+                                                                touchSlop = touchSlop,
+                                                                onTap = {
+                                                                    RufoxHaptics.tap(view, settings.hapticsEnabled)
+                                                                    openFolderId = null
+                                                                    onOpenUrl(sc.url)
+                                                                },
+                                                                onLongPressStart = {
+                                                                    RufoxHaptics.longPress(view, settings.hapticsEnabled)
+                                                                    folderDragSite = sc
+                                                                    folderDragOriginRect = folderTileBounds[sc.id]
+                                                                    folderDragOffset = Offset.Zero
+                                                                    folderDragMovedFar = false
+                                                                    folderDragEscaped = false
+                                                                    hoverInFolderInsert = null
+                                                                    hoverFolderId = null
+                                                                    hoverMergeSiteId = null
+                                                                    hoverInsertSite = null
+                                                                },
+                                                                onDragDelta = { amount ->
+                                                                    folderDragOffset += amount
+                                                                    if (!folderDragMovedFar && hypot(folderDragOffset.x, folderDragOffset.y) >= dragThresholdPx) {
+                                                                        folderDragMovedFar = true
+                                                                    }
+                                                                    val origin = folderDragOriginRect
+                                                                    if (folderDragMovedFar && origin != null) {
+                                                                        val centerNow = origin.center + folderDragOffset
+                                                                        if (!folderDragEscaped) {
+                                                                            val card = folderCardBoundsHolder.rect
+                                                                            val escapeBounds = Rect(
+                                                                                card.left - folderEscapeMarginPx,
+                                                                                card.top - folderEscapeMarginPx,
+                                                                                card.right + folderEscapeMarginPx,
+                                                                                card.bottom + folderEscapeMarginPx
+                                                                            )
+                                                                            if (card.width > 1f && !escapeBounds.contains(centerNow)) {
+                                                                                folderDragEscaped = true
+                                                                                hoverInFolderInsert = null
+                                                                                RufoxHaptics.confirm(view, settings.hapticsEnabled)
+                                                                                updateDropHover(sc.id, centerNow, excludeFolderId = shownFolder.id)
+                                                                            } else {
+                                                                                updateInFolderHover(sc.id, centerNow)
+                                                                            }
+                                                                        } else {
+                                                                            updateDropHover(sc.id, centerNow, excludeFolderId = shownFolder.id)
+                                                                        }
+                                                                    }
+                                                                },
+                                                                onLongPressEnd = { finished ->
+                                                                    val moved = folderDragMovedFar
+                                                                    val escaped = folderDragEscaped
+                                                                    val inFolderTarget = hoverInFolderInsert
+                                                                    val targetFolder = hoverFolderId
+                                                                    val targetMerge = hoverMergeSiteId
+                                                                    val targetSite = hoverInsertSite
+                                                                    clearFolderDragState()
+                                                                    if (!finished) return@detectHomeTileTapOrDrag
+                                                                    if (!moved) {
+                                                                        openFolderId = null
+                                                                        editingShortcut = sc
+                                                                    } else if (!escaped) {
+                                                                        if (inFolderTarget != null) {
+                                                                            RufoxHaptics.confirm(view, settings.hapticsEnabled)
+                                                                            onReorderShortcut(sc.id, inFolderTarget.first, inFolderTarget.second)
+                                                                        }
+                                                                    } else {
+                                                                        openFolderId = null
+                                                                        if (targetFolder != null) {
+                                                                            RufoxHaptics.confirm(view, settings.hapticsEnabled)
+                                                                            onDropShortcutFromFolder(sc.id, targetFolder, null, false)
+                                                                        } else if (targetMerge != null) {
+                                                                            val mergeSc = rootShortcuts.firstOrNull { it.id == targetMerge }
+                                                                            if (mergeSc != null) {
+                                                                                RufoxHaptics.confirm(view, settings.hapticsEnabled)
+                                                                                pendingCreateFolder = sc to mergeSc
+                                                                            } else {
+                                                                                onDropShortcutFromFolder(sc.id, null, null, false)
+                                                                            }
+                                                                        } else if (targetSite != null) {
+                                                                            RufoxHaptics.confirm(view, settings.hapticsEnabled)
+                                                                            onDropShortcutFromFolder(sc.id, null, targetSite.first, targetSite.second)
+                                                                        } else {
+                                                                            RufoxHaptics.confirm(view, settings.hapticsEnabled)
+                                                                            onDropShortcutFromFolder(sc.id, null, null, false)
+                                                                        }
+                                                                    }
+                                                                }
+                                                            )
+                                                        },
                                                     contentAlignment = Alignment.Center
                                                 ) {
                                                     ShortcutTileView(
                                                         shortcut = sc,
                                                         tileSizeDp = 56.dp
                                                     )
+                                                    if (inFolderInsert != null && !folderDragEscaped) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .align(if (inFolderInsert.second) Alignment.CenterEnd else Alignment.CenterStart)
+                                                                .width(3.dp)
+                                                                .height(56.dp)
+                                                                .clip(CircleShape)
+                                                                .background(MaterialTheme.colorScheme.primary)
+                                                        )
+                                                    }
                                                 }
                                             }
                                             repeat(4 - chunk.size) {
@@ -750,161 +932,223 @@ fun HomeScreen(
                 }
             }
         }
-    }
 
-    if (showModeSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { showModeSheet = false },
-            sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-            shape = RufoxShapes.SheetCompact
-        ) {
-            Column(
+        val escapedGhost = folderDragSite
+        val escapedOrigin = folderDragOriginRect
+        if (escapedGhost != null && escapedOrigin != null && folderDragEscaped) {
+            val rootRect = rootBoundsHolder.rect
+            val ghostX = (escapedOrigin.left - rootRect.left + folderDragOffset.x).roundToInt()
+            val ghostY = (escapedOrigin.top - rootRect.top + folderDragOffset.y).roundToInt()
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "Режим новой вкладки",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(horizontal = 4.dp)
-                )
-                RufoxSegmentedGroup {
-                    RufoxSegmentedRow(
-                        title = "Обычная вкладка",
-                        subtitle = "Стандартный профиль браузера",
-                        shape = RufoxShapes.segmented(0, 2),
-                        hapticsEnabled = settings.hapticsEnabled,
-                        leadingContent = {
-                            RufoxTabCountIcon(
-                                count = tabCount,
-                                tint = if (!isPrivate && activeContainer == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                size = 19.dp
-                            )
-                        },
-                        trailing = if (!isPrivate && activeContainer == null) {
-                            { Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp)) }
-                        } else {
-                            null
-                        },
-                        onClick = {
-                            onSelectHomeMode(false, null)
-                            showModeSheet = false
-                        }
-                    )
-                    RufoxSegmentedRow(
-                        title = "Инкогнито",
-                        subtitle = "Без истории и сохранения cookie",
-                        shape = RufoxShapes.segmented(1, 2),
-                        icon = RufoxIcons.IncognitoMask,
-                        iconTint = if (isPrivate) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                        hapticsEnabled = settings.hapticsEnabled,
-                        trailing = if (isPrivate) {
-                            { Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp)) }
-                        } else {
-                            null
-                        },
-                        onClick = {
-                            onSelectHomeMode(true, null)
-                            showModeSheet = false
-                        }
-                    )
-                }
-                if (containers.isNotEmpty()) {
-                    RufoxSegmentedGroup {
-                        containers.forEachIndexed { idx, container ->
-                            val selected = !isPrivate && activeContainer?.id == container.id
-                            val c = Color(container.colorArgb)
-                            RufoxSegmentedRow(
-                                title = container.name,
-                                shape = RufoxShapes.segmented(idx, containers.size),
-                                icon = RufoxIcons.containerIcon(container.iconKey),
-                                iconTint = c,
-                                iconBackground = c.copy(alpha = 0.16f),
-                                hapticsEnabled = settings.hapticsEnabled,
-                                trailing = if (selected) {
-                                    { Icon(Icons.Rounded.Check, contentDescription = null, tint = c, modifier = Modifier.size(18.dp)) }
-                                } else {
-                                    null
-                                },
-                                onClick = {
-                                    onSelectHomeMode(false, container.id)
-                                    showModeSheet = false
-                                }
-                            )
-                        }
+                    .zIndex(50f)
+                    .offset { IntOffset(ghostX, ghostY) }
+                    .graphicsLayer {
+                        scaleX = 1.08f
+                        scaleY = 1.08f
+                        alpha = 0.94f
                     }
+            ) {
+                ShortcutTileView(
+                    shortcut = escapedGhost,
+                    tileSizeDp = tileSizeDp
+                )
+            }
+        }
+
+        RufoxFloatingMenuOverlay(
+            visible = showModeSheet,
+            alignment = Alignment.TopEnd,
+            bottomPadding = 16.dp,
+            onDismiss = { showModeSheet = false }
+        ) {
+            Text(
+                text = "Режим новой вкладки",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+            RufoxFloatingMenuRow(
+                title = "Обычная вкладка",
+                leadingContent = {
+                    RufoxTabCountIcon(
+                        count = tabCount,
+                        tint = if (!isPrivate && activeContainer == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        size = 18.dp
+                    )
+                },
+                hapticsEnabled = settings.hapticsEnabled,
+                trailing = if (!isPrivate && activeContainer == null) {
+                    { Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp)) }
+                } else {
+                    null
+                },
+                onClick = {
+                    onSelectHomeMode(false, null)
+                    showModeSheet = false
                 }
+            )
+            RufoxFloatingMenuRow(
+                title = "Инкогнито",
+                icon = RufoxIcons.IncognitoMask,
+                iconTint = if (isPrivate) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                hapticsEnabled = settings.hapticsEnabled,
+                trailing = if (isPrivate) {
+                    { Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp)) }
+                } else {
+                    null
+                },
+                onClick = {
+                    onSelectHomeMode(true, null)
+                    showModeSheet = false
+                }
+            )
+            containers.forEach { container ->
+                val selected = !isPrivate && activeContainer?.id == container.id
+                val c = Color(container.colorArgb)
+                RufoxFloatingMenuRow(
+                    title = container.name,
+                    icon = RufoxIcons.containerIcon(container.iconKey),
+                    iconTint = c,
+                    hapticsEnabled = settings.hapticsEnabled,
+                    trailing = if (selected) {
+                        { Icon(Icons.Rounded.Check, contentDescription = null, tint = c, modifier = Modifier.size(18.dp)) }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        onSelectHomeMode(false, container.id)
+                        showModeSheet = false
+                    }
+                )
+            }
+        }
+
+        RufoxFloatingMenuOverlay(
+            visible = showEngineMenu,
+            alignment = Alignment.BottomStart,
+            bottomPadding = 74.dp,
+            onDismiss = { showEngineMenu = false }
+        ) {
+            Text(
+                text = "Поисковая система",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+            enabledEngines.forEach { engine ->
+                val selected = engine.id == activeEngine.id
+                RufoxFloatingMenuRow(
+                    title = engine.name,
+                    leadingContent = {
+                        RufoxFaviconIcon(
+                            url = engine.searchTemplate.replace("{query}", ""),
+                            fallbackText = engine.shortLabel,
+                            fallbackColor = MaterialTheme.colorScheme.primary,
+                            size = 22.dp,
+                            cornerRadius = 6.dp
+                        )
+                    },
+                    hapticsEnabled = settings.hapticsEnabled,
+                    trailing = if (selected) {
+                        { Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp)) }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        onSelectSearchEngine(engine.id)
+                        showEngineMenu = false
+                    }
+                )
             }
         }
     }
 
-    if (showEngineMenu) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { showEngineMenu = false },
-            sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-            shape = RufoxShapes.SheetCompact
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "Поисковая система",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(horizontal = 4.dp)
+    pendingCreateFolder?.let { (draggedSc, targetSc) ->
+        val suggested = remember(folders) { HomeFolderLogic.suggestFolderName(folders) }
+        var nameField by remember(draggedSc.id, targetSc.id) {
+            mutableStateOf(
+                TextFieldValue(
+                    text = suggested,
+                    selection = TextRange(0, suggested.length)
                 )
-                RufoxSegmentedGroup {
-                    enabledEngines.forEachIndexed { idx, engine ->
-                        val selected = engine.id == activeEngine.id
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RufoxShapes.segmented(idx, enabledEngines.size))
-                                .background(if (selected) ext.primarySoft else MaterialTheme.colorScheme.surfaceContainer)
-                                .clickable {
-                                    RufoxHaptics.tap(view, settings.hapticsEnabled)
-                                    onSelectSearchEngine(engine.id)
-                                    showEngineMenu = false
-                                }
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            RufoxFaviconIcon(
-                                url = engine.searchTemplate.replace("{query}", ""),
-                                fallbackText = engine.shortLabel,
-                                fallbackColor = MaterialTheme.colorScheme.primary,
-                                size = 28.dp,
-                                cornerRadius = 8.dp
-                            )
-                            Text(
-                                text = engine.name,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (selected) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
+            )
+        }
+        val focusRequester = remember { FocusRequester() }
+        LaunchedEffect(draggedSc.id, targetSc.id) {
+            focusRequester.requestFocus()
+        }
+        AlertDialog(
+            onDismissRequest = { pendingCreateFolder = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RufoxShapes.Dialog,
+            title = { Text("Новая папка", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        RufoxFaviconIcon(
+                            url = targetSc.url,
+                            fallbackText = targetSc.badgeText,
+                            fallbackColor = Color(targetSc.colorArgb),
+                            size = 32.dp,
+                            cornerRadius = 9.dp
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        RufoxFaviconIcon(
+                            url = draggedSc.url,
+                            fallbackText = draggedSc.badgeText,
+                            fallbackColor = Color(draggedSc.colorArgb),
+                            size = 32.dp,
+                            cornerRadius = 9.dp
+                        )
+                        Text(
+                            text = "${targetSc.title}, ${draggedSc.title}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
+                    OutlinedTextField(
+                        value = nameField,
+                        onValueChange = { nameField = it },
+                        label = { Text("Название папки") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester)
+                    )
+                }
+            },
+            dismissButton = {
+                RufoxPillButton(
+                    text = "Отмена",
+                    primary = false,
+                    hapticsEnabled = settings.hapticsEnabled
+                ) {
+                    pendingCreateFolder = null
+                }
+            },
+            confirmButton = {
+                RufoxPillButton(
+                    text = "Создать",
+                    hapticsEnabled = settings.hapticsEnabled
+                ) {
+                    val chosen = nameField.text.trim().ifEmpty { suggested }
+                    onCreateFolderFromShortcuts(draggedSc.id, targetSc.id, chosen)
+                    pendingCreateFolder = null
                 }
             }
-        }
+        )
     }
 
     editingShortcut?.let { target ->

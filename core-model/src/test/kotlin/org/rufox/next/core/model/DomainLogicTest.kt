@@ -2,6 +2,7 @@ package org.rufox.next.core.model
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -154,5 +155,79 @@ class DomainLogicTest {
                 assertFalse("Must reject $bad", RufoxUrlResolver.isSafeNavigableUrl(bad))
             }
         }
+    }
+
+    @Test
+    fun historyNavigationSkipsSamePageHashDuplicatesAndAboutBlank() {
+        val youtubeOnlySamePage = listOf(
+            TabHistoryEntry(0, "about:blank", "about:blank", false),
+            TabHistoryEntry(1, "Video", "https://m.youtube.com/watch?v=fskfBFvnSTo", false),
+            TabHistoryEntry(2, "Video", "https://m.youtube.com/watch?v=fskfBFvnSTo#bottom-sheet", false),
+            TabHistoryEntry(3, "Video", "https://m.youtube.com/watch?v=fskfBFvnSTo#", true),
+            TabHistoryEntry(4, "Video", "https://m.youtube.com/watch?v=fskfBFvnSTo#comments", false)
+        )
+        assertNull(TabHistoryNavigationLogic.resolveBackTargetIndex(youtubeOnlySamePage, "https://m.youtube.com/watch?v=fskfBFvnSTo#"))
+        assertNull(TabHistoryNavigationLogic.resolveForwardTargetIndex(youtubeOnlySamePage, "https://m.youtube.com/watch?v=fskfBFvnSTo#"))
+        assertTrue(TabHistoryNavigationLogic.filteredMenuEntries(youtubeOnlySamePage, "https://m.youtube.com/watch?v=fskfBFvnSTo#", forward = false).isEmpty())
+        assertTrue(TabHistoryNavigationLogic.filteredMenuEntries(youtubeOnlySamePage, "https://m.youtube.com/watch?v=fskfBFvnSTo#", forward = true).isEmpty())
+
+        val multiPage = listOf(
+            TabHistoryEntry(0, "Home", "https://m.youtube.com/", false),
+            TabHistoryEntry(1, "Video", "https://m.youtube.com/watch?v=abc", false),
+            TabHistoryEntry(2, "Video", "https://m.youtube.com/watch?v=abc#bottom-sheet", true),
+            TabHistoryEntry(3, "Video", "https://m.youtube.com/watch?v=abc#", false),
+            TabHistoryEntry(4, "Channel", "https://m.youtube.com/@demo", false)
+        )
+        assertEquals(0, TabHistoryNavigationLogic.resolveBackTargetIndex(multiPage, "https://m.youtube.com/watch?v=abc#bottom-sheet"))
+        assertEquals(4, TabHistoryNavigationLogic.resolveForwardTargetIndex(multiPage, "https://m.youtube.com/watch?v=abc#bottom-sheet"))
+        val backMenu = TabHistoryNavigationLogic.filteredMenuEntries(multiPage, "https://m.youtube.com/watch?v=abc#bottom-sheet", forward = false)
+        assertEquals(listOf(0), backMenu.map { it.index })
+        val fwdMenu = TabHistoryNavigationLogic.filteredMenuEntries(multiPage, "https://m.youtube.com/watch?v=abc#bottom-sheet", forward = true)
+        assertEquals(listOf(4), fwdMenu.map { it.index })
+    }
+
+    @Test
+    fun homeFolderCreateReorderDragOutAndAutoDissolve() {
+        val s1 = HomeShortcut("s1", "ChatGPT", "https://chatgpt.com", "CH", 0xFF111111)
+        val s2 = HomeShortcut("s2", "Cursor", "https://cursor.com", "CU", 0xFF222222)
+        val s3 = HomeShortcut("s3", "GitHub", "https://github.com", "GH", 0xFF333333)
+
+        val (folders1, shortcuts1) = HomeFolderLogic.createFolderFromShortcuts(
+            folders = emptyList(),
+            shortcuts = listOf(s1, s2, s3),
+            draggedId = "s2",
+            targetId = "s1",
+            chosenName = "Вайбкодинг",
+            newFolderId = "f1"
+        )
+        assertEquals(1, folders1.size)
+        assertEquals("Вайбкодинг", folders1[0].name)
+        assertEquals("f1", shortcuts1.first { it.id == "s1" }.folderId)
+        assertEquals("f1", shortcuts1.first { it.id == "s2" }.folderId)
+        assertNull(shortcuts1.first { it.id == "s3" }.folderId)
+
+        val reorderedInFolder = HomeFolderLogic.reorderShortcut(shortcuts1, "s2", "s1", insertAfter = false)
+        val inFolderIds = reorderedInFolder.filter { it.folderId == "f1" }.map { it.id }
+        assertEquals(listOf("s2", "s1"), inFolderIds)
+
+        val (folders2, shortcuts2) = HomeFolderLogic.moveShortcut(
+            folders = folders1,
+            shortcuts = reorderedInFolder,
+            shortcutId = "s2",
+            targetFolderId = null,
+            reorderTargetId = "s3",
+            insertAfter = false
+        )
+        assertEquals(1, folders2.size)
+        assertEquals(listOf("s2", "s3"), shortcuts2.filter { it.folderId == null }.map { it.id })
+
+        val (folders3, shortcuts3) = HomeFolderLogic.moveShortcut(
+            folders = folders2,
+            shortcuts = shortcuts2,
+            shortcutId = "s1",
+            targetFolderId = null
+        )
+        assertTrue(folders3.isEmpty())
+        assertTrue(shortcuts3.all { it.folderId == null })
     }
 }

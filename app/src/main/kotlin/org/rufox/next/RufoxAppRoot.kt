@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -48,26 +47,26 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FolderOff
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -111,6 +110,8 @@ import org.mozilla.geckoview.GeckoRuntime
 import org.rufox.next.core.design.LocalRufoxColors
 import org.rufox.next.core.design.RufoxCircleButton
 import org.rufox.next.core.design.RufoxFaviconIcon
+import org.rufox.next.core.design.RufoxFloatingMenuOverlay
+import org.rufox.next.core.design.RufoxFloatingMenuRow
 import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.design.RufoxIcons
 import org.rufox.next.core.design.RufoxMotion
@@ -141,6 +142,7 @@ import org.rufox.next.core.model.ExportedGeckoPref
 import org.rufox.next.core.model.ExtensionMetaRecord
 import org.rufox.next.core.model.GeckoPrefState
 import org.rufox.next.core.model.HomeFolder
+import org.rufox.next.core.model.HomeFolderLogic
 import org.rufox.next.core.model.HomeShortcut
 import org.rufox.next.core.model.ImportPreviewStats
 import org.rufox.next.core.model.InstalledExtensionInfo
@@ -154,10 +156,12 @@ import org.rufox.next.core.model.RufoxContainerSpec
 import org.rufox.next.core.model.RufoxCookieItem
 import org.rufox.next.core.model.RufoxDefaults
 import org.rufox.next.core.model.RufoxHistoryItem
+import org.rufox.next.core.model.RufoxTabGroup
 import org.rufox.next.core.model.RufoxUrlResolver
 import org.rufox.next.core.model.SearchEngineConfig
 import org.rufox.next.core.model.StartupDestination
 import org.rufox.next.core.model.TabHistoryEntry
+import org.rufox.next.core.model.TabHistoryNavigationLogic
 import org.rufox.next.core.model.TabPartitionLogic
 import org.rufox.next.core.model.TabsPage
 import org.rufox.next.core.model.TabsViewMode
@@ -203,7 +207,6 @@ import org.rufox.next.feature.settings.SitePermissionsScreen
 import org.rufox.next.feature.settings.ThemeAndSitesScreen
 import org.rufox.next.feature.settings.TrackingProtectionScreen
 import org.rufox.next.feature.settings.TranslatorSettingsScreen
-import org.rufox.next.feature.tabs.SideTabDrawerOverlay
 import org.rufox.next.feature.tabs.TabsScreen
 import java.io.File
 import java.nio.charset.StandardCharsets
@@ -290,7 +293,8 @@ fun RufoxAppRoot(
     var homeContainerId by remember { mutableStateOf<String?>(null) }
     var activeTabsPage by remember { mutableStateOf(TabsPage.NORMAL) }
     var menuOpen by remember { mutableStateOf(false) }
-    var sideDrawerOpen by remember { mutableStateOf(false) }
+    var activeGroupMenuOpen by remember { mutableStateOf(false) }
+    var renamingBrowserGroup by remember { mutableStateOf<RufoxTabGroup?>(null) }
     var addressEditorOpen by remember { mutableStateOf(false) }
     var addressEditorInitialText by remember { mutableStateOf("") }
     var siteInfoOpen by remember { mutableStateOf(false) }
@@ -1036,7 +1040,7 @@ fun RufoxAppRoot(
         if (engineState.isInFullscreen || isInPipMode) {
             findBarOpen = false
             menuOpen = false
-            sideDrawerOpen = false
+            activeGroupMenuOpen = false
             siteInfoOpen = false
             addressEditorOpen = false
             translateSheetOpen = false
@@ -1047,7 +1051,7 @@ fun RufoxAppRoot(
     }
 
     val hasBlockingOverlay = engineState.isInFullscreen || activeExtensionPopup != null ||
-        addressEditorOpen || findBarOpen || sideDrawerOpen || menuOpen || siteInfoOpen ||
+        addressEditorOpen || findBarOpen || activeGroupMenuOpen || menuOpen || siteInfoOpen ||
         translateSheetOpen || historySheetForward != null || addressMenuFromBrowser != null ||
         tabButtonMenuCanClose != null || contextMenuData != null || containerPickerUrl != null
     val canPredictiveBackSettings = !hasBlockingOverlay && currentRoute is AppRoute.Settings && backStack.size > 1
@@ -1130,7 +1134,7 @@ fun RufoxAppRoot(
                 findMatchText = ""
                 tabController.clearFindInPage()
             }
-            sideDrawerOpen -> sideDrawerOpen = false
+            activeGroupMenuOpen -> activeGroupMenuOpen = false
             menuOpen -> menuOpen = false
             siteInfoOpen -> siteInfoOpen = false
             contextMenuData != null -> onClearContextMenu()
@@ -1154,13 +1158,15 @@ fun RufoxAppRoot(
             if (shouldMountBrowser && activeTab != null) {
                 val browserRouteActive = currentRoute == AppRoute.Browser &&
                     !addressEditorOpen &&
-                    !sideDrawerOpen &&
+                    !activeGroupMenuOpen &&
                     !menuOpen &&
                     !siteInfoOpen &&
                     !translateSheetOpen
                 BrowserScreen(
                     activeTab = activeTab,
                     activeSession = tabController.getSession(activeTab.id),
+                    activeGroup = engineState.activeTabGroup,
+                    activeGroupTabs = engineState.activeGroupTabs,
                     containers = stored.containers,
                     tabCount = engineState.normalTabCount,
                     swipeEnabled = stored.settings.swipeToolbarToSwitchTabs,
@@ -1250,7 +1256,25 @@ fun RufoxAppRoot(
                     onLongPressTabs = { tabButtonMenuCanClose = true },
                     onOpenMenu = { menuOpen = true },
                     onOpenDownloads = { navigate(AppRoute.Settings(SettingsDestination.DOWNLOADS_LIST)) },
-                    onOpenSideDrawer = { sideDrawerOpen = true },
+                    onSelectGroupTab = { tid -> tabController.selectTab(tid) },
+                    onCloseGroupTab = { tid ->
+                        val closingActive = tid == engineState.activeTabId
+                        val emptied = tabController.closeTab(tid)
+                        if (closingActive && emptied) {
+                            homeIsPrivate = false
+                            homeContainerId = null
+                            navigate(AppRoute.Home)
+                        }
+                    },
+                    onAddTabToActiveGroup = {
+                        val grp = engineState.activeTabGroup
+                        if (grp != null) {
+                            tabController.openNewTabInGroup(grp.id)
+                            addressEditorInitialText = ""
+                            addressEditorOpen = true
+                        }
+                    },
+                    onOpenActiveGroupMenu = { activeGroupMenuOpen = true },
                     onOpenAddressEdit = {
                         addressEditorInitialText = activeTab.url
                         addressEditorOpen = true
@@ -1318,45 +1342,44 @@ fun RufoxAppRoot(
                                     onOpenMenu = { menuOpen = true },
                                     onMoveShortcutToFolder = { scId, targetFolderId ->
                                         scope.launch {
-                                            repository.updateHome(
-                                                transformFolders = { it },
-                                                transformShortcuts = { list ->
-                                                    list.map { if (it.id == scId) it.copy(folderId = targetFolderId) else it }
-                                                }
-                                            )
+                                            repository.updateHomeAtomic { foldersNow, shortcutsNow ->
+                                                HomeFolderLogic.moveShortcut(
+                                                    folders = foldersNow,
+                                                    shortcuts = shortcutsNow,
+                                                    shortcutId = scId,
+                                                    targetFolderId = targetFolderId
+                                                )
+                                            }
                                         }
                                     },
-                                    onCreateFolderFromShortcuts = { draggedId, targetId ->
+                                    onDropShortcutFromFolder = { scId, targetFolderId, reorderTargetId, insertAfter ->
+                                        scope.launch {
+                                            repository.updateHomeAtomic { foldersNow, shortcutsNow ->
+                                                HomeFolderLogic.moveShortcut(
+                                                    folders = foldersNow,
+                                                    shortcuts = shortcutsNow,
+                                                    shortcutId = scId,
+                                                    targetFolderId = targetFolderId,
+                                                    reorderTargetId = reorderTargetId,
+                                                    insertAfter = insertAfter
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onCreateFolderFromShortcuts = { draggedId, targetId, chosenName ->
                                         if (draggedId != targetId) {
                                             val newFolderId = UUID.randomUUID().toString()
                                             scope.launch {
-                                                repository.updateHome(
-                                                    transformFolders = { list ->
-                                                        val used = list.map { it.name.trim().lowercase(Locale.ROOT) }.toSet()
-                                                        var candidate = "Папка"
-                                                        var num = 2
-                                                        while (candidate.lowercase(Locale.ROOT) in used) {
-                                                            candidate = "Папка $num"
-                                                            num += 1
-                                                        }
-                                                        list + HomeFolder(id = newFolderId, name = candidate)
-                                                    },
-                                                    transformShortcuts = { list ->
-                                                        val hasDragged = list.any { it.id == draggedId && it.folderId == null }
-                                                        val hasTarget = list.any { it.id == targetId && it.folderId == null }
-                                                        if (hasDragged && hasTarget) {
-                                                            list.map { sc ->
-                                                                if (sc.id == targetId || sc.id == draggedId) {
-                                                                    sc.copy(folderId = newFolderId)
-                                                                } else {
-                                                                    sc
-                                                                }
-                                                            }
-                                                        } else {
-                                                            list
-                                                        }
-                                                    }
-                                                )
+                                                repository.updateHomeAtomic { foldersNow, shortcutsNow ->
+                                                    HomeFolderLogic.createFolderFromShortcuts(
+                                                        folders = foldersNow,
+                                                        shortcuts = shortcutsNow,
+                                                        draggedId = draggedId,
+                                                        targetId = targetId,
+                                                        chosenName = chosenName,
+                                                        newFolderId = newFolderId
+                                                    )
+                                                }
                                             }
                                         }
                                     },
@@ -1365,20 +1388,7 @@ fun RufoxAppRoot(
                                             repository.updateHome(
                                                 transformFolders = { it },
                                                 transformShortcuts = { list ->
-                                                    val root = list.filter { it.folderId == null }.toMutableList()
-                                                    val inFolders = list.filter { it.folderId != null }
-                                                    val fromIdx = root.indexOfFirst { it.id == draggedId }
-                                                    if (fromIdx in root.indices) {
-                                                        val moved = root.removeAt(fromIdx)
-                                                        val targetIdx = root.indexOfFirst { it.id == targetId }
-                                                        if (targetIdx in root.indices) {
-                                                            val insertIdx = (if (insertAfter) targetIdx + 1 else targetIdx).coerceIn(0, root.size)
-                                                            root.add(insertIdx, moved)
-                                                        } else {
-                                                            root.add(moved)
-                                                        }
-                                                    }
-                                                    root + inFolders
+                                                    HomeFolderLogic.reorderShortcut(list, draggedId, targetId, insertAfter)
                                                 }
                                             )
                                         }
@@ -1406,10 +1416,16 @@ fun RufoxAppRoot(
                                     },
                                     onRemoveShortcut = { scId ->
                                         scope.launch {
-                                            repository.updateHome(
-                                                transformFolders = { it },
-                                                transformShortcuts = { list -> list.filterNot { it.id == scId } }
-                                            )
+                                            repository.updateHomeAtomic { foldersNow, shortcutsNow ->
+                                                val sourceFid = shortcutsNow.firstOrNull { it.id == scId }?.folderId
+                                                val nextShortcuts = shortcutsNow.filterNot { it.id == scId }
+                                                val nextFolders = HomeFolderLogic.pruneDissolvedFolder(
+                                                    folders = foldersNow,
+                                                    shortcuts = nextShortcuts,
+                                                    sourceFolderId = sourceFid
+                                                )
+                                                nextFolders to nextShortcuts
+                                            }
                                         }
                                     },
                                     onRenameFolder = { folderId, newName ->
@@ -1471,6 +1487,7 @@ fun RufoxAppRoot(
                                     activePage = activeTabsPage,
                                     viewMode = stored.settings.tabsViewMode,
                                     hapticsEnabled = stored.settings.hapticsEnabled,
+                                    lastClosedTab = engineState.lastClosedTab,
                                     onSelectPage = { activeTabsPage = it },
                                     onToggleViewMode = {
                                         val next = if (stored.settings.tabsViewMode == TabsViewMode.LIST) TabsViewMode.GRID else TabsViewMode.LIST
@@ -1486,10 +1503,22 @@ fun RufoxAppRoot(
                                         navigate(AppRoute.Browser)
                                     },
                                     onCloseTab = { id -> tabController.closeTab(id) },
+                                    onUndoCloseTab = {
+                                        if (tabController.undoLastClosedTab()) {
+                                            navigate(AppRoute.Browser)
+                                        }
+                                    },
+                                    onDismissUndoCloseTab = { tabController.clearLastClosedTab() },
                                     onCreateTab = { isPriv, ctxId ->
                                         homeIsPrivate = isPriv
                                         homeContainerId = if (isPriv) null else ctxId
                                         navigate(AppRoute.Home)
+                                    },
+                                    onCreateTabInGroup = { gid ->
+                                        tabController.openNewTabInGroup(gid)
+                                        navigate(AppRoute.Browser)
+                                        addressEditorInitialText = ""
+                                        addressEditorOpen = true
                                     },
                                     onCreateGroup = {
                                         val isPriv = activeTabsPage == TabsPage.INCOGNITO
@@ -1501,10 +1530,12 @@ fun RufoxAppRoot(
                                         tabController.createGroupFromActiveOrFirst(isPriv, ctxId)
                                     },
                                     onCreateGroupForTab = { tid -> tabController.createGroupForTab(tid) },
+                                    onCreateGroupFromTabs = { dragId, targetId -> tabController.createGroupFromTabs(dragId, targetId) },
                                     onMoveTabToGroup = { tid, gid -> tabController.addTabToGroup(tid, gid) },
                                     onReorderTab = { dragId, targetId, after -> tabController.reorderTab(dragId, targetId, after) },
                                     onToggleGroupCollapse = { gid -> tabController.toggleGroupCollapsed(gid) },
                                     onRenameGroup = { gid, name -> tabController.renameGroup(gid, name) },
+                                    onRecolorGroup = { gid, colorArgb -> tabController.recolorGroup(gid, colorArgb) },
                                     onUngroup = { gid -> tabController.ungroup(gid) },
                                     onDeleteGroup = { gid -> tabController.deleteGroupAndTabs(gid) },
                                     onCopyTabUrl = { copyToClipboard(it) },
@@ -2199,57 +2230,122 @@ fun RufoxAppRoot(
             }
 
             if (!engineState.isInFullscreen && !isInPipMode) {
-            SideTabDrawerOverlay(
-                visible = sideDrawerOpen,
-                tabs = engineState.tabs,
-                groups = engineState.groups,
-                containers = stored.containers,
-                activeTabId = engineState.activeTabId,
-                viewMode = stored.settings.tabsViewMode,
-                hapticsEnabled = stored.settings.hapticsEnabled,
-                onDismiss = { sideDrawerOpen = false },
-                onSelectTab = { id ->
-                    val selected = engineState.tabs.firstOrNull { it.id == id }
-                    if (selected != null) {
-                        homeIsPrivate = selected.isPrivate
-                        homeContainerId = if (selected.isPrivate) null else selected.contextId
-                    }
-                    tabController.selectTab(id)
-                },
-                onCloseTab = { id ->
-                    val closingActive = id == engineState.activeTabId
-                    val emptied = tabController.closeTab(id)
-                    if (closingActive && emptied) {
-                        sideDrawerOpen = false
-                        if (currentRoute == AppRoute.Browser) {
-                            homeIsPrivate = false
-                            homeContainerId = null
-                            navigate(AppRoute.Home)
+            val activeStripGroup = engineState.activeTabGroup
+            RufoxFloatingMenuOverlay(
+                visible = activeGroupMenuOpen && activeStripGroup != null,
+                alignment = Alignment.BottomStart,
+                bottomPadding = 134.dp,
+                onDismiss = { activeGroupMenuOpen = false }
+            ) {
+                if (activeStripGroup != null) {
+                    Text(
+                        text = activeStripGroup.title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RufoxDefaults.groupPalette.forEach { swatchArgb ->
+                            val selected = activeStripGroup.colorArgb == swatchArgb
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(swatchArgb))
+                                    .clickable {
+                                        RufoxHaptics.tap(view, stored.settings.hapticsEnabled)
+                                        tabController.recolorGroup(activeStripGroup.id, swatchArgb)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = Color.Black,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
                         }
                     }
-                },
-                onToggleViewMode = {
-                    val next = if (stored.settings.tabsViewMode == TabsViewMode.LIST) TabsViewMode.GRID else TabsViewMode.LIST
-                    scope.launch { repository.updateSettings { it.copy(tabsViewMode = next) } }
-                },
-                onCreateTab = { isPriv, ctxId ->
-                    homeIsPrivate = isPriv
-                    homeContainerId = if (isPriv) null else ctxId
-                    navigate(AppRoute.Home)
-                },
-                onCreateGroup = { isPriv, ctxId ->
-                    tabController.createGroupFromActiveOrFirst(isPriv, ctxId)
-                },
-                onCreateGroupForTab = { tid -> tabController.createGroupForTab(tid) },
-                onMoveTabToGroup = { tid, gid -> tabController.addTabToGroup(tid, gid) },
-                onReorderTab = { dragId, targetId, after -> tabController.reorderTab(dragId, targetId, after) },
-                onToggleGroupCollapse = { gid -> tabController.toggleGroupCollapsed(gid) },
-                onRenameGroup = { gid, name -> tabController.renameGroup(gid, name) },
-                onUngroup = { gid -> tabController.ungroup(gid) },
-                onDeleteGroup = { gid -> tabController.deleteGroupAndTabs(gid) },
-                onCopyTabUrl = { copyToClipboard(it) },
-                onShareTabUrl = { shareText(it) }
-            )
+                    RufoxFloatingMenuRow(
+                        title = "Новая вкладка в группе",
+                        icon = Icons.Rounded.Add,
+                        hapticsEnabled = stored.settings.hapticsEnabled,
+                        onClick = {
+                            activeGroupMenuOpen = false
+                            tabController.openNewTabInGroup(activeStripGroup.id)
+                            addressEditorInitialText = ""
+                            addressEditorOpen = true
+                        }
+                    )
+                    RufoxFloatingMenuRow(
+                        title = "Переименовать",
+                        icon = Icons.Rounded.Edit,
+                        hapticsEnabled = stored.settings.hapticsEnabled,
+                        onClick = {
+                            activeGroupMenuOpen = false
+                            renamingBrowserGroup = activeStripGroup
+                        }
+                    )
+                    RufoxFloatingMenuRow(
+                        title = "Расформировать группу",
+                        icon = Icons.Rounded.FolderOff,
+                        hapticsEnabled = stored.settings.hapticsEnabled,
+                        onClick = {
+                            activeGroupMenuOpen = false
+                            tabController.ungroup(activeStripGroup.id)
+                        }
+                    )
+                    RufoxFloatingMenuRow(
+                        title = "Удалить группу и вкладки",
+                        icon = Icons.Rounded.DeleteOutline,
+                        danger = true,
+                        hapticsEnabled = stored.settings.hapticsEnabled,
+                        onClick = {
+                            activeGroupMenuOpen = false
+                            tabController.deleteGroupAndTabs(activeStripGroup.id)
+                            if (tabController.state.value.activeTab == null) {
+                                navigate(AppRoute.Home)
+                            }
+                        }
+                    )
+                }
+            }
+
+            renamingBrowserGroup?.let { grp ->
+                var text by remember(grp.id) { mutableStateOf(grp.title) }
+                AlertDialog(
+                    onDismissRequest = { renamingBrowserGroup = null },
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RufoxShapes.Dialog,
+                    title = { Text("Переименовать группу", style = MaterialTheme.typography.titleMedium) },
+                    text = {
+                        OutlinedTextField(
+                            value = text,
+                            onValueChange = { text = it },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    },
+                    dismissButton = { RufoxPillButton(text = "Отмена", primary = false) { renamingBrowserGroup = null } },
+                    confirmButton = {
+                        RufoxPillButton(text = "Сохранить") {
+                            tabController.renameGroup(grp.id, text)
+                            renamingBrowserGroup = null
+                        }
+                    }
+                )
+            }
 
             AnimatedVisibility(
                 visible = addressEditorOpen,
@@ -3039,102 +3135,103 @@ fun RufoxAppRoot(
             )
         }
 
-        historySheetForward?.let { isForward ->
-            TabHistoryBottomSheet(
-                forward = isForward,
-                entries = engineState.activeTabHistory,
-                hapticsEnabled = stored.settings.hapticsEnabled,
-                onSelectIndex = { targetIdx ->
-                    historySheetForward = null
-                    tabController.gotoHistoryIndex(targetIdx)
-                },
-                onDismiss = { historySheetForward = null }
-            )
-        }
+        TabHistoryBottomSheet(
+            visible = historySheetForward != null,
+            forward = historySheetForward == true,
+            currentUrl = activeTab?.url.orEmpty(),
+            entries = engineState.activeTabHistory,
+            hapticsEnabled = stored.settings.hapticsEnabled,
+            onSelectIndex = { targetIdx ->
+                historySheetForward = null
+                tabController.gotoHistoryIndex(targetIdx)
+            },
+            onDismiss = { historySheetForward = null }
+        )
 
-        addressMenuFromBrowser?.let { fromBrowser ->
-            val clipText = remember(fromBrowser) { readClipboardText() }
-            AddressBarLongPressSheet(
-                fromBrowser = fromBrowser,
-                activeTabUrl = if (fromBrowser) activeTab?.url else null,
-                clipboardText = clipText,
-                hapticsEnabled = stored.settings.hapticsEnabled,
-                onPasteAndGo = { pasted ->
-                    addressMenuFromBrowser = null
-                    if (fromBrowser && activeTab != null) {
-                        tabController.loadInActiveOrNew(
-                            rawInput = pasted,
-                            engine = activeEngine,
-                            isPrivate = activeTab.isPrivate,
-                            contextId = activeTab.contextId,
-                            desktopMode = stored.settings.sitePermissions.alwaysDesktopSite
-                        )
-                    } else {
-                        openUrlInContext(pasted, homeIsPrivate, homeContainerId)
-                    }
-                },
-                onPaste = { pasted ->
-                    addressMenuFromBrowser = null
-                    addressEditorInitialText = pasted
-                    addressEditorOpen = true
-                },
-                onCopyUrl = { url ->
-                    addressMenuFromBrowser = null
-                    copyToClipboard(url)
-                },
-                onShareUrl = { url ->
-                    addressMenuFromBrowser = null
-                    shareText(url)
-                },
-                onDismiss = { addressMenuFromBrowser = null }
-            )
+        val clipText = remember(addressMenuFromBrowser) {
+            if (addressMenuFromBrowser != null) readClipboardText() else null
         }
-
-        tabButtonMenuCanClose?.let { canClose ->
-            val tabCounts = remember(engineState.tabs, stored.containers) {
-                stored.containers.associate { c ->
-                    c.id to engineState.tabs.count { !it.isPrivate && it.contextId == c.id }
+        AddressBarLongPressSheet(
+            visible = addressMenuFromBrowser != null,
+            fromBrowser = addressMenuFromBrowser == true,
+            activeTabUrl = if (addressMenuFromBrowser == true) activeTab?.url else null,
+            clipboardText = clipText,
+            hapticsEnabled = stored.settings.hapticsEnabled,
+            onPasteAndGo = { pasted ->
+                val fromBrowser = addressMenuFromBrowser == true
+                addressMenuFromBrowser = null
+                if (fromBrowser && activeTab != null) {
+                    tabController.loadInActiveOrNew(
+                        rawInput = pasted,
+                        engine = activeEngine,
+                        isPrivate = activeTab.isPrivate,
+                        contextId = activeTab.contextId,
+                        desktopMode = stored.settings.sitePermissions.alwaysDesktopSite
+                    )
+                } else {
+                    openUrlInContext(pasted, homeIsPrivate, homeContainerId)
                 }
+            },
+            onPaste = { pasted ->
+                addressMenuFromBrowser = null
+                addressEditorInitialText = pasted
+                addressEditorOpen = true
+            },
+            onCopyUrl = { url ->
+                addressMenuFromBrowser = null
+                copyToClipboard(url)
+            },
+            onShareUrl = { url ->
+                addressMenuFromBrowser = null
+                shareText(url)
+            },
+            onDismiss = { addressMenuFromBrowser = null }
+        )
+
+        val tabCounts = remember(engineState.tabs, stored.containers) {
+            stored.containers.associate { c ->
+                c.id to engineState.tabs.count { !it.isPrivate && it.contextId == c.id }
             }
-            TabButtonLongPressSheet(
-                canCloseCurrent = canClose && activeTab != null,
-                normalTabCount = engineState.normalTabCount,
-                containers = stored.containers,
-                tabsCountByContainer = tabCounts,
-                hapticsEnabled = stored.settings.hapticsEnabled,
-                onNewNormalTab = {
-                    tabButtonMenuCanClose = null
-                    homeIsPrivate = false
-                    homeContainerId = null
-                    navigate(AppRoute.Home)
-                },
-                onNewPrivateTab = {
-                    tabButtonMenuCanClose = null
-                    homeIsPrivate = true
-                    homeContainerId = null
-                    navigate(AppRoute.Home)
-                },
-                onNewContainerTab = { cid ->
-                    tabButtonMenuCanClose = null
-                    homeIsPrivate = false
-                    homeContainerId = cid
-                    navigate(AppRoute.Home)
-                },
-                onCloseCurrentTab = {
-                    tabButtonMenuCanClose = null
-                    val current = activeTab
-                    if (current != null) {
-                        val emptied = tabController.closeTab(current.id)
-                        if (emptied || engineState.tabs.size <= 1) {
-                            homeIsPrivate = false
-                            homeContainerId = null
-                            navigate(AppRoute.Home)
-                        }
-                    }
-                },
-                onDismiss = { tabButtonMenuCanClose = null }
-            )
         }
+        TabButtonLongPressSheet(
+            visible = tabButtonMenuCanClose != null,
+            canCloseCurrent = tabButtonMenuCanClose == true && activeTab != null,
+            normalTabCount = engineState.normalTabCount,
+            containers = stored.containers,
+            tabsCountByContainer = tabCounts,
+            hapticsEnabled = stored.settings.hapticsEnabled,
+            onNewNormalTab = {
+                tabButtonMenuCanClose = null
+                homeIsPrivate = false
+                homeContainerId = null
+                navigate(AppRoute.Home)
+            },
+            onNewPrivateTab = {
+                tabButtonMenuCanClose = null
+                homeIsPrivate = true
+                homeContainerId = null
+                navigate(AppRoute.Home)
+            },
+            onNewContainerTab = { cid ->
+                tabButtonMenuCanClose = null
+                homeIsPrivate = false
+                homeContainerId = cid
+                navigate(AppRoute.Home)
+            },
+            onCloseCurrentTab = {
+                tabButtonMenuCanClose = null
+                val current = activeTab
+                if (current != null) {
+                    val emptied = tabController.closeTab(current.id)
+                    if (emptied || engineState.tabs.size <= 1) {
+                        homeIsPrivate = false
+                        homeContainerId = null
+                        navigate(AppRoute.Home)
+                    }
+                }
+            },
+            onDismiss = { tabButtonMenuCanClose = null }
+        )
 
         if (!pendingExternalUrl.isNullOrBlank() && stored.settings.askExternalLinkMode) {
             var urlExpanded by remember { mutableStateOf(false) }
@@ -3238,80 +3335,64 @@ private data class AddressSuggestionItem(
     val timestamp: Long
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TabHistoryBottomSheet(
+    visible: Boolean,
     forward: Boolean,
+    currentUrl: String,
     entries: List<TabHistoryEntry>,
     hapticsEnabled: Boolean,
     onSelectIndex: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val items = remember(entries, forward) {
-        val currentIdx = entries.firstOrNull { it.isCurrent }?.index ?: -1
-        if (currentIdx < 0) {
-            emptyList()
-        } else if (forward) {
-            entries.filter { it.index > currentIdx }
-        } else {
-            entries.filter { it.index < currentIdx }.reversed()
-        }
+    val items = remember(entries, currentUrl, forward) {
+        TabHistoryNavigationLogic.filteredMenuEntries(entries, currentUrl, forward)
     }
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        shape = RufoxShapes.SheetCompact
+    RufoxFloatingMenuOverlay(
+        visible = visible,
+        alignment = Alignment.BottomStart,
+        bottomPadding = 76.dp,
+        onDismiss = onDismiss
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        Text(
+            text = if (forward) "История вперёд" else "История назад",
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+        )
+        if (items.isEmpty()) {
             Text(
-                text = if (forward) "История вперёд" else "История назад",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(horizontal = 4.dp)
+                text = "Нет других страниц в истории",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
             )
-            if (items.isEmpty()) {
-                Text(
-                    text = "Нет записей в истории вкладки",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
-                )
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 360.dp)
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    RufoxSegmentedGroup {
-                        items.forEachIndexed { idx, entry ->
-                            val host = RufoxUrlResolver.extractHost(entry.url).ifBlank { entry.url }
-                            val title = entry.title.ifBlank { host }
-                            RufoxSegmentedRow(
-                                title = title,
-                                subtitle = host,
-                                shape = RufoxShapes.segmented(idx, items.size),
-                                hapticsEnabled = hapticsEnabled,
-                                leadingContent = {
-                                    RufoxFaviconIcon(
-                                        url = entry.url,
-                                        fallbackText = title.take(2),
-                                        fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        size = 24.dp,
-                                        cornerRadius = 7.dp
-                                    )
-                                },
-                                onClick = { onSelectIndex(entry.index) }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                items.forEach { entry ->
+                    val host = RufoxUrlResolver.extractHost(entry.url).ifBlank { entry.url }
+                    val title = entry.title.ifBlank { host }
+                    RufoxFloatingMenuRow(
+                        title = title,
+                        subtitle = host,
+                        hapticsEnabled = hapticsEnabled,
+                        leadingContent = {
+                            RufoxFaviconIcon(
+                                url = entry.url,
+                                fallbackText = title.take(2),
+                                fallbackColor = MaterialTheme.colorScheme.surfaceContainer,
+                                size = 22.dp,
+                                cornerRadius = 6.dp
                             )
-                        }
-                    }
+                        },
+                        onClick = { onSelectIndex(entry.index) }
+                    )
                 }
             }
         }
@@ -3325,9 +3406,9 @@ private data class AddressLongPressAction(
     val onClick: () -> Unit
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AddressBarLongPressSheet(
+    visible: Boolean,
     fromBrowser: Boolean,
     activeTabUrl: String?,
     clipboardText: String?,
@@ -3338,64 +3419,47 @@ private fun AddressBarLongPressSheet(
     onShareUrl: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        shape = RufoxShapes.SheetCompact
-    ) {
-        val actions = buildList<AddressLongPressAction> {
-            if (!clipboardText.isNullOrBlank()) {
-                add(AddressLongPressAction("Вставить и перейти", clipboardText.take(80), Icons.AutoMirrored.Rounded.OpenInNew) { onPasteAndGo(clipboardText) })
-                add(AddressLongPressAction("Вставить", null, Icons.Rounded.ContentPaste) { onPaste(clipboardText) })
-            }
-            if (fromBrowser && !activeTabUrl.isNullOrBlank()) {
-                val host = RufoxUrlResolver.extractHost(activeTabUrl).ifBlank { activeTabUrl }
-                add(AddressLongPressAction("Копировать ссылку", host, Icons.Rounded.ContentCopy) { onCopyUrl(activeTabUrl) })
-                add(AddressLongPressAction("Поделиться ссылкой", null, Icons.Rounded.Share) { onShareUrl(activeTabUrl) })
-            }
+    val actions = buildList<AddressLongPressAction> {
+        if (!clipboardText.isNullOrBlank()) {
+            add(AddressLongPressAction("Вставить и перейти", clipboardText.take(80), Icons.AutoMirrored.Rounded.OpenInNew) { onPasteAndGo(clipboardText) })
+            add(AddressLongPressAction("Вставить", null, Icons.Rounded.ContentPaste) { onPaste(clipboardText) })
         }
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        if (fromBrowser && !activeTabUrl.isNullOrBlank()) {
+            val host = RufoxUrlResolver.extractHost(activeTabUrl).ifBlank { activeTabUrl }
+            add(AddressLongPressAction("Копировать ссылку", host, Icons.Rounded.ContentCopy) { onCopyUrl(activeTabUrl) })
+            add(AddressLongPressAction("Поделиться ссылкой", null, Icons.Rounded.Share) { onShareUrl(activeTabUrl) })
+        }
+    }
+    RufoxFloatingMenuOverlay(
+        visible = visible,
+        alignment = Alignment.BottomCenter,
+        bottomPadding = if (fromBrowser) 124.dp else 76.dp,
+        onDismiss = onDismiss
+    ) {
+        if (actions.isEmpty()) {
             Text(
-                text = "Адресная строка",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(horizontal = 4.dp)
+                text = "Буфер обмена пуст",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
             )
-            if (actions.isEmpty()) {
-                Text(
-                    text = "Буфер обмена пуст",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
+        } else {
+            actions.forEach { item ->
+                RufoxFloatingMenuRow(
+                    title = item.title,
+                    subtitle = item.subtitle,
+                    icon = item.icon,
+                    hapticsEnabled = hapticsEnabled,
+                    onClick = item.onClick
                 )
-            } else {
-                RufoxSegmentedGroup {
-                    actions.forEachIndexed { idx, item ->
-                        RufoxSegmentedRow(
-                            title = item.title,
-                            subtitle = item.subtitle,
-                            icon = item.icon,
-                            shape = RufoxShapes.segmented(idx, actions.size),
-                            hapticsEnabled = hapticsEnabled,
-                            onClick = item.onClick
-                        )
-                    }
-                }
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TabButtonLongPressSheet(
+    visible: Boolean,
     canCloseCurrent: Boolean,
     normalTabCount: Int,
     containers: List<RufoxContainer>,
@@ -3407,80 +3471,56 @@ private fun TabButtonLongPressSheet(
     onCloseCurrentTab: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val ext = LocalRufoxColors.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val mainRowCount = if (canCloseCurrent) 3 else 2
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        shape = RufoxShapes.SheetCompact
+    RufoxFloatingMenuOverlay(
+        visible = visible,
+        alignment = Alignment.BottomEnd,
+        bottomPadding = 76.dp,
+        onDismiss = onDismiss
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(
-                text = if (canCloseCurrent) "Вкладки" else "Новая вкладка",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(horizontal = 4.dp)
+        Text(
+            text = if (canCloseCurrent) "Вкладки" else "Новая вкладка",
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+        )
+        RufoxFloatingMenuRow(
+            title = "Новая обычная вкладка",
+            leadingContent = {
+                RufoxTabCountIcon(
+                    count = normalTabCount,
+                    tint = MaterialTheme.colorScheme.primary,
+                    size = 18.dp
+                )
+            },
+            hapticsEnabled = hapticsEnabled,
+            onClick = onNewNormalTab
+        )
+        RufoxFloatingMenuRow(
+            title = "Новая вкладка Инкогнито",
+            icon = RufoxIcons.IncognitoMask,
+            hapticsEnabled = hapticsEnabled,
+            onClick = onNewPrivateTab
+        )
+        containers.forEach { container ->
+            val c = Color(container.colorArgb)
+            val count = tabsCountByContainer[container.id] ?: 0
+            RufoxFloatingMenuRow(
+                title = container.name,
+                subtitle = if (count > 0) "Открыто: $count" else null,
+                icon = RufoxIcons.containerIcon(container.iconKey),
+                iconTint = c,
+                hapticsEnabled = hapticsEnabled,
+                onClick = { onNewContainerTab(container.id) }
             )
-            RufoxSegmentedGroup {
-                RufoxSegmentedRow(
-                    title = "Новая обычная вкладка",
-                    subtitle = "Стандартный профиль браузера",
-                    shape = RufoxShapes.segmented(0, mainRowCount),
-                    hapticsEnabled = hapticsEnabled,
-                    leadingContent = {
-                        RufoxTabCountIcon(
-                            count = normalTabCount,
-                            tint = MaterialTheme.colorScheme.primary,
-                            size = 19.dp
-                        )
-                    },
-                    onClick = onNewNormalTab
-                )
-                RufoxSegmentedRow(
-                    title = "Новая вкладка Инкогнито",
-                    subtitle = "Без истории и сохранения cookie",
-                    icon = RufoxIcons.IncognitoMask,
-                    shape = RufoxShapes.segmented(1, mainRowCount),
-                    hapticsEnabled = hapticsEnabled,
-                    onClick = onNewPrivateTab
-                )
-                if (canCloseCurrent) {
-                    RufoxSegmentedRow(
-                        title = "Закрыть текущую вкладку",
-                        icon = Icons.Rounded.DeleteOutline,
-                        iconTint = MaterialTheme.colorScheme.error,
-                        iconBackground = ext.dangerSoft,
-                        shape = RufoxShapes.segmented(2, mainRowCount),
-                        hapticsEnabled = hapticsEnabled,
-                        onClick = onCloseCurrentTab
-                    )
-                }
-            }
-            if (containers.isNotEmpty()) {
-                RufoxSegmentedGroup {
-                    containers.forEachIndexed { idx, container ->
-                        val c = Color(container.colorArgb)
-                        val count = tabsCountByContainer[container.id] ?: 0
-                        RufoxSegmentedRow(
-                            title = container.name,
-                            subtitle = if (count > 0) "Открыто вкладок: $count" else "Открыть в контейнере",
-                            icon = RufoxIcons.containerIcon(container.iconKey),
-                            iconTint = c,
-                            iconBackground = c.copy(alpha = 0.16f),
-                            shape = RufoxShapes.segmented(idx, containers.size),
-                            hapticsEnabled = hapticsEnabled,
-                            onClick = { onNewContainerTab(container.id) }
-                        )
-                    }
-                }
-            }
+        }
+        if (canCloseCurrent) {
+            RufoxFloatingMenuRow(
+                title = "Закрыть текущую вкладку",
+                icon = Icons.Rounded.DeleteOutline,
+                danger = true,
+                hapticsEnabled = hapticsEnabled,
+                onClick = onCloseCurrentTab
+            )
         }
     }
 }

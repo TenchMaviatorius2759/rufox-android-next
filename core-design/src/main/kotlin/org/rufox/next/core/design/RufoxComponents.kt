@@ -1,12 +1,15 @@
 package org.rufox.next.core.design
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
@@ -21,14 +24,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.CornerBasedShape
@@ -63,6 +69,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
@@ -631,5 +638,159 @@ fun RufoxPillButton(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+@Composable
+fun RufoxFloatingMenuOverlay(
+    visible: Boolean,
+    alignment: Alignment = Alignment.BottomCenter,
+    bottomPadding: Dp = 84.dp,
+    horizontalPadding: Dp = 16.dp,
+    maxWidth: Dp = 312.dp,
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val ext = LocalRufoxColors.current
+    val origin = remember(alignment) {
+        when (alignment) {
+            Alignment.BottomStart -> TransformOrigin(0.15f, 1f)
+            Alignment.BottomEnd -> TransformOrigin(0.85f, 1f)
+            Alignment.BottomCenter -> TransformOrigin(0.5f, 1f)
+            Alignment.TopStart -> TransformOrigin(0.15f, 0f)
+            Alignment.TopEnd -> TransformOrigin(0.85f, 0f)
+            Alignment.TopCenter -> TransformOrigin(0.5f, 0f)
+            else -> TransformOrigin.Center
+        }
+    }
+    Box(modifier = Modifier.fillMaxSize()) {
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(RufoxMotion.effectsSpec(140)),
+            exit = fadeOut(RufoxMotion.effectsSpec(110))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ext.scrim.copy(alpha = 0.42f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss
+                    )
+            )
+        }
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(RufoxMotion.effectsSpec(140)) + scaleIn(
+                animationSpec = RufoxMotion.fastSpatialSpec(),
+                initialScale = 0.88f,
+                transformOrigin = origin
+            ),
+            exit = fadeOut(RufoxMotion.effectsSpec(105)) + scaleOut(
+                animationSpec = RufoxMotion.effectsSpec(110),
+                targetScale = 0.92f,
+                transformOrigin = origin
+            ),
+            modifier = Modifier
+                .align(alignment)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(
+                    start = horizontalPadding,
+                    end = horizontalPadding,
+                    top = 16.dp,
+                    bottom = bottomPadding
+                )
+        ) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shadowElevation = 12.dp,
+                tonalElevation = 4.dp,
+                modifier = Modifier
+                    .widthIn(min = 224.dp, max = maxWidth)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {}
+            ) {
+                Column(
+                    modifier = Modifier.padding(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    content = content
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun RufoxFloatingMenuRow(
+    title: String,
+    subtitle: String? = null,
+    icon: ImageVector? = null,
+    leadingContent: (@Composable () -> Unit)? = null,
+    iconTint: Color? = null,
+    danger: Boolean = false,
+    hapticsEnabled: Boolean = true,
+    trailing: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit
+) {
+    val view = LocalView.current
+    val ext = LocalRufoxColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val fg = if (danger) ext.danger else MaterialTheme.colorScheme.onSurface
+    val resolvedTint = iconTint ?: if (danger) ext.danger else MaterialTheme.colorScheme.onSurfaceVariant
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .rufoxPressScale(interactionSource, pressedScale = 0.97f)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(interactionSource = interactionSource, indication = null) {
+                RufoxHaptics.tap(view, hapticsEnabled)
+                onClick()
+            }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (leadingContent != null) {
+            Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+                leadingContent()
+            }
+        } else if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = resolvedTint,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(1.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = fg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (trailing != null) {
+            trailing()
+        }
     }
 }
