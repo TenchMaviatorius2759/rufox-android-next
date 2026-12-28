@@ -43,6 +43,12 @@ class RufoxDownloadManager(
 
     fun spoolToCacheFile(url: String, body: InputStream?): File? {
         val dir = File(context.cacheDir, "download_spool").apply { mkdirs() }
+        val staleCutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+        dir.listFiles()?.forEach { old ->
+            if (old.isFile && old.lastModified() < staleCutoff) {
+                runCatching { old.delete() }
+            }
+        }
         val target = File(dir, "spool_${UUID.randomUUID()}.bin")
         return try {
             if (body != null) {
@@ -389,10 +395,11 @@ class RufoxDownloadManager(
                         ByteArrayInputStream(decoded)
                     }
                     else -> {
-                        require(sourceUrl.startsWith("http://") || sourceUrl.startsWith("https://")) {
+                        val parsedUrl = URL(sourceUrl)
+                        require(parsedUrl.protocol.equals("http", ignoreCase = true) || parsedUrl.protocol.equals("https", ignoreCase = true)) {
                             "Повторная загрузка недоступна для этого источника"
                         }
-                        val conn = (URL(sourceUrl).openConnection() as HttpURLConnection).apply {
+                        val conn = (parsedUrl.openConnection() as HttpURLConnection).apply {
                             connectTimeout = 15_000
                             readTimeout = 30_000
                             instanceFollowRedirects = true

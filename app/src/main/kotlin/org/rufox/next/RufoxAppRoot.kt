@@ -80,6 +80,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -412,21 +413,20 @@ fun RufoxAppRoot(
                 backStack.add(entry)
             }
             routeAnimJob = scope.launch {
-                try {
-                    animate(
-                        initialValue = 1f,
-                        targetValue = 0f,
-                        animationSpec = tween(
-                            durationMillis = RufoxMotion.SETTINGS_PUSH_DURATION_MS,
-                            easing = RufoxMotion.settingsPushEasing
-                        )
-                    ) { value, _ ->
-                        slideFractionState.floatValue = value
-                    }
-                } finally {
-                    if (pendingPopEntryId == null) {
-                        slideFractionState.floatValue = 0f
-                    }
+                withFrameNanos { }
+                withFrameNanos { }
+                animate(
+                    initialValue = 1f,
+                    targetValue = 0f,
+                    animationSpec = tween(
+                        durationMillis = RufoxMotion.SETTINGS_PUSH_DURATION_MS,
+                        easing = RufoxMotion.settingsPushEasing
+                    )
+                ) { value, _ ->
+                    slideFractionState.floatValue = value
+                }
+                if (pendingPopEntryId == null) {
+                    slideFractionState.floatValue = 0f
                 }
             }
         } else {
@@ -1164,6 +1164,8 @@ fun RufoxAppRoot(
                     containers = stored.containers,
                     tabCount = engineState.normalTabCount,
                     swipeEnabled = stored.settings.swipeToolbarToSwitchTabs,
+                    canSwipePrevTab = engineState.canSwipePrevTab,
+                    canSwipeNextTab = engineState.canSwipeNextTab,
                     collapseToolbarOnScroll = stored.settings.collapseToolbarOnScroll,
                     activeScrollY = activeScrollY,
                     isActiveBrowserRoute = browserRouteActive,
@@ -1322,6 +1324,40 @@ fun RufoxAppRoot(
                                                     list.map { if (it.id == scId) it.copy(folderId = targetFolderId) else it }
                                                 }
                                             )
+                                        }
+                                    },
+                                    onCreateFolderFromShortcuts = { draggedId, targetId ->
+                                        if (draggedId != targetId) {
+                                            val newFolderId = UUID.randomUUID().toString()
+                                            scope.launch {
+                                                repository.updateHome(
+                                                    transformFolders = { list ->
+                                                        val used = list.map { it.name.trim().lowercase(Locale.ROOT) }.toSet()
+                                                        var candidate = "Папка"
+                                                        var num = 2
+                                                        while (candidate.lowercase(Locale.ROOT) in used) {
+                                                            candidate = "Папка $num"
+                                                            num += 1
+                                                        }
+                                                        list + HomeFolder(id = newFolderId, name = candidate)
+                                                    },
+                                                    transformShortcuts = { list ->
+                                                        val hasDragged = list.any { it.id == draggedId && it.folderId == null }
+                                                        val hasTarget = list.any { it.id == targetId && it.folderId == null }
+                                                        if (hasDragged && hasTarget) {
+                                                            list.map { sc ->
+                                                                if (sc.id == targetId || sc.id == draggedId) {
+                                                                    sc.copy(folderId = newFolderId)
+                                                                } else {
+                                                                    sc
+                                                                }
+                                                            }
+                                                        } else {
+                                                            list
+                                                        }
+                                                    }
+                                                )
+                                            }
                                         }
                                     },
                                     onReorderShortcut = { draggedId, targetId, insertAfter ->

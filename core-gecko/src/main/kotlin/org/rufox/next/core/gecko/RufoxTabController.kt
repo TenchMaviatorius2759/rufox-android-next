@@ -34,6 +34,7 @@ import org.rufox.next.core.model.RufoxUrlResolver
 import org.rufox.next.core.model.SearchEngineConfig
 import org.rufox.next.core.model.TabHistoryEntry
 import org.rufox.next.core.model.TabPartitionLogic
+import org.rufox.next.core.model.TabSwipeOutcome
 import org.rufox.next.core.model.TrackingProtectionLevel
 import org.rufox.next.core.model.TranslationPhase
 import org.rufox.next.core.model.TranslatorConfig
@@ -80,6 +81,22 @@ data class BrowserEngineState(
 
     val normalTabCount: Int
         get() = TabPartitionLogic.countableNormalTabs(tabs).size
+
+    val canSwipePrevTab: Boolean
+        get() {
+            val active = activeTab ?: return false
+            val ordered = TabPartitionLogic.orderedSwipeTabs(tabs, groups, active)
+            val idx = ordered.indexOfFirst { it.id == active.id }
+            return idx > 0
+        }
+
+    val canSwipeNextTab: Boolean
+        get() {
+            val active = activeTab ?: return false
+            val ordered = TabPartitionLogic.orderedSwipeTabs(tabs, groups, active)
+            val idx = ordered.indexOfFirst { it.id == active.id }
+            return idx >= 0 && idx < ordered.lastIndex
+        }
 }
 
 class RufoxTabController(
@@ -611,16 +628,21 @@ class RufoxTabController(
         return next
     }
 
-    fun swipeAdjacentTab(delta: Int): Boolean {
+    fun swipeAdjacentTab(delta: Int): TabSwipeOutcome {
         val cur = _state.value
-        val active = cur.activeTab ?: return false
+        val active = cur.activeTab ?: return TabSwipeOutcome.NONE
         val ordered = TabPartitionLogic.orderedSwipeTabs(cur.tabs, cur.groups, active)
-        if (ordered.size <= 1) return false
+        if (ordered.size <= 1) return TabSwipeOutcome.AT_BOUNDARY
         val index = ordered.indexOfFirst { it.id == active.id }
+        if (index !in ordered.indices) return TabSwipeOutcome.NONE
         val nextIndex = index + delta
-        if (nextIndex !in ordered.indices) return false
+        if (nextIndex !in ordered.indices) return TabSwipeOutcome.AT_BOUNDARY
         selectTab(ordered[nextIndex].id)
-        return true
+        return if (nextIndex == 0 || nextIndex == ordered.lastIndex) {
+            TabSwipeOutcome.REACHED_BOUNDARY
+        } else {
+            TabSwipeOutcome.SWITCHED
+        }
     }
 
     fun reorderTab(draggedTabId: String, targetTabId: String, insertAfter: Boolean) {

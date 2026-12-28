@@ -3,6 +3,7 @@ package org.rufox.next.core.gecko
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -565,6 +566,7 @@ object RufoxPageTranslator {
                     .put("texts", JSONArray(translated))
             },
             onFailure = { err ->
+                if (err is CancellationException) throw err
                 JSONObject()
                     .put("id", id)
                     .put("ok", false)

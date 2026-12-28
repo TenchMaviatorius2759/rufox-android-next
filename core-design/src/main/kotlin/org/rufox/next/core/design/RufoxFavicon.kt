@@ -3,6 +3,7 @@ package org.rufox.next.core.design
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.SystemClock
 import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -29,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.rufox.next.core.model.RufoxUrlResolver
@@ -37,12 +39,17 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 object RufoxFaviconLoader {
     private const val MAX_ICON_BYTES = 256 * 1024
     private const val TIMEOUT_MS = 3500
+    private const val NEGATIVE_TTL_MS = 5 * 60 * 1000L
 
     private val memoryCache = object : LruCache<String, ImageBitmap>(128) {}
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<ImageBitmap?>>()
+    private val failedAt = ConcurrentHashMap<String, Long>()
+    private val ipv4Regex = Regex("^\\d{1,3}(?:\\.\\d{1,3}){3}$")
 
     fun getCached(rawUrl: String): ImageBitmap? {
         val host = RufoxUrlResolver.extractHost(rawUrl)
@@ -50,39 +57,67 @@ object RufoxFaviconLoader {
         return memoryCache.get(host)
     }
 
+    private fun isPrivateOrLocalHost(host: String): Boolean {
+        val h = host.lowercase()
+        if (h == "localhost" || h.endsWith(".local") || h.endsWith(".lan") || h.endsWith(".internal") || h.endsWith(".home.arpa")) {
+            return true
+        }
+        if (h.contains(':') || ipv4Regex.matches(h)) return true
+        return false
+    }
+
     suspend fun loadForUrl(context: Context, rawUrl: String): ImageBitmap? {
         val host = RufoxUrlResolver.extractHost(rawUrl)
-        if (host.isEmpty() || !host.contains('.')) return null
+        if (host.isEmpty() || !host.contains('.') || isPrivateOrLocalHost(host)) return null
         memoryCache.get(host)?.let { return it }
-        return withContext(Dispatchers.IO) {
-            val cacheDir = File(context.cacheDir, "rufox_favicons").apply { mkdirs() }
-            val cacheFile = File(cacheDir, sha256Short(host) + ".png")
-            if (cacheFile.exists() && cacheFile.length() in 16..MAX_ICON_BYTES) {
-                val decoded = BitmapFactory.decodeFile(cacheFile.absolutePath)?.asImageBitmap()
-                if (decoded != null) {
-                    memoryCache.put(host, decoded)
-                    return@withContext decoded
-                }
-            }
-            val candidates = listOf(
-                "https://icons.duckduckgo.com/ip3/$host.ico",
-                "https://$host/favicon.ico",
-                "https://www.google.com/s2/favicons?domain=$host&sz=128"
-            )
-            for (candidate in candidates) {
-                val bmp = fetchBitmap(candidate)
-                if (bmp != null && bmp.width >= 16 && bmp.height >= 16) {
-                    runCatching {
-                        cacheFile.outputStream().use { out ->
-                            bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
-                        }
+        val prevFail = failedAt[host]
+        if (prevFail != null && SystemClock.elapsedRealtime() - prevFail < NEGATIVE_TTL_MS) {
+            return null
+        }
+        val created = CompletableDeferred<ImageBitmap?>()
+        val existing = inFlight.putIfAbsent(host, created)
+        if (existing != null) {
+            return existing.await()
+        }
+        return try {
+            val loaded = withContext(Dispatchers.IO) {
+                val cacheDir = File(context.cacheDir, "rufox_favicons").apply { mkdirs() }
+                val cacheFile = File(cacheDir, sha256Short(host) + ".png")
+                if (cacheFile.exists() && cacheFile.length() in 16..MAX_ICON_BYTES) {
+                    val decoded = BitmapFactory.decodeFile(cacheFile.absolutePath)?.asImageBitmap()
+                    if (decoded != null) {
+                        memoryCache.put(host, decoded)
+                        return@withContext decoded
                     }
-                    val img = bmp.asImageBitmap()
-                    memoryCache.put(host, img)
-                    return@withContext img
                 }
+                val candidates = listOf(
+                    "https://icons.duckduckgo.com/ip3/$host.ico",
+                    "https://$host/favicon.ico",
+                    "https://www.google.com/s2/favicons?domain=$host&sz=128"
+                )
+                for (candidate in candidates) {
+                    val bmp = fetchBitmap(candidate)
+                    if (bmp != null && bmp.width >= 16 && bmp.height >= 16) {
+                        runCatching {
+                            cacheFile.outputStream().use { out ->
+                                bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+                            }
+                        }
+                        val img = bmp.asImageBitmap()
+                        memoryCache.put(host, img)
+                        return@withContext img
+                    }
+                }
+                failedAt[host] = SystemClock.elapsedRealtime()
+                null
             }
-            null
+            created.complete(loaded)
+            loaded
+        } catch (t: Throwable) {
+            created.complete(null)
+            throw t
+        } finally {
+            inFlight.remove(host, created)
         }
     }
 

@@ -100,6 +100,7 @@ import org.rufox.next.core.model.PageTranslationState
 import org.rufox.next.core.model.RufoxContainer
 import org.rufox.next.core.model.RufoxTab
 import org.rufox.next.core.model.RufoxUrlResolver
+import org.rufox.next.core.model.TabSwipeOutcome
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -110,6 +111,8 @@ fun BrowserScreen(
     containers: List<RufoxContainer>,
     tabCount: Int,
     swipeEnabled: Boolean,
+    canSwipePrevTab: Boolean = false,
+    canSwipeNextTab: Boolean = false,
     collapseToolbarOnScroll: Boolean = true,
     activeScrollY: Int = 0,
     isActiveBrowserRoute: Boolean = true,
@@ -147,7 +150,7 @@ fun BrowserScreen(
     onOpenAddressEdit: () -> Unit,
     onLongPressAddressBar: () -> Unit = {},
     onOpenSiteInfo: () -> Unit,
-    onSwipeTab: (Int) -> Unit
+    onSwipeTab: (Int) -> TabSwipeOutcome
 ) {
     val activeContainer = remember(activeTab?.contextId, containers) {
         containers.firstOrNull { it.id == activeTab?.contextId }
@@ -240,6 +243,8 @@ fun BrowserScreen(
                 tab = activeTab,
                 container = activeContainer,
                 swipeEnabled = swipeEnabled,
+                canSwipePrevTab = canSwipePrevTab,
+                canSwipeNextTab = canSwipeNextTab,
                 activeDownloadCount = activeDownloadCount,
                 activeDownloadProgress = activeDownloadProgress,
                 hapticsEnabled = hapticsEnabled,
@@ -521,6 +526,8 @@ private fun UrlCapsuleWithOutlineProgress(
     tab: RufoxTab?,
     container: RufoxContainer?,
     swipeEnabled: Boolean,
+    canSwipePrevTab: Boolean,
+    canSwipeNextTab: Boolean,
     activeDownloadCount: Int,
     activeDownloadProgress: Float?,
     hapticsEnabled: Boolean,
@@ -530,16 +537,19 @@ private fun UrlCapsuleWithOutlineProgress(
     onLongPressAddressBar: () -> Unit,
     onOpenDownloads: () -> Unit,
     onReloadOrStop: () -> Unit,
-    onSwipeTab: (Int) -> Unit
+    onSwipeTab: (Int) -> TabSwipeOutcome
 ) {
     val view = LocalView.current
     val ext = LocalRufoxColors.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val swipeThresholdPx = with(density) { 48.dp.toPx() }
+    val boundaryDetentPx = with(density) { 28.dp.toPx() }
     val maxSwipeVisualPx = with(density) { 64.dp.toPx() }
+    val maxBoundaryVisualPx = with(density) { 22.dp.toPx() }
     var dragAccumulated by remember { mutableFloatStateOf(0f) }
     var crossedDetent by remember { mutableStateOf(false) }
+    var crossedBoundaryWall by remember { mutableStateOf(false) }
     var lastSwipeDirection by remember { mutableIntStateOf(1) }
     val capsuleShiftAnim = remember { Animatable(0f) }
 
@@ -566,11 +576,12 @@ private fun UrlCapsuleWithOutlineProgress(
     }
 
     val swipeModifier = if (swipeEnabled) {
-        Modifier.pointerInput(swipeThresholdPx, hapticsEnabled) {
+        Modifier.pointerInput(swipeThresholdPx, boundaryDetentPx, hapticsEnabled, canSwipePrevTab, canSwipeNextTab) {
             detectHorizontalDragGestures(
                 onDragStart = {
                     dragAccumulated = 0f
                     crossedDetent = false
+                    crossedBoundaryWall = false
                 },
                 onDragEnd = {
                     val delta = when {
@@ -578,12 +589,24 @@ private fun UrlCapsuleWithOutlineProgress(
                         dragAccumulated < -swipeThresholdPx -> 1
                         else -> 0
                     }
+                    val blockedEnd = (dragAccumulated > boundaryDetentPx && !canSwipePrevTab) ||
+                        (dragAccumulated < -boundaryDetentPx && !canSwipeNextTab)
+                    val alreadyWallBuzzed = crossedBoundaryWall
                     dragAccumulated = 0f
                     crossedDetent = false
-                    if (delta != 0) {
+                    crossedBoundaryWall = false
+                    if (blockedEnd) {
+                        if (!alreadyWallBuzzed) {
+                            RufoxHaptics.boundary(view, hapticsEnabled)
+                        }
+                    } else if (delta != 0) {
                         lastSwipeDirection = delta
-                        RufoxHaptics.confirm(view, hapticsEnabled)
-                        onSwipeTab(delta)
+                        when (onSwipeTab(delta)) {
+                            TabSwipeOutcome.REACHED_BOUNDARY,
+                            TabSwipeOutcome.AT_BOUNDARY -> RufoxHaptics.boundary(view, hapticsEnabled)
+                            TabSwipeOutcome.SWITCHED -> RufoxHaptics.confirm(view, hapticsEnabled)
+                            TabSwipeOutcome.NONE -> Unit
+                        }
                     }
                     scope.launch {
                         capsuleShiftAnim.animateTo(0f, RufoxMotion.fastSpatialSpec())
@@ -592,21 +615,38 @@ private fun UrlCapsuleWithOutlineProgress(
                 onDragCancel = {
                     dragAccumulated = 0f
                     crossedDetent = false
+                    crossedBoundaryWall = false
                     scope.launch {
                         capsuleShiftAnim.animateTo(0f, RufoxMotion.fastSpatialSpec())
                     }
                 },
                 onHorizontalDrag = { _, dragAmount ->
                     dragAccumulated += dragAmount
-                    val nowCrossed = abs(dragAccumulated) >= swipeThresholdPx
-                    if (nowCrossed && !crossedDetent) {
-                        crossedDetent = true
-                        RufoxHaptics.tap(view, hapticsEnabled)
-                    } else if (!nowCrossed && crossedDetent) {
+                    val blockedDir = (dragAccumulated > 0f && !canSwipePrevTab) ||
+                        (dragAccumulated < 0f && !canSwipeNextTab)
+                    if (blockedDir) {
                         crossedDetent = false
+                        val nowWall = abs(dragAccumulated) >= boundaryDetentPx
+                        if (nowWall && !crossedBoundaryWall) {
+                            crossedBoundaryWall = true
+                            RufoxHaptics.boundary(view, hapticsEnabled)
+                        } else if (!nowWall && crossedBoundaryWall) {
+                            crossedBoundaryWall = false
+                        }
+                        val damped = (dragAccumulated * 0.18f).coerceIn(-maxBoundaryVisualPx, maxBoundaryVisualPx)
+                        scope.launch { capsuleShiftAnim.snapTo(damped) }
+                    } else {
+                        crossedBoundaryWall = false
+                        val nowCrossed = abs(dragAccumulated) >= swipeThresholdPx
+                        if (nowCrossed && !crossedDetent) {
+                            crossedDetent = true
+                            RufoxHaptics.tap(view, hapticsEnabled)
+                        } else if (!nowCrossed && crossedDetent) {
+                            crossedDetent = false
+                        }
+                        val damped = (dragAccumulated * 0.42f).coerceIn(-maxSwipeVisualPx, maxSwipeVisualPx)
+                        scope.launch { capsuleShiftAnim.snapTo(damped) }
                     }
-                    val damped = (dragAccumulated * 0.42f).coerceIn(-maxSwipeVisualPx, maxSwipeVisualPx)
-                    scope.launch { capsuleShiftAnim.snapTo(damped) }
                 }
             )
         }
@@ -615,7 +655,13 @@ private fun UrlCapsuleWithOutlineProgress(
     }
 
     val shiftPx = capsuleShiftAnim.value
-    val swipeHintAlpha = (abs(shiftPx) / (maxSwipeVisualPx * 0.65f)).coerceIn(0f, 1f)
+    val showPrevHint = shiftPx > 0f && canSwipePrevTab
+    val showNextHint = shiftPx < 0f && canSwipeNextTab
+    val swipeHintAlpha = if (showPrevHint || showNextHint) {
+        (abs(shiftPx) / (maxSwipeVisualPx * 0.65f)).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
 
     Box(
         modifier = Modifier

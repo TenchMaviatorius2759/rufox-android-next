@@ -21,6 +21,13 @@ enum class TabsViewMode {
     GRID
 }
 
+enum class TabSwipeOutcome {
+    SWITCHED,
+    REACHED_BOUNDARY,
+    AT_BOUNDARY,
+    NONE
+}
+
 @Serializable
 enum class StartupDestination(val label: String, val description: String) {
     LAST_TAB("Последняя вкладка", "Открывать вкладку, на которой вы остановились перед выходом"),

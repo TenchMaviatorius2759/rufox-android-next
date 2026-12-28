@@ -9,6 +9,7 @@ import kotlinx.coroutines.launch
 import org.mozilla.geckoview.GeckoRuntime
 import org.rufox.next.core.model.BrowserSettings
 import org.rufox.next.core.model.RufoxUrlResolver
+import java.util.concurrent.ConcurrentHashMap
 
 class RufoxSiteCleaner(
     private val runtime: GeckoRuntime,
@@ -16,8 +17,10 @@ class RufoxSiteCleaner(
     private val settingsProvider: () -> BrowserSettings,
     private val scope: CoroutineScope
 ) {
-    private val pendingJobs = mutableMapOf<String, Job>()
+    private val pendingJobs = ConcurrentHashMap<String, Job>()
+    @Volatile
     private var openBaseDomains: Set<String> = emptySet()
+    @Volatile
     private var started = false
 
     fun start() {

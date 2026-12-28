@@ -413,6 +413,67 @@ object RufoxHaptics {
         }
     }
 
+    fun boundary(view: View, enabled: Boolean) {
+        if (!enabled) return
+        val now = SystemClock.uptimeMillis()
+        if (now - lastEmitUptimeMs < 55L) return
+        lastEmitUptimeMs = now
+        if (!emitBoundaryComposition(view.context)) {
+            if (!emitPredefined(view.context, VibrationEffect.EFFECT_DOUBLE_CLICK)) {
+                val fallback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    HapticFeedbackConstants.REJECT
+                } else {
+                    HapticFeedbackConstants.LONG_PRESS
+                }
+                view.performHapticFeedback(fallback)
+            }
+        }
+    }
+
+    private fun emitBoundaryComposition(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        return runCatching {
+            val vibrator = resolveVibrator(context) ?: return false
+            if (!vibrator.hasVibrator()) return false
+            val effect = if (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                vibrator.areAllPrimitivesSupported(
+                    VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
+                    VibrationEffect.Composition.PRIMITIVE_THUD
+                )
+            ) {
+                VibrationEffect.startComposition()
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.90f)
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 0.75f, 34)
+                    .compose()
+            } else if (
+                vibrator.areAllPrimitivesSupported(
+                    VibrationEffect.Composition.PRIMITIVE_TICK,
+                    VibrationEffect.Composition.PRIMITIVE_CLICK
+                )
+            ) {
+                VibrationEffect.startComposition()
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.72f)
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.58f, 36)
+                    .compose()
+            } else {
+                return false
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                vibrator.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(
+                    effect,
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                        .build()
+                )
+            }
+            true
+        }.getOrDefault(false)
+    }
+
     private fun resolveVibrator(context: Context): Vibrator? {
         val app = context.applicationContext
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

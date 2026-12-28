@@ -82,4 +82,77 @@ class DomainLogicTest {
         assertEquals(2, hostPerms.overrideCount())
         assertEquals(0, SiteHostPermissions().overrideCount())
     }
+
+    @Test
+    fun stressTest1000TabsPartitionIsolationAndSwipeBoundaries() {
+        val containers = RufoxDefaults.containers
+        val groups = (1..40).map { idx ->
+            RufoxTabGroup(
+                id = "g$idx",
+                title = "Group $idx",
+                colorArgb = RufoxDefaults.groupPalette[idx % RufoxDefaults.groupPalette.size],
+                isPrivate = idx > 30
+            )
+        }
+        val tabs = buildList<RufoxTab> {
+            for (i in 1..600) {
+                val gid = if (i % 3 == 0) "g${(i % 30) + 1}" else null
+                add(RufoxTab("n$i", "https://site$i.example/page", "N$i", groupId = gid, createdAt = i.toLong()))
+            }
+            for (i in 1..200) {
+                val gid = if (i % 4 == 0) "g${31 + (i % 10)}" else null
+                add(RufoxTab("p$i", "https://priv$i.example/", "P$i", isPrivate = true, groupId = gid, createdAt = (600 + i).toLong()))
+            }
+            for (i in 1..200) {
+                val cid = containers[i % containers.size].id
+                add(RufoxTab("c$i", "https://ctx$i.example/", "C$i", contextId = cid, createdAt = (800 + i).toLong()))
+            }
+        }
+        assertEquals(600, TabPartitionLogic.countableNormalTabs(tabs).size)
+        val normalOrdered = TabPartitionLogic.orderedSwipeTabs(tabs, groups, tabs.first { it.id == "n1" })
+        assertEquals(600, normalOrdered.size)
+        assertTrue(normalOrdered.all { !it.isPrivate && it.contextId == null })
+
+        val privOrdered = TabPartitionLogic.orderedSwipeTabs(tabs, groups, tabs.first { it.id == "p1" })
+        assertEquals(200, privOrdered.size)
+        assertTrue(privOrdered.all { it.isPrivate })
+
+        val targetCid = containers.first().id
+        val ctxOrdered = TabPartitionLogic.orderedSwipeTabs(tabs, groups, tabs.first { it.contextId == targetCid })
+        assertEquals(50, ctxOrdered.size)
+        assertTrue(ctxOrdered.all { !it.isPrivate && it.contextId == targetCid })
+
+        val pruned = TabPartitionLogic.pruneEmptyGroups(tabs, groups + RufoxTabGroup("ghost", "Ghost", 0xFF000000))
+        assertFalse(pruned.any { it.id == "ghost" })
+    }
+
+    @Test
+    fun stressTestMinistry100DomainLimitAndUrlSecurityMatrix() {
+        val fullDomains = (1..100).map { "bank$it.com" }
+        val cfg = MinistryCertConfig(
+            zoneRuEnabled = true,
+            zoneRfEnabled = true,
+            zoneSuEnabled = true,
+            customDomains = fullDomains
+        )
+        assertTrue(MinistryCertPolicy.validateNewDomain("bank101.com", cfg) is MinistryCertPolicy.DomainValidation.Invalid)
+        assertTrue(MinistryCertPolicy.validateNewDomain("bank50.com", cfg) is MinistryCertPolicy.DomainValidation.Invalid)
+        assertTrue(MinistryCertPolicy.validateNewDomain("::1", cfg) is MinistryCertPolicy.DomainValidation.Invalid)
+
+        val unsafeUrls = listOf(
+            "javascript:void(0)",
+            "JAVASCRIPT:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "file:///etc/hosts",
+            "content://org.rufox.next/secret",
+            "intent://scan/#Intent;end",
+            "vbscript:msgbox(1)",
+            "about:blank#evil"
+        )
+        unsafeUrls.forEach { bad ->
+            if (!bad.startsWith("about:blank")) {
+                assertFalse("Must reject $bad", RufoxUrlResolver.isSafeNavigableUrl(bad))
+            }
+        }
+    }
 }

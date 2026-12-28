@@ -207,4 +207,44 @@ class RufoxBackupCryptoTest {
         assertEquals(1, decrypted.homeShortcuts.size)
         assertEquals(1, decrypted.cookies.size)
     }
+
+    @Test
+    fun stressTestLargeAesGcmBackupAndTamperRejection() {
+        val bookmarks = (1..500).map { i ->
+            RufoxBookmark("bm$i", "Site $i", "https://site$i.example/path?q=$i", createdAt = i.toLong())
+        }
+        val history = (1..1000).map { i ->
+            RufoxHistoryItem("https://hist$i.example/", "Hist $i", i.toLong())
+        }
+        val payload = RufoxBackupPayload(
+            exportedAtMillis = 1_750_000_000_000L,
+            settings = BrowserSettings(homeTileScalePercent = 125),
+            bookmarks = bookmarks,
+            history = history
+        )
+        val encrypted = RufoxBackupCrypto.exportToJson(payload, "Str0ng!Pass#2026")
+        val restored = RufoxBackupCrypto.importFromJson(encrypted, "Str0ng!Pass#2026")
+        assertEquals(500, restored.bookmarks.size)
+        assertEquals(1000, restored.history.size)
+
+        var wrongPassFailed = false
+        try {
+            RufoxBackupCrypto.importFromJson(encrypted, "wrong-password")
+        } catch (_: Throwable) {
+            wrongPassFailed = true
+        }
+        assertTrue(wrongPassFailed)
+
+        val tamperedObj = JSONObject(encrypted)
+        val rawData = tamperedObj.optString("data").ifEmpty { tamperedObj.optString("ciphertext") }
+        val flipped = if (rawData.startsWith("A")) "B" + rawData.drop(1) else "A" + rawData.drop(1)
+        if (tamperedObj.has("data")) tamperedObj.put("data", flipped) else tamperedObj.put("ciphertext", flipped)
+        var tamperFailed = false
+        try {
+            RufoxBackupCrypto.importFromJson(tamperedObj.toString(), "Str0ng!Pass#2026")
+        } catch (_: Throwable) {
+            tamperFailed = true
+        }
+        assertTrue(tamperFailed)
+    }
 }

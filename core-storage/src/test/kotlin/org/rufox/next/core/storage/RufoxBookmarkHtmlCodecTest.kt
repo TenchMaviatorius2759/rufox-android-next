@@ -117,4 +117,37 @@ class RufoxBookmarkHtmlCodecTest {
         assertEquals(1, midFolder.position)
         assertEquals(2, bottom.position)
     }
+
+    @Test
+    fun stressTestDeep12LevelNestedFoldersAnd200Bookmarks() {
+        val folders = buildList<BookmarkFolder> {
+            var parent: String? = null
+            for (depth in 1..12) {
+                val id = "d$depth"
+                add(BookmarkFolder(id, "Level $depth", parentId = parent, position = depth))
+                parent = id
+            }
+        }
+        val bookmarks = (1..200).map { i ->
+            RufoxBookmark(
+                id = "b$i",
+                title = "Bookmark $i",
+                url = "https://deep$i.example/article",
+                folderId = "d${((i - 1) % 12) + 1}",
+                position = i
+            )
+        }
+        val html = RufoxBookmarkHtmlCodec.exportToHtml(folders, bookmarks)
+        val parsed = RufoxBookmarkHtmlCodec.importFromHtml(html)
+        assertEquals(12, parsed.folders.size)
+        assertEquals(200, parsed.bookmarks.size)
+        val leafFolder = parsed.folders.first { it.name == "Level 12" }
+        var chain = 1
+        var cur = leafFolder
+        while (cur.parentId != null && chain < 20) {
+            cur = parsed.folders.first { it.id == cur.parentId }
+            chain += 1
+        }
+        assertEquals(12, chain)
+    }
 }

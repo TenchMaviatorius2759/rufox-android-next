@@ -302,6 +302,24 @@ object RufoxCookieBridge {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val seq = AtomicInteger(1)
     private val pendingCallbacks = ConcurrentHashMap<Int, (JSONObject) -> Unit>()
+    private const val CALLBACK_TIMEOUT_MS = 10_000L
+
+    private fun registerCallback(id: Int, callback: (JSONObject) -> Unit) {
+        pendingCallbacks[id] = callback
+        mainHandler.postDelayed(
+            {
+                pendingCallbacks.remove(id)?.invoke(JSONObject())
+            },
+            CALLBACK_TIMEOUT_MS
+        )
+    }
+
+    private fun drainPendingCallbacks() {
+        val keys = pendingCallbacks.keys.toList()
+        keys.forEach { key ->
+            pendingCallbacks.remove(key)?.invoke(JSONObject())
+        }
+    }
 
     @Volatile
     private var installed: Boolean = false
@@ -332,6 +350,7 @@ object RufoxCookieBridge {
                                         if (activePort === port) {
                                             activePort = null
                                         }
+                                        drainPendingCallbacks()
                                     }
                                 })
                             }
@@ -360,7 +379,7 @@ object RufoxCookieBridge {
             val req = JSONObject()
                 .put("id", id)
                 .put("cmd", "list")
-            pendingCallbacks[id] = { resp ->
+            registerCallback(id) { resp ->
                 onResult(parseCookies(resp.optJSONArray("cookies")))
             }
             runCatching { port.postMessage(req) }.onFailure {
@@ -388,7 +407,7 @@ object RufoxCookieBridge {
                 .put("id", id)
                 .put("cmd", "listAll")
                 .put("contextIds", ctxArr)
-            pendingCallbacks[id] = { resp ->
+            registerCallback(id) { resp ->
                 onResult(parseCookies(resp.optJSONArray("cookies")))
             }
             runCatching { port.postMessage(req) }.onFailure {
@@ -435,7 +454,7 @@ object RufoxCookieBridge {
                 .put("id", id)
                 .put("cmd", "listUnpartitionedSite")
                 .put("domain", baseDomain)
-            pendingCallbacks[id] = { resp ->
+            registerCallback(id) { resp ->
                 onResult(parseCookies(resp.optJSONArray("cookies")))
             }
             runCatching { port.postMessage(req) }.onFailure {
@@ -491,7 +510,7 @@ object RufoxCookieBridge {
                     .put("id", id)
                     .put("cmd", "set")
                     .put("cookies", arr)
-                pendingCallbacks[id] = { resp ->
+                registerCallback(id) { resp ->
                     val added = resp.optInt("written", 0)
                     sendChunk(index + 1, totalWritten + added)
                 }
@@ -533,7 +552,7 @@ object RufoxCookieBridge {
                 .put("id", id)
                 .put("cmd", "remove")
                 .put("cookies", arr)
-            pendingCallbacks[id] = { resp ->
+            registerCallback(id) { resp ->
                 onDone(resp.optInt("removed", 0))
             }
             runCatching { port.postMessage(req) }.onFailure {

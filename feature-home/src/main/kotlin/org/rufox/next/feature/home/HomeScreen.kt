@@ -120,6 +120,7 @@ fun HomeScreen(
     onLongPressTabs: () -> Unit = {},
     onOpenMenu: () -> Unit,
     onMoveShortcutToFolder: (shortcutId: String, folderId: String?) -> Unit,
+    onCreateFolderFromShortcuts: (draggedId: String, targetId: String) -> Unit = { _, _ -> },
     onReorderShortcut: (draggedId: String, targetId: String, insertAfter: Boolean) -> Unit,
     onUpdateShortcut: (shortcutId: String, title: String, url: String) -> Unit,
     onRemoveShortcut: (shortcutId: String) -> Unit,
@@ -148,6 +149,7 @@ fun HomeScreen(
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
     var dragMovedFar by remember { mutableStateOf(false) }
     var hoverFolderId by remember { mutableStateOf<String?>(null) }
+    var hoverMergeSiteId by remember { mutableStateOf<String?>(null) }
     var hoverInsertSite by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
 
     val rootShortcuts = remember(shortcuts) { shortcuts.filter { it.folderId == null } }
@@ -182,6 +184,7 @@ fun HomeScreen(
 
     fun updateDropHover(sourceId: String, currentCenter: Offset) {
         var matchedFolder: String? = null
+        var matchedMergeSite: String? = null
         var matchedSite: Pair<String, Boolean>? = null
         for ((key, rect) in tileBounds) {
             if (key.startsWith("folder_")) {
@@ -200,14 +203,32 @@ fun HomeScreen(
                 if (key.startsWith("site_")) {
                     val sid = key.removePrefix("site_")
                     if (sid != sourceId && rect.contains(currentCenter)) {
-                        val after = currentCenter.x >= rect.center.x
-                        matchedSite = sid to after
+                        val edgeX = rect.width * 0.26f
+                        val edgeY = rect.height * 0.14f
+                        val centerBox = Rect(
+                            rect.left + edgeX,
+                            rect.top + edgeY,
+                            rect.right - edgeX,
+                            rect.bottom - edgeY
+                        )
+                        if (centerBox.contains(currentCenter)) {
+                            matchedMergeSite = sid
+                        } else {
+                            val after = currentCenter.x >= rect.center.x
+                            matchedSite = sid to after
+                        }
                         break
                     }
                 }
             }
         }
+        val prevMergeKey = hoverFolderId ?: hoverMergeSiteId
+        val nextMergeKey = matchedFolder ?: matchedMergeSite
+        if (nextMergeKey != null && nextMergeKey != prevMergeKey) {
+            RufoxHaptics.tap(view, settings.hapticsEnabled)
+        }
         hoverFolderId = matchedFolder
+        hoverMergeSiteId = matchedMergeSite
         hoverInsertSite = matchedSite
     }
 
@@ -216,6 +237,7 @@ fun HomeScreen(
         dragOffset = Offset.Zero
         dragMovedFar = false
         hoverFolderId = null
+        hoverMergeSiteId = null
         hoverInsertSite = null
     }
 
@@ -331,6 +353,7 @@ fun HomeScreen(
                         is HomeTileItem.Site -> {
                             val key = "site_${item.shortcut.id}"
                             val isDragged = draggedSiteId == item.shortcut.id
+                            val isMergeTarget = hoverMergeSiteId == item.shortcut.id
                             val insertTarget = hoverInsertSite?.takeIf { it.first == item.shortcut.id }
                             Box(
                                 modifier = Modifier
@@ -347,6 +370,9 @@ fun HomeScreen(
                                             scaleX = 1.08f
                                             scaleY = 1.08f
                                             alpha = 0.92f
+                                        } else if (isMergeTarget) {
+                                            scaleX = 1.08f
+                                            scaleY = 1.08f
                                         }
                                     }
                                     .pointerInput(item.shortcut.id, rootShortcuts, folders, settings.hapticsEnabled) {
@@ -362,6 +388,7 @@ fun HomeScreen(
                                                 dragOffset = Offset.Zero
                                                 dragMovedFar = false
                                                 hoverFolderId = null
+                                                hoverMergeSiteId = null
                                                 hoverInsertSite = null
                                             },
                                             onDragDelta = { amount ->
@@ -377,6 +404,7 @@ fun HomeScreen(
                                             onLongPressEnd = { finished ->
                                                 val moved = dragMovedFar
                                                 val targetFolder = hoverFolderId
+                                                val targetMerge = hoverMergeSiteId
                                                 val targetSite = hoverInsertSite
                                                 clearDragState()
                                                 if (!finished) return@detectHomeTileTapOrDrag
@@ -385,6 +413,9 @@ fun HomeScreen(
                                                 } else if (targetFolder != null) {
                                                     RufoxHaptics.confirm(view, settings.hapticsEnabled)
                                                     onMoveShortcutToFolder(item.shortcut.id, targetFolder)
+                                                } else if (targetMerge != null) {
+                                                    RufoxHaptics.confirm(view, settings.hapticsEnabled)
+                                                    onCreateFolderFromShortcuts(item.shortcut.id, targetMerge)
                                                 } else if (targetSite != null) {
                                                     RufoxHaptics.confirm(view, settings.hapticsEnabled)
                                                     onReorderShortcut(item.shortcut.id, targetSite.first, targetSite.second)
@@ -396,7 +427,8 @@ fun HomeScreen(
                             ) {
                                 ShortcutTileView(
                                     shortcut = item.shortcut,
-                                    tileSizeDp = tileSizeDp
+                                    tileSizeDp = tileSizeDp,
+                                    mergeHighlighted = isMergeTarget
                                 )
                                 if (insertTarget != null) {
                                     Box(
@@ -656,7 +688,12 @@ fun HomeScreen(
                             Text(
                                 text = shownFolder.name,
                                 style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.clickable {
+                                    RufoxHaptics.tap(view, settings.hapticsEnabled)
+                                    openFolderId = null
+                                    editingFolder = shownFolder
+                                }
                             )
 
                             if (folderItems.isEmpty()) {
@@ -1115,8 +1152,15 @@ private suspend fun PointerInputScope.detectHomeTileTapOrDrag(
 @Composable
 private fun ShortcutTileView(
     shortcut: HomeShortcut,
-    tileSizeDp: Dp
+    tileSizeDp: Dp,
+    mergeHighlighted: Boolean = false
 ) {
+    val ext = LocalRufoxColors.current
+    val borderMod = if (mergeHighlighted) {
+        Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(19.dp))
+    } else {
+        Modifier
+    }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -1125,7 +1169,8 @@ private fun ShortcutTileView(
             modifier = Modifier
                 .size(tileSizeDp)
                 .clip(RoundedCornerShape(19.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainer),
+                .background(if (mergeHighlighted) ext.primarySoft else MaterialTheme.colorScheme.surfaceContainer)
+                .then(borderMod),
             contentAlignment = Alignment.Center
         ) {
             RufoxFaviconIcon(
