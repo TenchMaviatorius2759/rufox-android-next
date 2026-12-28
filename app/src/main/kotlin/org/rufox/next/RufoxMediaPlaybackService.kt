@@ -30,6 +30,7 @@ class RufoxMediaPlaybackService : Service() {
     private var transientFocusLoss: Boolean = false
     private var isForeground: Boolean = false
     private var noisyRegistered: Boolean = false
+    private var lastNotifiedKey: String = ""
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -107,12 +108,16 @@ class RufoxMediaPlaybackService : Service() {
 
         val artwork = RufoxNotificationHub.latestMediaArtwork?.takeIf { !it.isRecycled }
         updateSystemMediaSession(state, artwork)
-        val notification = buildMediaNotification(state, artwork)
+        val notifKey = "${state.isPlaying}|${state.title}|${state.artist}|${state.artworkRevision}|$isForeground"
+        val needsNotificationUpdate = notifKey != lastNotifiedKey
 
         if (state.isPlaying) {
             requestFocusIfNeeded()
             registerNoisyIfNeeded()
-            startOrUpdateForeground(notification)
+            if (needsNotificationUpdate || !isForeground) {
+                lastNotifiedKey = notifKey
+                startOrUpdateForeground(buildMediaNotification(state, artwork))
+            }
         } else {
             if (!transientFocusLoss) {
                 unregisterNoisyIfNeeded()
@@ -121,8 +126,14 @@ class RufoxMediaPlaybackService : Service() {
                     isForeground = false
                 }
             }
-            if (RufoxNotificationHub.hasNotificationPermission(applicationContext)) {
-                runCatching { NotificationManagerCompat.from(applicationContext).notify(RufoxNotificationHub.ID_MEDIA, notification) }
+            if (needsNotificationUpdate && RufoxNotificationHub.hasNotificationPermission(applicationContext)) {
+                lastNotifiedKey = "${state.isPlaying}|${state.title}|${state.artist}|${state.artworkRevision}|$isForeground"
+                runCatching {
+                    NotificationManagerCompat.from(applicationContext).notify(
+                        RufoxNotificationHub.ID_MEDIA,
+                        buildMediaNotification(state, artwork)
+                    )
+                }
             }
         }
 
@@ -337,6 +348,7 @@ class RufoxMediaPlaybackService : Service() {
             stopForeground(STOP_FOREGROUND_REMOVE)
             isForeground = false
         }
+        lastNotifiedKey = ""
         NotificationManagerCompat.from(applicationContext).cancel(RufoxNotificationHub.ID_MEDIA)
         stopSelf()
     }

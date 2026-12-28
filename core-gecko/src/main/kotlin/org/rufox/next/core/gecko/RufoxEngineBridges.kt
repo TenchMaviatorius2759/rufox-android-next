@@ -96,7 +96,7 @@ object RufoxDarkModeBridge {
                 if (wantDarkContent) 1 else 0,
                 GeckoPreferenceController.PREF_BRANCH_USER
             )
-            val paintDelayMs = if (settings.darkSitesEnabled) 250 else 0
+            val paintDelayMs = if (settings.darkSitesEnabled) 350 else 0
             GeckoPreferenceController.setGeckoPref(
                 "nglayout.initialpaint.delay",
                 paintDelayMs,

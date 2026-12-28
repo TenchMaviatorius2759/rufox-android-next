@@ -1,5 +1,6 @@
 package org.rufox.next
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -541,7 +542,8 @@ fun RufoxAppRoot(
         rawInput: String,
         isPrivate: Boolean,
         contextId: String?,
-        allowExtensionUrl: Boolean = false
+        allowExtensionUrl: Boolean = false,
+        groupId: String? = null
     ) {
         val resolved = if (allowExtensionUrl && RufoxUrlResolver.isSafeExtensionPageUrl(rawInput)) {
             rawInput
@@ -554,10 +556,16 @@ fun RufoxAppRoot(
             contextId != null -> contextId
             else -> RufoxUrlResolver.findAutoContainerId(resolved, stored.containers)
         }
+        val effectiveGroupId = if (groupId != null && effectiveContextId == (if (isPrivate) null else contextId)) {
+            groupId
+        } else {
+            null
+        }
         tabController.openNewTab(
             url = resolved,
             isPrivate = isPrivate,
             contextId = effectiveContextId,
+            groupId = effectiveGroupId,
             desktopMode = stored.settings.sitePermissions.alwaysDesktopSite,
             select = true,
             allowExtensionUrl = allowExtensionUrl
@@ -991,39 +999,36 @@ fun RufoxAppRoot(
         }.getOrNull()
     }
 
-    val webFileSingleLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
+    val webFilePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
         val prompt = activeFilePrompt
         activeFilePrompt = null
         onClearWebPrompt()
         if (prompt != null) {
-            if (uri == null) {
+            if (result.resultCode != Activity.RESULT_OK) {
                 prompt.onResult(null)
             } else {
-                scope.launch {
-                    val copied = withContext(Dispatchers.IO) { copyPickedUriToCache(uri) }
-                    prompt.onResult(listOf(copied ?: uri.toString()))
-                }
-            }
-        }
-    }
-
-    val webFileMultipleLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        val prompt = activeFilePrompt
-        activeFilePrompt = null
-        onClearWebPrompt()
-        if (prompt != null) {
-            if (uris.isEmpty()) {
-                prompt.onResult(null)
-            } else {
-                scope.launch {
-                    val copied = withContext(Dispatchers.IO) {
-                        uris.map { u -> copyPickedUriToCache(u) ?: u.toString() }
+                val intentData = result.data
+                val picked = buildList<Uri> {
+                    val clip = intentData?.clipData
+                    if (clip != null && clip.itemCount > 0) {
+                        for (i in 0 until clip.itemCount) {
+                            clip.getItemAt(i)?.uri?.let { add(it) }
+                        }
+                    } else {
+                        intentData?.data?.let { add(it) }
                     }
-                    prompt.onResult(copied)
+                }
+                if (picked.isEmpty()) {
+                    prompt.onResult(null)
+                } else {
+                    scope.launch {
+                        val copied = withContext(Dispatchers.IO) {
+                            picked.map { u -> copyPickedUriToCache(u) ?: u.toString() }
+                        }
+                        prompt.onResult(copied)
+                    }
                 }
             }
         }
@@ -1033,11 +1038,35 @@ fun RufoxAppRoot(
         val fp = pendingWebPrompt as? WebPromptRequest.FilePicker
         if (fp != null && activeFilePrompt !== fp) {
             activeFilePrompt = fp
-            val mimes = arrayOf("*/*")
-            if (fp.allowMultiple) {
-                webFileMultipleLauncher.launch(mimes)
-            } else {
-                webFileSingleLauncher.launch(mimes)
+            val normalizedMimes = fp.mimeTypes
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && it != "*/*" && it.contains('/') }
+                .distinct()
+            val pickIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = if (normalizedMimes.size == 1) normalizedMimes.first() else "*/*"
+                if (normalizedMimes.size > 1) {
+                    putExtra(Intent.EXTRA_MIME_TYPES, normalizedMimes.toTypedArray())
+                }
+                if (fp.allowMultiple) {
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                }
+            }
+            runCatching {
+                webFilePickerLauncher.launch(pickIntent)
+            }.onFailure {
+                val fallback = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                    if (fp.allowMultiple) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                }
+                runCatching {
+                    webFilePickerLauncher.launch(fallback)
+                }.onFailure {
+                    activeFilePrompt = null
+                    onClearWebPrompt()
+                    fp.onResult(null)
+                }
             }
         }
     }
@@ -1221,6 +1250,14 @@ fun RufoxAppRoot(
                     hapticsEnabled = stored.settings.hapticsEnabled,
                     isFullscreen = engineState.isInFullscreen,
                     isInPipMode = isInPipMode,
+                    darkSitesActive = stored.settings.darkSitesEnabled &&
+                        RufoxUrlResolver.extractHost(activeTab.url).let { host ->
+                            host.isNotEmpty() && stored.settings.darkSitesExceptions.none { rule ->
+                                val clean = rule.trim().lowercase().removePrefix("www.")
+                                clean.isNotEmpty() && (host == clean || host.endsWith(".$clean"))
+                            }
+                        },
+                    awaitingFirstPaint = engineState.isActiveTabAwaitingFirstPaint,
                     captureHandle = geckoCaptureHandle,
                     translationState = visibleTranslationBanner,
                     findBarOpen = findBarOpen,
@@ -1319,7 +1356,11 @@ fun RufoxAppRoot(
                         addressEditorInitialText = activeTab.url
                         addressEditorOpen = true
                     },
-                    onLongPressAddressBar = { addressMenuFromBrowser = true },
+                    onLongPressAddressBar = {
+                        if (!activeTab.url.isBlank() || !readClipboardText().isNullOrBlank()) {
+                            addressMenuFromBrowser = true
+                        }
+                    },
                     onOpenSiteInfo = { siteInfoOpen = true },
                     onSwipeTab = { delta -> tabController.swipeAdjacentTab(delta) }
                 )
@@ -1369,7 +1410,11 @@ fun RufoxAppRoot(
                                         addressEditorInitialText = ""
                                         addressEditorOpen = true
                                     },
-                                    onLongPressAddressBar = { addressMenuFromBrowser = false },
+                                    onLongPressAddressBar = {
+                                        if (!readClipboardText().isNullOrBlank()) {
+                                            addressMenuFromBrowser = false
+                                        }
+                                    },
                                     onOpenTabs = {
                                         activeTabsPage = when {
                                             homeIsPrivate -> TabsPage.INCOGNITO
@@ -2642,18 +2687,41 @@ fun RufoxAppRoot(
                 hapticsEnabled = stored.settings.hapticsEnabled,
                 backdropBitmap = contextBackdrop,
                 onDismiss = onClearContextMenu,
-                onOpenNewTab = { url -> openUrlInContext(url, isPrivate = false, contextId = null) },
+                onOpenNewTab = { url ->
+                    val isPriv = activeTab?.isPrivate ?: false
+                    val ctxId = if (isPriv) null else activeTab?.contextId
+                    openUrlInContext(
+                        rawInput = url,
+                        isPrivate = isPriv,
+                        contextId = ctxId,
+                        groupId = activeTab?.groupId
+                    )
+                },
                 onOpenBackgroundTab = { url ->
                     val resolved = RufoxUrlResolver.resolveInput(url, activeEngine)
                     val isPriv = activeTab?.isPrivate ?: homeIsPrivate
                     val ctxId = if (isPriv) null else activeTab?.contextId ?: RufoxUrlResolver.findAutoContainerId(resolved, stored.containers)
+                    val inheritGroupId = if (activeTab != null && activeTab.isPrivate == isPriv && activeTab.contextId == ctxId) {
+                        activeTab.groupId
+                    } else {
+                        null
+                    }
                     tabController.openNewTab(
                         url = resolved,
                         isPrivate = isPriv,
                         contextId = ctxId,
+                        groupId = inheritGroupId,
                         desktopMode = stored.settings.sitePermissions.alwaysDesktopSite,
                         select = false
                     )
+                },
+                onOpenInGroup = if (activeTab != null && activeTab.groupId == null) {
+                    { url ->
+                        val resolved = RufoxUrlResolver.resolveInput(url, activeEngine)
+                        tabController.openUrlInGroupWithActive(resolved, select = false)
+                    }
+                } else {
+                    null
                 },
                 onOpenPrivateTab = { url -> openUrlInContext(url, isPrivate = true, contextId = null) },
                 onOpenInContainer = { url -> containerPickerUrl = url },
@@ -3494,7 +3562,7 @@ private fun AddressBarLongPressSheet(
     onShareUrl: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val actions = buildList<AddressLongPressAction> {
+    val liveActions = buildList<AddressLongPressAction> {
         if (!clipboardText.isNullOrBlank()) {
             add(AddressLongPressAction("Вставить и перейти", clipboardText.take(80), Icons.AutoMirrored.Rounded.OpenInNew) { onPasteAndGo(clipboardText) })
             add(AddressLongPressAction("Вставить", null, Icons.Rounded.ContentPaste) { onPaste(clipboardText) })
@@ -3505,29 +3573,28 @@ private fun AddressBarLongPressSheet(
             add(AddressLongPressAction("Поделиться ссылкой", null, Icons.Rounded.Share) { onShareUrl(activeTabUrl) })
         }
     }
+    var cachedActions by remember { mutableStateOf<List<AddressLongPressAction>>(emptyList()) }
+    var cachedFromBrowser by remember { mutableStateOf(fromBrowser) }
+    if (visible && liveActions.isNotEmpty()) {
+        cachedActions = liveActions
+        cachedFromBrowser = fromBrowser
+    }
+    val renderActions = if (visible) liveActions else cachedActions
+    val effectiveVisible = visible && liveActions.isNotEmpty()
     RufoxFloatingMenuOverlay(
-        visible = visible,
+        visible = effectiveVisible,
         alignment = Alignment.BottomCenter,
-        bottomPadding = if (fromBrowser) 124.dp else 76.dp,
+        bottomPadding = if (cachedFromBrowser) 124.dp else 76.dp,
         onDismiss = onDismiss
     ) {
-        if (actions.isEmpty()) {
-            Text(
-                text = "Буфер обмена пуст",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+        renderActions.forEach { item ->
+            RufoxFloatingMenuRow(
+                title = item.title,
+                subtitle = item.subtitle,
+                icon = item.icon,
+                hapticsEnabled = hapticsEnabled,
+                onClick = item.onClick
             )
-        } else {
-            actions.forEach { item ->
-                RufoxFloatingMenuRow(
-                    title = item.title,
-                    subtitle = item.subtitle,
-                    icon = item.icon,
-                    hapticsEnabled = hapticsEnabled,
-                    onClick = item.onClick
-                )
-            }
         }
     }
 }

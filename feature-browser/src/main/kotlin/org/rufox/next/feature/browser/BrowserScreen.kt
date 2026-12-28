@@ -3,6 +3,7 @@ package org.rufox.next.feature.browser
 import android.graphics.PathMeasure
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -133,6 +134,8 @@ fun BrowserScreen(
     hapticsEnabled: Boolean,
     isFullscreen: Boolean = false,
     isInPipMode: Boolean = false,
+    darkSitesActive: Boolean = false,
+    awaitingFirstPaint: Boolean = false,
     captureHandle: RufoxGeckoCaptureHandle? = null,
     translationState: PageTranslationState? = null,
     findBarOpen: Boolean,
@@ -359,6 +362,19 @@ fun BrowserScreen(
                 },
                 modifier = Modifier.fillMaxSize()
             )
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = darkSitesActive && awaitingFirstPaint && !hideChrome && !isExtensionOrInternalPage,
+                enter = EnterTransition.None,
+                exit = fadeOut(RufoxMotion.effectsSpec(140)),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(surfaceColorArgb))
+                )
+            }
 
             if (dynamicOverlayMode) {
                 Column(

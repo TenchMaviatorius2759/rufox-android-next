@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.ExperimentalGeckoViewApi
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
@@ -66,6 +67,7 @@ data class BrowserEngineState(
     val tabHistory: Map<String, List<TabHistoryEntry>> = emptyMap(),
     val localTranslations: Map<String, PageTranslationState> = emptyMap(),
     val localDetectedLanguages: Map<String, String> = emptyMap(),
+    val awaitingFirstPaintTabIds: Set<String> = emptySet(),
     val lastClosedTab: ClosedTabSnapshot? = null
 ) {
     val activeTab: RufoxTab?
@@ -96,6 +98,9 @@ data class BrowserEngineState(
 
     val isInFullscreen: Boolean
         get() = fullscreenTabId != null && fullscreenTabId == activeTabId
+
+    val isActiveTabAwaitingFirstPaint: Boolean
+        get() = activeTabId != null && activeTabId in awaitingFirstPaintTabIds
 
     val normalTabCount: Int
         get() = TabPartitionLogic.countableNormalTabs(tabs).size
@@ -148,6 +153,8 @@ class RufoxTabController(
     private var userRequestedPauseInPip: Boolean = false
     private var pipResumeAttempts: Int = 0
     private var pipResumeRunnable: Runnable? = null
+    private var pipKeepActiveTabId: String? = null
+    private val paintCurtainRunnables = LinkedHashMap<String, Runnable>()
     @Volatile
     private var clearColorArgb: Int = 0xFF15141A.toInt()
 
@@ -357,6 +364,31 @@ class RufoxTabController(
         return true
     }
 
+    @OptIn(ExperimentalGeckoViewApi::class)
+    fun setPipKeepActive(keepActive: Boolean) {
+        val activeId = _state.value.activeTabId
+        val prevId = pipKeepActiveTabId
+        if (!keepActive) {
+            if (prevId != null) {
+                runCatching { sessions[prevId]?.sessionPictureInPicture?.setKeepActive(false) }
+                pipKeepActiveTabId = null
+            }
+            return
+        }
+        if (prevId != null && prevId != activeId) {
+            runCatching { sessions[prevId]?.sessionPictureInPicture?.setKeepActive(false) }
+        }
+        if (activeId != null) {
+            pipKeepActiveTabId = activeId
+            runCatching {
+                sessions[activeId]?.let { session ->
+                    session.sessionPictureInPicture.setKeepActive(true)
+                    session.settings.setSuspendMediaWhenInactive(false)
+                }
+            }
+        }
+    }
+
     fun onPipModeChanged(enabled: Boolean) {
         pipResumeRunnable?.let { mainHandler.removeCallbacks(it) }
         pipResumeRunnable = null
@@ -370,9 +402,13 @@ class RufoxTabController(
             wasPlayingBeforePip = recentlyPlaying
             userRequestedPauseInPip = false
             pipResumeAttempts = 0
+            setPipKeepActive(true)
             if (activeId != null) {
-                sessions[activeId]?.setActive(true)
-                sessions[activeId]?.compositorController?.onPipModeChanged(true)
+                sessions[activeId]?.let { session ->
+                    runCatching { session.settings.setSuspendMediaWhenInactive(false) }
+                    session.setActive(true)
+                    session.compositorController.onPipModeChanged(true)
+                }
             }
             if (recentlyPlaying && !currentMediaState.isPlaying) {
                 pipResumeAttempts = 1
@@ -382,15 +418,21 @@ class RufoxTabController(
                     }
                 }
                 pipResumeRunnable = resumeTask
-                mainHandler.postDelayed(resumeTask, 180L)
+                mainHandler.postDelayed(resumeTask, 220L)
             }
         } else {
             inPipMode = false
             wasPlayingBeforePip = false
             userRequestedPauseInPip = false
             pipResumeAttempts = 0
+            setPipKeepActive(false)
             if (activeId != null) {
-                sessions[activeId]?.compositorController?.onPipModeChanged(false)
+                sessions[activeId]?.let { session ->
+                    runCatching {
+                        session.settings.setSuspendMediaWhenInactive(!settingsProvider().backgroundMediaPlayback)
+                    }
+                    session.compositorController.onPipModeChanged(false)
+                }
             }
         }
     }
@@ -788,6 +830,10 @@ class RufoxTabController(
         }
         sessions.remove(tabId)?.close()
         committedUrls.remove(tabId)
+        paintCurtainRunnables.remove(tabId)?.let { mainHandler.removeCallbacks(it) }
+        if (pipKeepActiveTabId == tabId) {
+            pipKeepActiveTabId = null
+        }
         RufoxWebExtensionManager.detachSession(tabId)
         val remaining = cur.tabs.filterNot { it.id == tabId }
         val prunedGroups = TabPartitionLogic.pruneEmptyGroups(remaining, cur.groups)
@@ -900,6 +946,19 @@ class RufoxTabController(
             groupId = group.id,
             desktopMode = settingsProvider().sitePermissions.alwaysDesktopSite,
             select = true
+        )
+    }
+
+    fun openUrlInGroupWithActive(url: String, select: Boolean = false): RufoxTab? {
+        val active = _state.value.activeTab ?: return null
+        val targetGroupId = active.groupId ?: createGroupForTab(active.id)?.id ?: return null
+        return openNewTab(
+            url = url,
+            isPrivate = active.isPrivate,
+            contextId = active.contextId,
+            groupId = targetGroupId,
+            desktopMode = settingsProvider().sitePermissions.alwaysDesktopSite,
+            select = select
         )
     }
 
@@ -1106,6 +1165,9 @@ class RufoxTabController(
 
     fun releaseAll() {
         persistCurrent()
+        paintCurtainRunnables.values.forEach { mainHandler.removeCallbacks(it) }
+        paintCurtainRunnables.clear()
+        setPipKeepActive(false)
         activeMediaSession = null
         mediaArtworkRequestId += 1L
         currentMediaArtwork = null
@@ -1135,6 +1197,41 @@ class RufoxTabController(
                 session.setActive(active)
                 runtime.webExtensionController.setTabActive(session, active)
             }
+        }
+    }
+
+    private fun markTabAwaitingFirstPaint(tabId: String) {
+        paintCurtainRunnables.remove(tabId)?.let { mainHandler.removeCallbacks(it) }
+        _state.update { cur ->
+            if (tabId in cur.awaitingFirstPaintTabIds) cur
+            else cur.copy(awaitingFirstPaintTabIds = cur.awaitingFirstPaintTabIds + tabId)
+        }
+        val ceiling = Runnable {
+            paintCurtainRunnables.remove(tabId)
+            _state.update { cur ->
+                if (tabId !in cur.awaitingFirstPaintTabIds) cur
+                else cur.copy(awaitingFirstPaintTabIds = cur.awaitingFirstPaintTabIds - tabId)
+            }
+        }
+        paintCurtainRunnables[tabId] = ceiling
+        mainHandler.postDelayed(ceiling, 1100L)
+    }
+
+    private fun clearTabAwaitingFirstPaint(tabId: String, delayMs: Long) {
+        if (tabId !in _state.value.awaitingFirstPaintTabIds) return
+        paintCurtainRunnables.remove(tabId)?.let { mainHandler.removeCallbacks(it) }
+        val task = Runnable {
+            paintCurtainRunnables.remove(tabId)
+            _state.update { cur ->
+                if (tabId !in cur.awaitingFirstPaintTabIds) cur
+                else cur.copy(awaitingFirstPaintTabIds = cur.awaitingFirstPaintTabIds - tabId)
+            }
+        }
+        paintCurtainRunnables[tabId] = task
+        if (delayMs <= 0L) {
+            task.run()
+        } else {
+            mainHandler.postDelayed(task, delayMs)
         }
     }
 
@@ -1643,6 +1740,9 @@ class RufoxTabController(
                 if (url == "about:blank" && !committedUrls[tabId].isNullOrBlank() && committedUrls[tabId] != "about:blank") {
                     return
                 }
+                if (settingsProvider().darkSitesEnabled && (url.startsWith("http://") || url.startsWith("https://"))) {
+                    markTabAwaitingFirstPaint(tabId)
+                }
                 if (tabId == _state.value.activeTabId) {
                     onActiveScrollChanged(0)
                     if (lastMarkedActiveTabId != tabId) {
@@ -1653,6 +1753,7 @@ class RufoxTabController(
             }
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
+                clearTabAwaitingFirstPaint(tabId, delayMs = 110L)
                 updateTab(tabId) { it.copy(isLoading = false, progress = if (success) 100 else 0) }
                 val latest = _state.value.tabs.firstOrNull { it.id == tabId }
                 if (latest != null && !latest.isPrivate && success && !latest.url.startsWith("moz-extension://")) {
@@ -1674,6 +1775,10 @@ class RufoxTabController(
         }
 
         session.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onFirstContentfulPaint(session: GeckoSession) {
+                clearTabAwaitingFirstPaint(tabId, delayMs = 130L)
+            }
+
             override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
                 _state.update { cur ->
                     val nextFs = if (fullScreen) {

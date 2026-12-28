@@ -664,28 +664,30 @@ private fun UndoClosedTabBanner(
     modifier: Modifier = Modifier
 ) {
     val view = LocalView.current
+    val ext = LocalRufoxColors.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val dismissThresholdPx = with(density) { 72.dp.toPx() }
+    val dismissThresholdPx = with(density) { 68.dp.toPx() }
     val swipeOffsetX = remember(snapshot?.closedAtMillis) { Animatable(0f) }
     var crossedDetent by remember(snapshot?.closedAtMillis) { mutableStateOf(false) }
 
     AnimatedVisibility(
         visible = snapshot != null,
-        enter = slideInVertically(RufoxMotion.fastSpatialSpec()) { it } + fadeIn(RufoxMotion.effectsSpec(150)),
-        exit = slideOutVertically(RufoxMotion.effectsSpec(130)) { it } + fadeOut(RufoxMotion.effectsSpec(110)),
+        enter = slideInVertically(RufoxMotion.fastSpatialSpec()) { it } + fadeIn(RufoxMotion.effectsSpec(140)),
+        exit = slideOutVertically(RufoxMotion.effectsSpec(120)) { it } + fadeOut(RufoxMotion.effectsSpec(100)),
         modifier = modifier
     ) {
         val current = snapshot ?: return@AnimatedVisibility
         Surface(
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shadowElevation = 8.dp,
+            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            shadowElevation = 4.dp,
+            tonalElevation = 2.dp,
             modifier = Modifier
                 .graphicsLayer {
                     val sx = swipeOffsetX.value
                     translationX = sx
-                    alpha = (1f - abs(sx) / (dismissThresholdPx * 2.2f)).coerceIn(0.25f, 1f)
+                    alpha = (1f - abs(sx) / (dismissThresholdPx * 2.1f)).coerceIn(0.25f, 1f)
                 }
                 .pointerInput(current.closedAtMillis, dismissThresholdPx, hapticsEnabled) {
                     detectHorizontalDragGestures(
@@ -726,40 +728,43 @@ private fun UndoClosedTabBanner(
                 }
         ) {
             Row(
-                modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                modifier = Modifier
+                    .height(40.dp)
+                    .padding(start = 14.dp, end = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "Закрыта: ${current.tab.title}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    text = current.tab.title.ifBlank { "Вкладка закрыта" },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
                 Row(
                     modifier = Modifier
+                        .height(30.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
+                        .background(ext.primarySoft)
                         .clickable {
                             RufoxHaptics.confirm(view, hapticsEnabled)
                             onUndo()
                         }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Undo,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(15.dp)
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp)
                     )
                     Text(
                         text = "Вернуть",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onPrimary
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
             }

@@ -413,6 +413,62 @@ object RufoxHaptics {
         }
     }
 
+    fun contextMenu(view: View, enabled: Boolean) {
+        if (!enabled) return
+        val now = SystemClock.uptimeMillis()
+        if (now - lastEmitUptimeMs < 40L) return
+        lastEmitUptimeMs = now
+        if (!emitContextMenuComposition(view.context)) {
+            if (!emitPredefined(view.context, VibrationEffect.EFFECT_TICK)) {
+                view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+            }
+        }
+    }
+
+    private fun emitContextMenuComposition(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        return runCatching {
+            val vibrator = resolveVibrator(context) ?: return false
+            if (!vibrator.hasVibrator()) return false
+            val effect = if (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                vibrator.areAllPrimitivesSupported(
+                    VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
+                    VibrationEffect.Composition.PRIMITIVE_LOW_TICK
+                )
+            ) {
+                VibrationEffect.startComposition()
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 0.36f)
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.58f, 22)
+                    .compose()
+            } else if (
+                vibrator.areAllPrimitivesSupported(
+                    VibrationEffect.Composition.PRIMITIVE_TICK,
+                    VibrationEffect.Composition.PRIMITIVE_CLICK
+                )
+            ) {
+                VibrationEffect.startComposition()
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.38f)
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.52f, 20)
+                    .compose()
+            } else {
+                return false
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                vibrator.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(
+                    effect,
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                        .build()
+                )
+            }
+            true
+        }.getOrDefault(false)
+    }
+
     fun boundary(view: View, enabled: Boolean) {
         if (!enabled) return
         val now = SystemClock.uptimeMillis()

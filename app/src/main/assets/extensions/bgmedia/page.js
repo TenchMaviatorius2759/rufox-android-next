@@ -31,39 +31,66 @@
     const pageWin = (typeof window !== "undefined" && window.wrappedJSObject) ? window.wrappedJSObject : window;
     const pageDoc = (typeof document !== "undefined" && document.wrappedJSObject) ? document.wrappedJSObject : document;
     const pageDocProto = pageWin && pageWin.Document ? pageWin.Document.prototype : Document.prototype;
-    const useExport = typeof exportFunction === "function" && pageWin !== window;
+    const hasXray = typeof exportFunction === "function" && typeof cloneInto === "function" && pageWin !== window;
 
-    function wrapFn(fn) {
-        return useExport ? exportFunction(fn, pageWin) : fn;
-    }
+    const defProp = (hasXray && pageWin.Object && typeof pageWin.Object.defineProperty === "function")
+        ? pageWin.Object.defineProperty
+        : Object.defineProperty;
+    const getDesc = (hasXray && pageWin.Object && typeof pageWin.Object.getOwnPropertyDescriptor === "function")
+        ? pageWin.Object.getOwnPropertyDescriptor
+        : Object.getOwnPropertyDescriptor;
 
     function defineGetterSafe(target, prop, getter) {
         if (!target) return;
         try {
-            const desc = Object.getOwnPropertyDescriptor(target, prop);
+            const desc = getDesc(target, prop);
             if (desc && desc.configurable === false) return;
             const origGet = desc && typeof desc.get === "function" ? desc.get : null;
-            const wrappedGet = wrapFn(function () {
+            const rawGetter = function () {
                 return getter.call(this, origGet);
-            });
-            Object.defineProperty(target, prop, {
-                configurable: true,
-                enumerable: true,
-                get: wrappedGet
-            });
+            };
+            const descriptor = hasXray
+                ? cloneInto(
+                    {
+                        configurable: true,
+                        enumerable: true,
+                        get: exportFunction(rawGetter, pageWin)
+                    },
+                    pageWin,
+                    { cloneFunctions: true }
+                )
+                : {
+                    configurable: true,
+                    enumerable: true,
+                    get: rawGetter
+                };
+            defProp(target, prop, descriptor);
         } catch {}
     }
 
     const hiddenGetter = function (origGet) {
         if (isEnabled() && hasMediaElement()) return false;
-        return origGet ? origGet.call(this) : false;
+        try {
+            return origGet ? origGet.call(this) : false;
+        } catch {
+            return false;
+        }
     };
     const visGetter = function (origGet) {
         if (isEnabled() && hasMediaElement()) return "visible";
-        return origGet ? origGet.call(this) : "visible";
+        try {
+            return origGet ? origGet.call(this) : "visible";
+        } catch {
+            return "visible";
+        }
     };
 
-    for (const target of [pageDocProto, pageDoc]) {
+    const targets = [pageDocProto, pageDoc];
+    if (pageWin && pageWin.HTMLDocument && pageWin.HTMLDocument.prototype && pageWin.HTMLDocument.prototype !== pageDocProto) {
+        targets.push(pageWin.HTMLDocument.prototype);
+    }
+
+    for (const target of targets) {
         defineGetterSafe(target, "hidden", hiddenGetter);
         defineGetterSafe(target, "mozHidden", hiddenGetter);
         defineGetterSafe(target, "webkitHidden", hiddenGetter);
@@ -77,27 +104,44 @@
             ? pageDocProto.hasFocus
             : Document.prototype.hasFocus;
         if (pageDocProto && typeof origHasFocus === "function") {
-            const patchedFocus = wrapFn(function rufoxHasFocus() {
+            const rawHasFocus = function rufoxHasFocus() {
                 if (isEnabled() && hasPlayingMedia()) return true;
-                return origHasFocus.call(this);
-            });
-            Object.defineProperty(pageDocProto, "hasFocus", {
-                configurable: true,
-                writable: true,
-                value: patchedFocus
-            });
+                try {
+                    return origHasFocus.call(this);
+                } catch {
+                    return true;
+                }
+            };
+            const desc = hasXray
+                ? cloneInto(
+                    {
+                        configurable: true,
+                        writable: true,
+                        value: exportFunction(rawHasFocus, pageWin)
+                    },
+                    pageWin,
+                    { cloneFunctions: true }
+                )
+                : {
+                    configurable: true,
+                    writable: true,
+                    value: rawHasFocus
+                };
+            defProp(pageDocProto, "hasFocus", desc);
         }
     } catch {}
 
     const blockVisibility = (event) => {
         if (isEnabled() && hasMediaElement()) {
             event.stopImmediatePropagation();
+            event.stopPropagation();
         }
     };
 
     const blockBlurDuringPlayback = (event) => {
         if (isEnabled() && hasPlayingMedia()) {
             event.stopImmediatePropagation();
+            event.stopPropagation();
         }
     };
 
@@ -109,10 +153,10 @@
     window.addEventListener("blur", blockBlurDuringPlayback, true);
     document.addEventListener("blur", blockBlurDuringPlayback, true);
 
-    if (pageWin !== window) {
+    if (hasXray) {
         try {
-            const pageBlockVis = wrapFn(blockVisibility);
-            const pageBlockBlur = wrapFn(blockBlurDuringPlayback);
+            const pageBlockVis = exportFunction(blockVisibility, pageWin);
+            const pageBlockBlur = exportFunction(blockBlurDuringPlayback, pageWin);
             for (const evName of ["visibilitychange", "webkitvisibilitychange", "mozvisibilitychange"]) {
                 pageWin.addEventListener(evName, pageBlockVis, true);
                 pageDoc.addEventListener(evName, pageBlockVis, true);

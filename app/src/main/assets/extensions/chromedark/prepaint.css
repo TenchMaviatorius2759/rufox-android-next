@@ -1,3 +1,9 @@
+html:not([data-rufox-cd-ready]),
+html:not([data-rufox-cd-ready]) body {
+    background-color: #121214 !important;
+    color-scheme: dark !important;
+}
+
 html:not([data-rufox-cd-ready])::after {
     content: "" !important;
     display: block !important;
@@ -6,7 +12,7 @@ html:not([data-rufox-cd-ready])::after {
     background: #121214 !important;
     z-index: 2147483647 !important;
     pointer-events: none !important;
-    animation: rufox-cd-expire 1ms step-end 1100ms forwards !important;
+    animation: rufox-cd-expire 1ms step-end 2200ms forwards !important;
 }
 
 @keyframes rufox-cd-expire {

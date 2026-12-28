@@ -23,16 +23,18 @@
         ["borderBottomWidth", "borderBottomColor", "border-bottom-color", "bb0"],
         ["borderLeftWidth", "borderLeftColor", "border-left-color", "bl0"]
     ];
-    const CHUNK_SYNC_LIMIT = 650;
-    const CHUNK_FRAME_LIMIT = 450;
+    const CHUNK_SYNC_LIMIT = 1600;
+    const CHUNK_FRAME_LIMIT = 550;
 
     let cfg = { enabled: false, amoled: false, disabledFor: [], nativeDarkHosts: [] };
+    let cfgLoaded = false;
     let active = false;
     let observer = null;
     let scanScheduled = false;
     let pendingNodes = new Set();
     let walkQueue = [];
     let walkRafId = 0;
+    let sheetWaitTimer = 0;
     const touchedNodes = new Set();
     const bgCache = new Map();
     const amoledBgCache = new Map();
@@ -57,6 +59,11 @@
         const veil = document.createElement("style");
         veil.id = VEIL_STYLE_ID;
         veil.textContent = `
+            html:not([${READY_ATTR}]),
+            html:not([${READY_ATTR}]) body {
+                background-color: ${veilBg} !important;
+                color-scheme: dark !important;
+            }
             html:not([${READY_ATTR}])::after {
                 content: "" !important;
                 display: block !important;
@@ -65,7 +72,7 @@
                 background: ${veilBg} !important;
                 z-index: 2147483647 !important;
                 pointer-events: none !important;
-                animation: rufox-veil-expire 1ms step-end 850ms forwards !important;
+                animation: rufox-veil-expire 1ms step-end 2200ms forwards !important;
             }
             @keyframes rufox-veil-expire {
                 to { visibility: hidden; }
@@ -553,7 +560,38 @@
         markReady();
     }
 
+    function hasPendingStylesheets() {
+        const links = document.querySelectorAll('link[rel="stylesheet"]');
+        for (const link of links) {
+            if (link.disabled) continue;
+            if (!link.sheet) return true;
+        }
+        return false;
+    }
+
+    function evaluateWhenStylesReady(forceRestyle = false) {
+        if (!cfgLoaded) return;
+        if (!cfg.enabled || isHostInList(location.hostname, cfg.disabledFor) || isHostInList(location.hostname, cfg.nativeDarkHosts)) {
+            disableDark();
+            return;
+        }
+        if (document.readyState === "interactive" && hasPendingStylesheets() && !sheetWaitTimer) {
+            installBaseStyle(cfg.amoled);
+            sheetWaitTimer = setTimeout(() => {
+                sheetWaitTimer = 0;
+                evaluateAndApply(forceRestyle);
+            }, 420);
+            return;
+        }
+        if (sheetWaitTimer) {
+            clearTimeout(sheetWaitTimer);
+            sheetWaitTimer = 0;
+        }
+        evaluateAndApply(forceRestyle);
+    }
+
     function evaluateAndApply(forceRestyle = false) {
+        if (!cfgLoaded) return;
         if (!cfg.enabled || isHostInList(location.hostname, cfg.disabledFor)) {
             disableDark();
             return;
@@ -592,7 +630,12 @@
                         rootAttrChanged = true;
                     } else if (m.type === "childList") {
                         for (const added of m.addedNodes) {
-                            if (added instanceof Element) scheduleSubtree(added);
+                            if (added instanceof Element) {
+                                processElement(added);
+                                if (added.childElementCount > 0) {
+                                    scheduleSubtree(added);
+                                }
+                            }
                         }
                     }
                 }
@@ -619,6 +662,7 @@
 
     function onConfigUpdated(nextCfg) {
         if (!nextCfg) return;
+        cfgLoaded = true;
         const amoledChanged = cfg.amoled !== Boolean(nextCfg.amoled);
         cfg = {
             enabled: Boolean(nextCfg.enabled),
@@ -645,22 +689,40 @@
             disableDark();
             return;
         }
+        installBaseStyle(cfg.amoled);
         if (document.readyState !== "loading") {
-            evaluateAndApply(amoledChanged);
+            evaluateWhenStylesReady(amoledChanged);
         }
     }
 
     installEarlyVeil();
-    setTimeout(markReady, 850);
+    setTimeout(markReady, 2200);
+
+    document.addEventListener("load", (ev) => {
+        const t = ev && ev.target;
+        if (t && t.tagName === "LINK" && t.rel === "stylesheet" && cfgLoaded && cfg.enabled) {
+            if (sheetWaitTimer && !hasPendingStylesheets()) {
+                clearTimeout(sheetWaitTimer);
+                sheetWaitTimer = 0;
+                evaluateAndApply(false);
+            } else if (active && document.body) {
+                enqueueSubtree(document.body);
+            }
+        }
+    }, true);
 
     document.addEventListener("DOMContentLoaded", () => {
-        evaluateAndApply(false);
+        evaluateWhenStylesReady(false);
     }, { once: true });
 
     window.addEventListener("load", () => {
-        if (cfg.enabled && !isHostInList(location.hostname, cfg.disabledFor) && !isHostInList(location.hostname, cfg.nativeDarkHosts)) {
+        if (sheetWaitTimer) {
+            clearTimeout(sheetWaitTimer);
+            sheetWaitTimer = 0;
+        }
+        if (cfgLoaded && cfg.enabled && !isHostInList(location.hostname, cfg.disabledFor) && !isHostInList(location.hostname, cfg.nativeDarkHosts)) {
             evaluateAndApply(false);
-        } else {
+        } else if (cfgLoaded) {
             markReady();
         }
     }, { once: true });

@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.History
@@ -70,6 +71,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -280,38 +283,35 @@ fun RufoxMenuBottomSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     enabledExts.forEach { extInfo ->
-                        val badge = extInfo.badgeText
+                        val badge = extInfo.badgeText?.trim()?.takeIf { it.isNotEmpty() }
                         val extInteraction = remember { MutableInteractionSource() }
                         Row(
                             modifier = Modifier
-                                .height(42.dp)
-                                .rufoxPressScale(extInteraction, pressedScale = 0.96f)
+                                .height(44.dp)
+                                .widthIn(min = 44.dp)
+                                .rufoxPressScale(extInteraction, pressedScale = 0.94f)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.surfaceContainer)
+                                .semantics {
+                                    contentDescription = if (badge != null) "${extInfo.name}: $badge" else extInfo.name
+                                }
                                 .clickable(interactionSource = extInteraction, indication = null) {
                                     RufoxHaptics.tap(view, hapticsEnabled)
                                     onDismiss()
                                     onOpenExtensionAction(extInfo)
                                 }
-                                .padding(horizontal = 12.dp),
+                                .padding(horizontal = if (badge != null) 11.dp else 0.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
                         ) {
                             RufoxExtensionIcon(
                                 extensionId = extInfo.id,
                                 tabId = activeTab?.id,
-                                size = 18.dp,
-                                cornerRadius = 5.dp,
+                                size = 21.dp,
+                                cornerRadius = 6.dp,
                                 tint = MaterialTheme.colorScheme.primary
                             )
-                            Text(
-                                text = extInfo.name,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (!badge.isNullOrBlank()) {
+                            if (badge != null) {
                                 Box(
                                     modifier = Modifier
                                         .clip(CircleShape)
@@ -321,8 +321,9 @@ fun RufoxMenuBottomSheet(
                                 ) {
                                     Text(
                                         text = badge,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1
                                     )
                                 }
                             }
@@ -384,7 +385,7 @@ fun RufoxMenuBottomSheet(
                 icon = Icons.Rounded.Settings,
                 iconTint = MaterialTheme.colorScheme.primary,
                 iconBackground = ext.primarySoft,
-                showChevron = true,
+                showChevron = false,
                 hapticsEnabled = hapticsEnabled,
                 onClick = {
                     onDismiss()
@@ -403,6 +404,7 @@ fun RufoxContextMenuSheet(
     onDismiss: () -> Unit,
     onOpenNewTab: (String) -> Unit,
     onOpenBackgroundTab: (String) -> Unit = onOpenNewTab,
+    onOpenInGroup: ((String) -> Unit)? = null,
     onOpenPrivateTab: (String) -> Unit,
     onOpenInContainer: (String) -> Unit,
     onDownloadUrl: (String) -> Unit = {},
@@ -429,15 +431,18 @@ fun RufoxContextMenuSheet(
     val enterAnim = remember(primaryUrl) { Animatable(0f) }
 
     LaunchedEffect(primaryUrl) {
-        RufoxHaptics.longPress(view, hapticsEnabled)
+        RufoxHaptics.contextMenu(view, hapticsEnabled)
         enterAnim.animateTo(1f, RufoxMotion.fastSpatialSpec())
     }
 
-    val rows = remember(linkUri, srcUri, data.isImage, data.isVideo, cleanLinkText, primaryUrl) {
+    val rows = remember(linkUri, srcUri, data.isImage, data.isVideo, cleanLinkText, primaryUrl, onOpenInGroup) {
         buildList<Triple<String, ImageVector, () -> Unit>> {
             if (linkUri != null) {
                 add(Triple("Открыть в новой вкладке", Icons.AutoMirrored.Rounded.OpenInNew) { onOpenNewTab(linkUri) })
                 add(Triple("Открыть в фоновой вкладке", Icons.Rounded.Layers) { onOpenBackgroundTab(linkUri) })
+                if (onOpenInGroup != null) {
+                    add(Triple("Открыть в группе", Icons.Rounded.CreateNewFolder) { onOpenInGroup(linkUri) })
+                }
                 add(Triple("Открыть в Инкогнито", RufoxIcons.IncognitoMask) { onOpenPrivateTab(linkUri) })
                 add(Triple("Открыть в контейнере", RufoxIcons.Container) { onOpenInContainer(linkUri) })
             }

@@ -42,7 +42,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.GeckoSession
 import org.rufox.next.core.design.RufoxExtensionIconCache
-import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.gecko.PendingDownloadRequest
 import org.rufox.next.core.gecko.RufoxCookieBridge
 import org.rufox.next.core.gecko.RufoxDarkModeBridge
@@ -150,7 +149,6 @@ class MainActivity : ComponentActivity() {
                 }
             },
             onContextMenu = { data ->
-                RufoxHaptics.longPress(window.decorView, currentSettings.hapticsEnabled)
                 pendingContextMenu = data
             },
             onExternalDownload = { req ->
@@ -444,10 +442,12 @@ class MainActivity : ComponentActivity() {
         val media = tabController.currentMediaPlaybackState()
         if (inFullscreen && media.isPlaying) {
             isInPipMode = true
+            tabController.setPipKeepActive(true)
             runCatching {
                 enterPictureInPictureMode(buildPipParams(media, autoEnter = false))
             }.onFailure {
                 isInPipMode = false
+                tabController.setPipKeepActive(false)
             }
         }
     }
@@ -457,6 +457,9 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             if (pipState.isTransitioningToPip || isInPictureInPictureMode) {
                 isInPipMode = true
+                if (::tabController.isInitialized) {
+                    tabController.setPipKeepActive(true)
+                }
             }
         }
     }
@@ -821,6 +824,10 @@ class MainActivity : ComponentActivity() {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+
+        if (::tabController.isInitialized) {
+            tabController.setPipKeepActive(pipAllowed && (pipActive || (inFullscreen && media.isPlaying)))
         }
 
         if (packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
