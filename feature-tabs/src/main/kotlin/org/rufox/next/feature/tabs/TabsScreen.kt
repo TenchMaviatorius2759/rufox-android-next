@@ -61,7 +61,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -973,7 +972,7 @@ private fun TabsCollectionList(
         }
     }
 
-    val itemBounds = remember { mutableStateMapOf<String, Rect>() }
+    val itemBounds = remember { HashMap<String, Rect>() }
     var draggedTabId by remember { mutableStateOf<String?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var dragMovedFar by remember { mutableStateOf(false) }

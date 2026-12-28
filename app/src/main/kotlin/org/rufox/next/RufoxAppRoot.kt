@@ -11,9 +11,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -72,14 +71,20 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -98,6 +103,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.GeckoRuntime
@@ -215,6 +221,11 @@ private sealed interface AppRoute {
     data class Settings(val destination: SettingsDestination) : AppRoute
 }
 
+private data class RouteEntry(
+    val id: Long,
+    val route: AppRoute
+)
+
 @Composable
 fun RufoxAppRoot(
     runtime: GeckoRuntime,
@@ -231,6 +242,7 @@ fun RufoxAppRoot(
     localModelsLoading: Boolean = false,
     localModelsError: String? = null,
     activeScrollY: Int = 0,
+    settledImeBottomPx: Int = 0,
     surfaceColorArgb: Int = 0xFF15141A.toInt(),
     isInPipMode: Boolean = false,
     pendingExternalUrl: String?,
@@ -258,15 +270,17 @@ fun RufoxAppRoot(
     val view = LocalView.current
     val scope = rememberCoroutineScope()
 
-    val backStack = remember { mutableStateListOf<AppRoute>(AppRoute.Home) }
-    val currentRoute = backStack.last()
-    var lastNavForward by remember { mutableStateOf(true) }
-    var skipNextSettingsAnim by remember { mutableStateOf(false) }
+    var nextRouteId by remember { mutableLongStateOf(1L) }
+    val backStack = remember { mutableStateListOf(RouteEntry(0L, AppRoute.Home)) }
+    val currentEntry = backStack.last()
+    val currentRoute = currentEntry.route
     val scrollStates = remember { mutableMapOf<SettingsDestination, LazyListState>() }
 
-    val predictiveProgress = remember { Animatable(0f) }
-    var predictiveActive by remember { mutableStateOf(false) }
-    var predictiveEdge by remember { mutableStateOf(BackEventCompat.EDGE_LEFT) }
+    val slideFractionState = remember { mutableFloatStateOf(0f) }
+    val slideDirectionState = remember { mutableFloatStateOf(1f) }
+    val predictiveParallaxState = remember { mutableStateOf(false) }
+    var routeAnimJob by remember { mutableStateOf<Job?>(null) }
+    var pendingPopEntryId by remember { mutableStateOf<Long?>(null) }
     val displayCornerShape = rememberDisplayCornerShape()
 
     var restoredRouteApplied by remember { mutableStateOf(false) }
@@ -357,23 +371,116 @@ fun RufoxAppRoot(
         return scrollStates.getOrPut(dest) { LazyListState() }
     }
 
+    fun finishPendingPopSync() {
+        val popId = pendingPopEntryId ?: return
+        routeAnimJob?.cancel()
+        routeAnimJob = null
+        Snapshot.withMutableSnapshot {
+            if (backStack.size > 1 && backStack.lastOrNull()?.id == popId) {
+                backStack.removeAt(backStack.lastIndex)
+            }
+            pendingPopEntryId = null
+            slideFractionState.floatValue = 0f
+            predictiveParallaxState.value = false
+        }
+    }
+
+    fun resetToHome() {
+        routeAnimJob?.cancel()
+        routeAnimJob = null
+        Snapshot.withMutableSnapshot {
+            pendingPopEntryId = null
+            slideFractionState.floatValue = 0f
+            predictiveParallaxState.value = false
+            val homeEntry = backStack.firstOrNull { it.route == AppRoute.Home } ?: RouteEntry(0L, AppRoute.Home)
+            backStack.clear()
+            backStack.add(homeEntry)
+        }
+    }
+
     fun navigate(route: AppRoute) {
-        if (backStack.lastOrNull() != route) {
-            skipNextSettingsAnim = false
-            lastNavForward = true
-            backStack.add(route)
+        finishPendingPopSync()
+        if (backStack.lastOrNull()?.route == route) return
+        routeAnimJob?.cancel()
+        routeAnimJob = null
+        val entry = RouteEntry(nextRouteId++, route)
+        if (route is AppRoute.Settings) {
+            Snapshot.withMutableSnapshot {
+                slideDirectionState.floatValue = 1f
+                predictiveParallaxState.value = false
+                slideFractionState.floatValue = 1f
+                backStack.add(entry)
+            }
+            routeAnimJob = scope.launch {
+                try {
+                    animate(
+                        initialValue = 1f,
+                        targetValue = 0f,
+                        animationSpec = tween(
+                            durationMillis = RufoxMotion.SETTINGS_PUSH_DURATION_MS,
+                            easing = RufoxMotion.settingsPushEasing
+                        )
+                    ) { value, _ ->
+                        slideFractionState.floatValue = value
+                    }
+                } finally {
+                    if (pendingPopEntryId == null) {
+                        slideFractionState.floatValue = 0f
+                    }
+                }
+            }
+        } else {
+            Snapshot.withMutableSnapshot {
+                slideFractionState.floatValue = 0f
+                predictiveParallaxState.value = false
+                backStack.add(entry)
+            }
         }
     }
 
     fun navigateBack(instant: Boolean = false): Boolean {
-        return if (backStack.size > 1) {
-            skipNextSettingsAnim = instant
-            lastNavForward = false
-            backStack.removeAt(backStack.lastIndex)
-            true
-        } else {
-            false
+        finishPendingPopSync()
+        if (backStack.size <= 1) return false
+        val top = backStack.last()
+        routeAnimJob?.cancel()
+        routeAnimJob = null
+        if (!instant && top.route is AppRoute.Settings) {
+            val poppingId = top.id
+            val start = slideFractionState.floatValue.coerceIn(0f, 1f)
+            pendingPopEntryId = poppingId
+            slideDirectionState.floatValue = 1f
+            predictiveParallaxState.value = false
+            val durMs = (RufoxMotion.SETTINGS_POP_DURATION_MS * (1f - start))
+                .toInt()
+                .coerceIn(80, RufoxMotion.SETTINGS_POP_DURATION_MS)
+            routeAnimJob = scope.launch {
+                animate(
+                    initialValue = start,
+                    targetValue = 1f,
+                    animationSpec = tween(
+                        durationMillis = durMs,
+                        easing = RufoxMotion.settingsPopEasing
+                    )
+                ) { value, _ ->
+                    slideFractionState.floatValue = value
+                }
+                Snapshot.withMutableSnapshot {
+                    if (pendingPopEntryId == poppingId && backStack.lastOrNull()?.id == poppingId && backStack.size > 1) {
+                        backStack.removeAt(backStack.lastIndex)
+                    }
+                    pendingPopEntryId = null
+                    slideFractionState.floatValue = 0f
+                    predictiveParallaxState.value = false
+                }
+            }
+            return true
         }
+        Snapshot.withMutableSnapshot {
+            backStack.removeAt(backStack.lastIndex)
+            slideFractionState.floatValue = 0f
+            predictiveParallaxState.value = false
+        }
+        return true
     }
 
     fun refreshExtensions() {
@@ -473,8 +580,8 @@ fun RufoxAppRoot(
                 restoredRouteApplied = true
             } else if (engineState.activeTabId != null) {
                 restoredRouteApplied = true
-                if (backStack.lastOrNull() != AppRoute.Browser) {
-                    backStack.add(AppRoute.Browser)
+                if (backStack.lastOrNull()?.route != AppRoute.Browser) {
+                    backStack.add(RouteEntry(nextRouteId++, AppRoute.Browser))
                 }
             }
         }
@@ -549,8 +656,7 @@ fun RufoxAppRoot(
                 restoredRouteApplied = true
                 homeIsPrivate = false
                 homeContainerId = null
-                backStack.clear()
-                backStack.add(AppRoute.Home)
+                resetToHome()
                 addressEditorInitialText = ""
                 addressEditorOpen = true
                 onClearLaunchAction()
@@ -559,8 +665,7 @@ fun RufoxAppRoot(
                 restoredRouteApplied = true
                 homeIsPrivate = true
                 homeContainerId = null
-                backStack.clear()
-                backStack.add(AppRoute.Home)
+                resetToHome()
                 addressEditorInitialText = ""
                 addressEditorOpen = true
                 onClearLaunchAction()
@@ -948,15 +1053,19 @@ fun RufoxAppRoot(
     val canPredictiveBackSettings = !hasBlockingOverlay && currentRoute is AppRoute.Settings && backStack.size > 1
 
     PredictiveBackHandler(enabled = canPredictiveBackSettings) { backFlow ->
+        finishPendingPopSync()
+        routeAnimJob?.cancel()
+        routeAnimJob = null
         var crossed = false
+        val targetEntryId = backStack.lastOrNull()?.id
         RufoxEdgeGestureGuard.markBackGestureActive(true)
+        predictiveParallaxState.value = true
         try {
             backFlow.collect { event ->
                 RufoxEdgeGestureGuard.recordBackGestureEvent()
-                predictiveEdge = event.swipeEdge
-                predictiveActive = true
+                slideDirectionState.floatValue = if (event.swipeEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
                 val p = event.progress.coerceIn(0f, 1f)
-                predictiveProgress.snapTo(p)
+                slideFractionState.floatValue = p
                 if (!crossed && p >= 0.18f) {
                     crossed = true
                     RufoxHaptics.tap(view, stored.settings.hapticsEnabled)
@@ -964,16 +1073,37 @@ fun RufoxAppRoot(
                     crossed = false
                 }
             }
-            val remainingMs = (RufoxMotion.SETTINGS_POP_DURATION_MS * (1f - predictiveProgress.value))
+            val start = slideFractionState.floatValue.coerceIn(0f, 1f)
+            val remainingMs = (RufoxMotion.SETTINGS_POP_DURATION_MS * (1f - start))
                 .toInt()
-                .coerceIn(90, RufoxMotion.SETTINGS_POP_DURATION_MS)
-            predictiveProgress.animateTo(1f, tween(remainingMs, easing = RufoxMotion.settingsPopEasing))
-            navigateBack(instant = true)
-            predictiveActive = false
-            predictiveProgress.snapTo(0f)
+                .coerceIn(80, RufoxMotion.SETTINGS_POP_DURATION_MS)
+            animate(
+                initialValue = start,
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = remainingMs,
+                    easing = RufoxMotion.settingsPopEasing
+                )
+            ) { value, _ ->
+                slideFractionState.floatValue = value
+            }
+            Snapshot.withMutableSnapshot {
+                if (backStack.size > 1 && backStack.lastOrNull()?.id == targetEntryId) {
+                    backStack.removeAt(backStack.lastIndex)
+                }
+                slideFractionState.floatValue = 0f
+                predictiveParallaxState.value = false
+            }
         } catch (_: CancellationException) {
-            predictiveProgress.animateTo(0f, tween(220, easing = RufoxMotion.settingsPushEasing))
-            predictiveActive = false
+            val start = slideFractionState.floatValue.coerceIn(0f, 1f)
+            animate(
+                initialValue = start,
+                targetValue = 0f,
+                animationSpec = tween(220, easing = RufoxMotion.settingsPushEasing)
+            ) { value, _ ->
+                slideFractionState.floatValue = value
+            }
+            predictiveParallaxState.value = false
         } finally {
             RufoxEdgeGestureGuard.markBackGestureActive(false)
         }
@@ -1022,6 +1152,12 @@ fun RufoxAppRoot(
             val shouldMountBrowser = activeTab != null &&
                 (currentRoute == AppRoute.Browser || browserShownOnce || engineState.isInFullscreen)
             if (shouldMountBrowser && activeTab != null) {
+                val browserRouteActive = currentRoute == AppRoute.Browser &&
+                    !addressEditorOpen &&
+                    !sideDrawerOpen &&
+                    !menuOpen &&
+                    !siteInfoOpen &&
+                    !translateSheetOpen
                 BrowserScreen(
                     activeTab = activeTab,
                     activeSession = tabController.getSession(activeTab.id),
@@ -1030,6 +1166,8 @@ fun RufoxAppRoot(
                     swipeEnabled = stored.settings.swipeToolbarToSwitchTabs,
                     collapseToolbarOnScroll = stored.settings.collapseToolbarOnScroll,
                     activeScrollY = activeScrollY,
+                    isActiveBrowserRoute = browserRouteActive,
+                    settledImeBottomPx = settledImeBottomPx,
                     surfaceColorArgb = surfaceColorArgb,
                     activeDownloadCount = activeDownloadCount,
                     activeDownloadProgress = activeDownloadProgress,
@@ -1950,64 +2088,76 @@ fun RufoxAppRoot(
                 }
             }
 
-            val rawBackProgress = predictiveProgress.value.coerceIn(0f, 1f)
-            val isPeekingBack = (predictiveActive || rawBackProgress > 0.001f) && currentRoute is AppRoute.Settings
-            val backDir = if (predictiveEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
-            if (isPeekingBack) {
-                val peekRoute = backStack.getOrNull(backStack.lastIndex - 1)
-                val scrimAlpha = (1f - rawBackProgress) * RufoxMotion.SETTINGS_MAX_SCRIM_ALPHA
-                if (peekRoute != null && peekRoute != AppRoute.Browser) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                translationX = -backDir * size.width * RufoxMotion.SETTINGS_PREDICTIVE_PARALLAX * (1f - rawBackProgress)
-                            }
-                    ) {
-                        renderOverlayRoute(peekRoute)
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black.copy(alpha = scrimAlpha))
-                        )
+            val underEntry = if (currentRoute is AppRoute.Settings) {
+                backStack.getOrNull(backStack.lastIndex - 1)
+            } else {
+                null
+            }
+            val visibleEntries = when {
+                currentRoute == AppRoute.Browser -> emptyList()
+                currentRoute is AppRoute.Settings -> {
+                    if (underEntry != null && underEntry.route != AppRoute.Browser) {
+                        listOf(underEntry, currentEntry)
+                    } else {
+                        listOf(currentEntry)
                     }
-                } else if (peekRoute == AppRoute.Browser) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = scrimAlpha))
-                    )
                 }
+                else -> listOf(currentEntry)
             }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        if (isPeekingBack && rawBackProgress > 0.001f) {
-                            translationX = backDir * size.width * rawBackProgress
-                            shape = displayCornerShape
-                            clip = true
-                            shadowElevation = 12.dp.toPx()
+            if (currentRoute is AppRoute.Settings && underEntry?.route == AppRoute.Browser) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawBehind {
+                            val f = slideFractionState.floatValue.coerceIn(0f, 1f)
+                            val alpha = (1f - f) * RufoxMotion.SETTINGS_MAX_SCRIM_ALPHA
+                            if (alpha > 0.002f) {
+                                drawRect(Color.Black.copy(alpha = alpha))
+                            }
                         }
+                )
+            }
+
+            visibleEntries.forEach { entry ->
+                key(entry.id) {
+                    val isTop = entry.id == currentEntry.id
+                    val layerModifier = if (isTop) {
+                        Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val f = slideFractionState.floatValue.coerceIn(0f, 1f)
+                                if (f > 0.0005f) {
+                                    translationX = slideDirectionState.floatValue * size.width * f
+                                    shape = displayCornerShape
+                                    clip = true
+                                    shadowElevation = 12.dp.toPx()
+                                }
+                            }
+                    } else {
+                        Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val f = slideFractionState.floatValue.coerceIn(0f, 1f)
+                                val parallax = if (predictiveParallaxState.value) {
+                                    RufoxMotion.SETTINGS_PREDICTIVE_PARALLAX
+                                } else {
+                                    RufoxMotion.SETTINGS_PARALLAX_FRACTION
+                                }
+                                translationX = -slideDirectionState.floatValue * size.width * parallax * (1f - f)
+                            }
+                            .drawWithContent {
+                                drawContent()
+                                val f = slideFractionState.floatValue.coerceIn(0f, 1f)
+                                val scrimAlpha = (1f - f) * RufoxMotion.SETTINGS_MAX_SCRIM_ALPHA
+                                if (scrimAlpha > 0.002f) {
+                                    drawRect(Color.Black.copy(alpha = scrimAlpha))
+                                }
+                            }
                     }
-            ) {
-                AnimatedContent(
-                    targetState = currentRoute,
-                    transitionSpec = {
-                        val involvesSettings = initialState is AppRoute.Settings || targetState is AppRoute.Settings
-                        if (involvesSettings) {
-                            RufoxMotion.settingsTransition(
-                                forward = lastNavForward,
-                                instant = skipNextSettingsAnim
-                            )
-                        } else {
-                            RufoxMotion.sharedAxisZ(enteringDeeper = lastNavForward)
-                        }
-                    },
-                    label = "rufoxRouteTransition"
-                ) { route ->
-                    renderOverlayRoute(route)
+                    Box(modifier = layerModifier) {
+                        renderOverlayRoute(entry.route)
+                    }
                 }
             }
             }

@@ -44,6 +44,12 @@ object RufoxFaviconLoader {
 
     private val memoryCache = object : LruCache<String, ImageBitmap>(128) {}
 
+    fun getCached(rawUrl: String): ImageBitmap? {
+        val host = RufoxUrlResolver.extractHost(rawUrl)
+        if (host.isEmpty() || !host.contains('.')) return null
+        return memoryCache.get(host)
+    }
+
     suspend fun loadForUrl(context: Context, rawUrl: String): ImageBitmap? {
         val host = RufoxUrlResolver.extractHost(rawUrl)
         if (host.isEmpty() || !host.contains('.')) return null
@@ -126,10 +132,12 @@ fun RufoxFaviconIcon(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var bitmap by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+    var bitmap by remember(url) { mutableStateOf(RufoxFaviconLoader.getCached(url)) }
 
     LaunchedEffect(url) {
-        bitmap = RufoxFaviconLoader.loadForUrl(context, url)
+        if (bitmap == null) {
+            bitmap = RufoxFaviconLoader.loadForUrl(context, url)
+        }
     }
 
     val loaded = bitmap

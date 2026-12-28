@@ -48,7 +48,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -94,6 +93,8 @@ import org.rufox.next.core.model.HomeShortcut
 import org.rufox.next.core.model.RufoxContainer
 import kotlin.math.hypot
 
+private class HomeBoundsHolder(var rect: Rect = Rect.Zero)
+
 private sealed interface HomeTileItem {
     data class Site(val shortcut: HomeShortcut) : HomeTileItem
     data class Folder(val folder: HomeFolder, val children: List<HomeShortcut>) : HomeTileItem
@@ -134,14 +135,15 @@ fun HomeScreen(
     val dragThresholdPx = with(density) { 12.dp.toPx() }
 
     var openFolderId by remember { mutableStateOf<String?>(null) }
+    var folderOrigin by remember { mutableStateOf(TransformOrigin.Center) }
     var editingShortcut by remember { mutableStateOf<HomeShortcut?>(null) }
     var editingFolder by remember { mutableStateOf<HomeFolder?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
     var showEngineMenu by remember { mutableStateOf(false) }
     var showModeSheet by remember { mutableStateOf(false) }
 
-    var rootBounds by remember { mutableStateOf(Rect.Zero) }
-    val tileBounds = remember { mutableStateMapOf<String, Rect>() }
+    val rootBoundsHolder = remember { HomeBoundsHolder() }
+    val tileBounds = remember { HashMap<String, Rect>() }
     var draggedSiteId by remember { mutableStateOf<String?>(null) }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
     var dragMovedFar by remember { mutableStateOf(false) }
@@ -221,7 +223,7 @@ fun HomeScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
-            .onGloballyPositioned { rootBounds = it.boundsInRoot() }
+            .onGloballyPositioned { rootBoundsHolder.rect = it.boundsInRoot() }
     ) {
         Column(modifier = contentModifier) {
             Row(
@@ -427,6 +429,15 @@ fun HomeScreen(
                                             touchSlop = touchSlop,
                                             onTap = {
                                                 RufoxHaptics.tap(view, settings.hapticsEnabled)
+                                                val tileRect = tileBounds[key]
+                                                val rootRect = rootBoundsHolder.rect
+                                                folderOrigin = if (tileRect != null && rootRect.width > 1f && rootRect.height > 1f) {
+                                                    val fx = ((tileRect.center.x - rootRect.left) / rootRect.width).coerceIn(0.08f, 0.92f)
+                                                    val fy = ((tileRect.center.y - rootRect.top) / rootRect.height).coerceIn(0.08f, 0.92f)
+                                                    TransformOrigin(fx, fy)
+                                                } else {
+                                                    TransformOrigin.Center
+                                                }
                                                 openFolderId = item.folder.id
                                             },
                                             onLongPressStart = {
@@ -592,16 +603,6 @@ fun HomeScreen(
         var cachedFolder by remember { mutableStateOf<HomeFolder?>(null) }
         if (openedFolder != null) {
             cachedFolder = openedFolder
-        }
-        val activeFolderRect = (openFolderId ?: cachedFolder?.id)?.let { tileBounds["folder_$it"] }
-        val folderOrigin = remember(activeFolderRect, rootBounds) {
-            if (activeFolderRect != null && rootBounds.width > 1f && rootBounds.height > 1f) {
-                val fx = ((activeFolderRect.center.x - rootBounds.left) / rootBounds.width).coerceIn(0.08f, 0.92f)
-                val fy = ((activeFolderRect.center.y - rootBounds.top) / rootBounds.height).coerceIn(0.08f, 0.92f)
-                TransformOrigin(fx, fy)
-            } else {
-                TransformOrigin.Center
-            }
         }
 
         AnimatedVisibility(

@@ -25,7 +25,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
@@ -84,6 +86,8 @@ class MainActivity : ComponentActivity() {
     private var pendingExtensionOptionsUrl by mutableStateOf<String?>(null)
     private var popupRouteRequest by mutableIntStateOf(0)
     private var activeScrollY by mutableIntStateOf(0)
+    private var settledImeBottomPx by mutableIntStateOf(0)
+    private var imeAnimationRunning: Boolean = false
     private var currentSurfaceColorArgb by mutableIntStateOf(Color.parseColor("#15141A"))
     private var isInPipMode by mutableStateOf(false)
     private var latestMediaState by mutableStateOf(MediaPlaybackState())
@@ -105,6 +109,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         cachedTouchSlop = ViewConfiguration.get(this).scaledTouchSlop.toFloat()
         window.decorView.setBackgroundColor(Color.parseColor("#15141A"))
+        setupSettledImeObserver()
 
         RufoxNotificationHub.ensureChannels(applicationContext)
 
@@ -375,6 +380,7 @@ class MainActivity : ComponentActivity() {
                 localModelsLoading = localModelsLoading,
                 localModelsError = localModelsError,
                 activeScrollY = activeScrollY,
+                settledImeBottomPx = settledImeBottomPx,
                 surfaceColorArgb = currentSurfaceColorArgb,
                 isInPipMode = isInPipMode,
                 pendingExternalUrl = pendingExternalUrl,
@@ -536,6 +542,73 @@ class MainActivity : ComponentActivity() {
                 spoolFilePath = req.spoolFilePath,
                 onFinished = onFinished
             )
+        }
+    }
+
+    private fun setupSettledImeObserver() {
+        val decor = window.decorView
+        ViewCompat.setWindowInsetsAnimationCallback(
+            decor,
+            object : WindowInsetsAnimationCompat.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                override fun onPrepare(animation: WindowInsetsAnimationCompat) {
+                    if ((animation.typeMask and WindowInsetsCompat.Type.ime()) != 0) {
+                        imeAnimationRunning = true
+                    }
+                }
+
+                override fun onStart(
+                    animation: WindowInsetsAnimationCompat,
+                    bounds: WindowInsetsAnimationCompat.BoundsCompat
+                ): WindowInsetsAnimationCompat.BoundsCompat {
+                    if ((animation.typeMask and WindowInsetsCompat.Type.ime()) != 0) {
+                        imeAnimationRunning = true
+                        val opening = ViewCompat.getRootWindowInsets(decor)
+                            ?.isVisible(WindowInsetsCompat.Type.ime()) == true
+                        if (!opening && settledImeBottomPx != 0) {
+                            settledImeBottomPx = 0
+                        }
+                    }
+                    return bounds
+                }
+
+                override fun onProgress(
+                    insets: WindowInsetsCompat,
+                    runningAnimations: List<WindowInsetsAnimationCompat>
+                ): WindowInsetsCompat {
+                    return insets
+                }
+
+                override fun onEnd(animation: WindowInsetsAnimationCompat) {
+                    if ((animation.typeMask and WindowInsetsCompat.Type.ime()) != 0) {
+                        imeAnimationRunning = false
+                        val root = ViewCompat.getRootWindowInsets(decor)
+                        val visible = root?.isVisible(WindowInsetsCompat.Type.ime()) == true
+                        val navBottom = root?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
+                        val rawBottom = if (visible) {
+                            root?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+                        } else {
+                            0
+                        }
+                        val target = if (rawBottom > navBottom) rawBottom else 0
+                        if (settledImeBottomPx != target) {
+                            settledImeBottomPx = target
+                        }
+                    }
+                }
+            }
+        )
+        ViewCompat.setOnApplyWindowInsetsListener(decor) { view, insets ->
+            val result = ViewCompat.onApplyWindowInsets(view, insets)
+            if (!imeAnimationRunning) {
+                val visible = result.isVisible(WindowInsetsCompat.Type.ime())
+                val navBottom = result.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+                val rawBottom = if (visible) result.getInsets(WindowInsetsCompat.Type.ime()).bottom else 0
+                val target = if (rawBottom > navBottom) rawBottom else 0
+                if (settledImeBottomPx != target) {
+                    settledImeBottomPx = target
+                }
+            }
+            result
         }
     }
 

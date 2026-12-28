@@ -3,7 +3,6 @@ package org.rufox.next.feature.browser
 import android.graphics.PathMeasure
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -12,7 +11,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -114,6 +112,8 @@ fun BrowserScreen(
     swipeEnabled: Boolean,
     collapseToolbarOnScroll: Boolean = true,
     activeScrollY: Int = 0,
+    isActiveBrowserRoute: Boolean = true,
+    settledImeBottomPx: Int = 0,
     surfaceColorArgb: Int = 0xFF15141A.toInt(),
     activeDownloadCount: Int = 0,
     activeDownloadProgress: Float? = null,
@@ -159,10 +159,13 @@ fun BrowserScreen(
     val isExtensionOrInternalPage = activeTab?.url?.let {
         it.startsWith("moz-extension://", ignoreCase = true) || it.startsWith("about:", ignoreCase = true)
     } == true
-    val imeBottomPx = WindowInsets.ime.getBottom(density)
-    val imeVisible = imeBottomPx > 0
-    val hideBottomToolbarForIme = imeVisible && !findBarOpen && !hideChrome
-    val dynamicOverlayMode = !hideChrome && collapseToolbarOnScroll && !isExtensionOrInternalPage && !hideBottomToolbarForIme
+    val effectiveImeBottomPx = if (isActiveBrowserRoute && !hideChrome && !findBarOpen) {
+        settledImeBottomPx.coerceAtLeast(0)
+    } else {
+        0
+    }
+    val hideBottomToolbarForIme = effectiveImeBottomPx > 0
+    val dynamicOverlayMode = !hideChrome && collapseToolbarOnScroll && !isExtensionOrInternalPage && !hideBottomToolbarForIme && !findBarOpen
     var toolbarHeightPx by remember { mutableIntStateOf(0) }
     val hiddenAnim = remember { Animatable(0f) }
     var isDraggingToolbar by remember { mutableStateOf(false) }
@@ -226,76 +229,51 @@ fun BrowserScreen(
     val toolbarSurfaceColor = MaterialTheme.colorScheme.surfaceContainerLowest
 
     val renderToolbarContent: @Composable () -> Unit = {
-        AnimatedContent(
-            targetState = findBarOpen,
-            transitionSpec = {
-                if (targetState) {
-                    (slideInVertically(RufoxMotion.emphasizedSpec(220)) { it / 2 } + fadeIn(RufoxMotion.effectsSpec(160))) togetherWith
-                        fadeOut(RufoxMotion.effectsSpec(100))
-                } else {
-                    fadeIn(RufoxMotion.effectsSpec(160)) togetherWith
-                        (slideOutVertically(RufoxMotion.effectsSpec(140)) { it / 2 } + fadeOut(RufoxMotion.effectsSpec(110)))
-                }.using(SizeTransform(clip = false))
-            },
-            label = "rufoxBrowserFindBar"
-        ) { showFind ->
-            if (showFind) {
-                BrowserFindBar(
-                    query = findQuery,
-                    matchText = findMatchText,
-                    hapticsEnabled = hapticsEnabled,
-                    onQueryChange = onFindQueryChange,
-                    onPrev = onFindPrev,
-                    onNext = onFindNext,
-                    onClose = onCloseFindBar
-                )
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    UrlCapsuleWithOutlineProgress(
-                        tab = activeTab,
-                        container = activeContainer,
-                        swipeEnabled = swipeEnabled,
-                        activeDownloadCount = activeDownloadCount,
-                        activeDownloadProgress = activeDownloadProgress,
-                        hapticsEnabled = hapticsEnabled,
-                        onOpenSideDrawer = onOpenSideDrawer,
-                        onOpenSiteInfo = onOpenSiteInfo,
-                        onOpenAddressEdit = onOpenAddressEdit,
-                        onLongPressAddressBar = onLongPressAddressBar,
-                        onOpenDownloads = onOpenDownloads,
-                        onReloadOrStop = onReloadOrStop,
-                        onSwipeTab = onSwipeTab
-                    )
-                    BrowserNavRow(
-                        activeTab = activeTab,
-                        activeContainer = activeContainer,
-                        canGoBack = activeTab?.canGoBack ?: false,
-                        canGoForward = activeTab?.canGoForward ?: false,
-                        tabCount = tabCount,
-                        hapticsEnabled = hapticsEnabled,
-                        onGoBack = onGoBack,
-                        onLongPressBack = onLongPressBack,
-                        onGoForward = onGoForward,
-                        onLongPressForward = onLongPressForward,
-                        onOpenNewTab = onOpenNewTab,
-                        onLongPressNewTab = onLongPressNewTab,
-                        onOpenTabs = onOpenTabs,
-                        onLongPressTabs = onLongPressTabs,
-                        onOpenMenu = onOpenMenu
-                    )
-                }
-            }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            UrlCapsuleWithOutlineProgress(
+                tab = activeTab,
+                container = activeContainer,
+                swipeEnabled = swipeEnabled,
+                activeDownloadCount = activeDownloadCount,
+                activeDownloadProgress = activeDownloadProgress,
+                hapticsEnabled = hapticsEnabled,
+                onOpenSideDrawer = onOpenSideDrawer,
+                onOpenSiteInfo = onOpenSiteInfo,
+                onOpenAddressEdit = onOpenAddressEdit,
+                onLongPressAddressBar = onLongPressAddressBar,
+                onOpenDownloads = onOpenDownloads,
+                onReloadOrStop = onReloadOrStop,
+                onSwipeTab = onSwipeTab
+            )
+            BrowserNavRow(
+                activeTab = activeTab,
+                activeContainer = activeContainer,
+                canGoBack = activeTab?.canGoBack ?: false,
+                canGoForward = activeTab?.canGoForward ?: false,
+                tabCount = tabCount,
+                hapticsEnabled = hapticsEnabled,
+                onGoBack = onGoBack,
+                onLongPressBack = onLongPressBack,
+                onGoForward = onGoForward,
+                onLongPressForward = onLongPressForward,
+                onOpenNewTab = onOpenNewTab,
+                onLongPressNewTab = onLongPressNewTab,
+                onOpenTabs = onOpenTabs,
+                onLongPressTabs = onLongPressTabs,
+                onOpenMenu = onOpenMenu
+            )
         }
     }
 
-    val rootImeMod = if (!hideChrome && !findBarOpen) {
-        Modifier.windowInsetsPadding(WindowInsets.ime)
+    val settledImePaddingDp = with(density) { effectiveImeBottomPx.toDp() }
+    val rootImeMod = if (effectiveImeBottomPx > 0) {
+        Modifier.padding(bottom = settledImePaddingDp)
     } else {
         Modifier
     }
@@ -389,9 +367,33 @@ fun BrowserScreen(
                     }
                 }
             }
+
+            AnimatedVisibility(
+                visible = !hideChrome && findBarOpen,
+                enter = slideInVertically(RufoxMotion.emphasizedSpec(220)) { it / 2 } + fadeIn(RufoxMotion.effectsSpec(160)),
+                exit = slideOutVertically(RufoxMotion.effectsSpec(140)) { it / 2 } + fadeOut(RufoxMotion.effectsSpec(110)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+            ) {
+                Surface(
+                    color = toolbarSurfaceColor,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    BrowserFindBar(
+                        query = findQuery,
+                        matchText = findMatchText,
+                        hapticsEnabled = hapticsEnabled,
+                        onQueryChange = onFindQueryChange,
+                        onPrev = onFindPrev,
+                        onNext = onFindNext,
+                        onClose = onCloseFindBar
+                    )
+                }
+            }
         }
 
-        if (!hideChrome && !dynamicOverlayMode && !hideBottomToolbarForIme) {
+        if (!hideChrome && !dynamicOverlayMode && !hideBottomToolbarForIme && !findBarOpen) {
             RufoxTranslationBanner(
                 state = translationState,
                 visible = !findBarOpen,
