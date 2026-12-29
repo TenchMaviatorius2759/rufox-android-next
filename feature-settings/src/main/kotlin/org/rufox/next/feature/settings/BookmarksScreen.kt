@@ -318,6 +318,16 @@ fun BookmarksScreen(
     val activeBreadcrumb = remember(activeFolderId, foldersById) {
         if (activeFolderId == null) null else folderBreadcrumb(activeFolderId)
     }
+    val rootSummary = remember(folders, bookmarks, validFolderIds) {
+        val fCount = folders.count { it.parentId == null || it.parentId !in validFolderIds }
+        val bCount = bookmarks.count { it.folderId == null || it.folderId !in validFolderIds }
+        when {
+            fCount > 0 && bCount > 0 -> "Папок: $fCount · Закладок: $bCount"
+            fCount > 0 -> "Папок: $fCount"
+            bCount > 0 -> "Закладок: $bCount"
+            else -> "Все закладки"
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -333,7 +343,7 @@ fun BookmarksScreen(
             subtitle = if (inSelectionMode) {
                 activeBreadcrumb ?: "Нажмите на элементы для выбора"
             } else {
-                activeBreadcrumb
+                activeBreadcrumb ?: rootSummary
             }
         )
 
@@ -346,7 +356,7 @@ fun BookmarksScreen(
         AnimatedContent(
             targetState = activeFolderId,
             transitionSpec = {
-                RufoxMotion.sharedAxisY(forward = folderNavForward)
+                RufoxMotion.sharedAxisX(forward = folderNavForward)
             },
             modifier = Modifier.weight(1f),
             label = "rufoxBookmarkFolderTransition"

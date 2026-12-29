@@ -254,8 +254,8 @@ fun BrowserScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             BrowserTabGroupStrip(
                 group = activeGroup,
@@ -267,35 +267,27 @@ fun BrowserScreen(
                 onCloseTab = onCloseGroupTab,
                 onAddTabInGroup = onAddTabToActiveGroup
             )
-            UrlCapsuleWithOutlineProgress(
-                tab = activeTab,
-                container = activeContainer,
+            BrowserSingleRowRibbon(
+                activeTab = activeTab,
+                activeContainer = activeContainer,
+                canGoBack = activeTab?.canGoBack ?: false,
+                tabCount = tabCount,
                 swipeEnabled = swipeEnabled,
                 canSwipePrevTab = canSwipePrevTab,
                 canSwipeNextTab = canSwipeNextTab,
                 activeDownloadCount = activeDownloadCount,
                 activeDownloadProgress = activeDownloadProgress,
                 hapticsEnabled = hapticsEnabled,
+                onGoBack = onGoBack,
+                onLongPressBack = onLongPressBack,
+                onOpenNewTab = onOpenNewTab,
+                onLongPressNewTab = onLongPressNewTab,
                 onOpenSiteInfo = onOpenSiteInfo,
                 onOpenAddressEdit = onOpenAddressEdit,
                 onLongPressAddressBar = onLongPressAddressBar,
                 onOpenDownloads = onOpenDownloads,
                 onReloadOrStop = onReloadOrStop,
-                onSwipeTab = onSwipeTab
-            )
-            BrowserNavRow(
-                activeTab = activeTab,
-                activeContainer = activeContainer,
-                canGoBack = activeTab?.canGoBack ?: false,
-                canGoForward = activeTab?.canGoForward ?: false,
-                tabCount = tabCount,
-                hapticsEnabled = hapticsEnabled,
-                onGoBack = onGoBack,
-                onLongPressBack = onLongPressBack,
-                onGoForward = onGoForward,
-                onLongPressForward = onLongPressForward,
-                onOpenNewTab = onOpenNewTab,
-                onLongPressNewTab = onLongPressNewTab,
+                onSwipeTab = onSwipeTab,
                 onOpenTabs = onOpenTabs,
                 onLongPressTabs = onLongPressTabs,
                 onOpenMenu = onOpenMenu
@@ -748,6 +740,168 @@ private fun BrowserTabGroupStrip(
 }
 
 @Composable
+private fun BrowserSingleRowRibbon(
+    activeTab: RufoxTab?,
+    activeContainer: RufoxContainer?,
+    canGoBack: Boolean,
+    tabCount: Int,
+    swipeEnabled: Boolean,
+    canSwipePrevTab: Boolean,
+    canSwipeNextTab: Boolean,
+    activeDownloadCount: Int,
+    activeDownloadProgress: Float?,
+    hapticsEnabled: Boolean,
+    onGoBack: () -> Unit,
+    onLongPressBack: () -> Unit,
+    onOpenNewTab: () -> Unit,
+    onLongPressNewTab: () -> Unit,
+    onOpenSiteInfo: () -> Unit,
+    onOpenAddressEdit: () -> Unit,
+    onLongPressAddressBar: () -> Unit,
+    onOpenDownloads: () -> Unit,
+    onReloadOrStop: () -> Unit,
+    onSwipeTab: (Int) -> TabSwipeOutcome,
+    onOpenTabs: () -> Unit,
+    onLongPressTabs: () -> Unit,
+    onOpenMenu: () -> Unit
+) {
+    val view = LocalView.current
+    val ext = LocalRufoxColors.current
+    val leftInt = remember { MutableInteractionSource() }
+    val tabsInt = remember { MutableInteractionSource() }
+    val menuInt = remember { MutableInteractionSource() }
+    val leftShape = RoundedCornerShape(topStart = 23.dp, bottomStart = 23.dp, topEnd = 12.dp, bottomEnd = 12.dp)
+    val rightShape = RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp, topEnd = 23.dp, bottomEnd = 23.dp)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(46.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 44.dp, height = 46.dp)
+                .rufoxPressScale(leftInt, pressedScale = 0.94f)
+                .clip(leftShape)
+                .background(if (canGoBack) MaterialTheme.colorScheme.surfaceContainer else ext.primarySoft)
+                .combinedClickable(
+                    interactionSource = leftInt,
+                    indication = null,
+                    onClick = {
+                        RufoxHaptics.tap(view, hapticsEnabled)
+                        if (canGoBack) onGoBack() else onOpenNewTab()
+                    },
+                    onLongClick = {
+                        RufoxHaptics.longPress(view, hapticsEnabled)
+                        if (canGoBack) onLongPressBack() else onLongPressNewTab()
+                    }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            AnimatedContent(
+                targetState = canGoBack,
+                transitionSpec = { RufoxMotion.fadeThrough(180) },
+                label = "rufoxLeftSegmentIcon"
+            ) { showBack ->
+                Icon(
+                    imageVector = if (showBack) Icons.AutoMirrored.Rounded.ArrowBack else Icons.Rounded.Add,
+                    contentDescription = if (showBack) "Назад" else "Новая вкладка",
+                    tint = if (showBack) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+
+        UrlCapsuleWithOutlineProgress(
+            tab = activeTab,
+            container = activeContainer,
+            swipeEnabled = swipeEnabled,
+            canSwipePrevTab = canSwipePrevTab,
+            canSwipeNextTab = canSwipeNextTab,
+            activeDownloadCount = activeDownloadCount,
+            activeDownloadProgress = activeDownloadProgress,
+            hapticsEnabled = hapticsEnabled,
+            onOpenSiteInfo = onOpenSiteInfo,
+            onOpenAddressEdit = onOpenAddressEdit,
+            onLongPressAddressBar = onLongPressAddressBar,
+            onOpenDownloads = onOpenDownloads,
+            onReloadOrStop = onReloadOrStop,
+            onSwipeTab = onSwipeTab,
+            modifier = Modifier.weight(1f)
+        )
+
+        Row(
+            modifier = Modifier
+                .height(46.dp)
+                .clip(rightShape)
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(width = 42.dp, height = 46.dp)
+                    .rufoxPressScale(tabsInt, pressedScale = 0.93f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .combinedClickable(
+                        interactionSource = tabsInt,
+                        indication = null,
+                        onClick = {
+                            RufoxHaptics.tap(view, hapticsEnabled)
+                            onOpenTabs()
+                        },
+                        onLongClick = {
+                            RufoxHaptics.longPress(view, hapticsEnabled)
+                            onLongPressTabs()
+                        }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                when {
+                    activeTab?.isPrivate == true -> Icon(
+                        imageVector = RufoxIcons.IncognitoMask,
+                        contentDescription = "Вкладки Инкогнито",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    activeContainer != null -> Icon(
+                        imageVector = RufoxIcons.Container,
+                        contentDescription = "Вкладки контейнера",
+                        tint = Color(activeContainer.colorArgb),
+                        modifier = Modifier.size(20.dp)
+                    )
+                    else -> RufoxTabCountIcon(
+                        count = tabCount,
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(width = 42.dp, height = 46.dp)
+                    .rufoxPressScale(menuInt, pressedScale = 0.93f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(interactionSource = menuInt, indication = null) {
+                        RufoxHaptics.tap(view, hapticsEnabled)
+                        onOpenMenu()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Menu,
+                    contentDescription = "Меню",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun UrlCapsuleWithOutlineProgress(
     tab: RufoxTab?,
     container: RufoxContainer?,
@@ -762,7 +916,8 @@ private fun UrlCapsuleWithOutlineProgress(
     onLongPressAddressBar: () -> Unit,
     onOpenDownloads: () -> Unit,
     onReloadOrStop: () -> Unit,
-    onSwipeTab: (Int) -> TabSwipeOutcome
+    onSwipeTab: (Int) -> TabSwipeOutcome,
+    modifier: Modifier = Modifier
 ) {
     val view = LocalView.current
     val ext = LocalRufoxColors.current
@@ -893,20 +1048,20 @@ private fun UrlCapsuleWithOutlineProgress(
         0f
     }
 
+    val capsuleShape = RoundedCornerShape(12.dp)
     Box(
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = modifier
             .height(46.dp)
             .graphicsLayer {
                 translationX = shiftPx
             }
-            .clip(CircleShape)
+            .clip(capsuleShape)
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
             .drawWithContent {
                 drawContent()
                 val strokePx = 2.dp.toPx()
                 val half = strokePx / 2f
-                val radius = (size.height - strokePx) / 2f
+                val radius = (12.dp.toPx() - half).coerceAtLeast(2f)
                 if (containerColor != null && progressAlpha < 0.05f) {
                     val staticPath = android.graphics.Path().apply {
                         addRoundRect(
@@ -921,7 +1076,7 @@ private fun UrlCapsuleWithOutlineProgress(
                     }
                     drawPath(
                         path = staticPath.asComposePath(),
-                        color = containerColor.copy(alpha = 0.7f),
+                        color = containerColor.copy(alpha = 0.72f),
                         style = Stroke(width = strokePx)
                     )
                 }
@@ -948,19 +1103,19 @@ private fun UrlCapsuleWithOutlineProgress(
                 }
             }
             .then(swipeModifier)
-            .padding(horizontal = 6.dp)
+            .padding(horizontal = 5.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxSize(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             val shieldInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(32.dp)
                     .rufoxPressScale(shieldInteraction, pressedScale = 0.94f)
-                    .clip(CircleShape)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(
                         containerColor?.copy(alpha = 0.22f)
                             ?: MaterialTheme.colorScheme.surfaceContainerHigh
@@ -979,89 +1134,80 @@ private fun UrlCapsuleWithOutlineProgress(
                         containerColor != null -> containerColor
                         else -> MaterialTheme.colorScheme.onSurface
                     },
-                    modifier = Modifier.size(17.dp)
+                    modifier = Modifier.size(16.dp)
                 )
             }
 
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxSize(),
+                    .fillMaxSize()
+                    .combinedClickable(
+                        onClick = {
+                            RufoxHaptics.tap(view, hapticsEnabled)
+                            onOpenAddressEdit()
+                        },
+                        onLongClick = {
+                            RufoxHaptics.longPress(view, hapticsEnabled)
+                            onLongPressAddressBar()
+                        }
+                    )
+                    .padding(horizontal = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
+                horizontalArrangement = Arrangement.Start
             ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .combinedClickable(
-                            onClick = {
-                                RufoxHaptics.tap(view, hapticsEnabled)
-                                onOpenAddressEdit()
-                            },
-                            onLongClick = {
-                                RufoxHaptics.longPress(view, hapticsEnabled)
-                                onLongPressAddressBar()
-                            }
-                        )
-                        .padding(vertical = 8.dp)
-                ) {
-                    AnimatedContent(
-                        targetState = Triple(tab?.id.orEmpty(), prefix, rootDomain),
-                        contentKey = { it.first },
-                        transitionSpec = { RufoxMotion.tabSwipeContentTransition(lastSwipeDirection) },
-                        label = "rufoxUrlSwipeText"
-                    ) { (_, pfx, dom) ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            if (swipeHintAlpha > 0.1f && shiftPx > 0f) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = swipeHintAlpha),
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-                            Text(
-                                text = buildAnnotatedString {
-                                    if (pfx.isNotEmpty()) {
-                                        withStyle(SpanStyle(color = ext.urlMuted, fontWeight = FontWeight.Normal)) {
-                                            append(pfx)
-                                        }
-                                    }
-                                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)) {
-                                        append(dom)
-                                    }
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                AnimatedContent(
+                    targetState = Triple(tab?.id.orEmpty(), prefix, rootDomain),
+                    contentKey = { it.first },
+                    transitionSpec = { RufoxMotion.tabSwipeContentTransition(lastSwipeDirection) },
+                    label = "rufoxUrlSwipeText"
+                ) { (_, pfx, dom) ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (swipeHintAlpha > 0.1f && shiftPx > 0f) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary.copy(alpha = swipeHintAlpha),
+                                modifier = Modifier.size(14.dp)
                             )
-                            if (swipeHintAlpha > 0.1f && shiftPx < 0f) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = swipeHintAlpha),
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
+                        }
+                        Text(
+                            text = buildAnnotatedString {
+                                if (pfx.isNotEmpty()) {
+                                    withStyle(SpanStyle(color = ext.urlMuted, fontWeight = FontWeight.Normal)) {
+                                        append(pfx)
+                                    }
+                                }
+                                withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)) {
+                                    append(dom)
+                                }
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (swipeHintAlpha > 0.1f && shiftPx < 0f) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary.copy(alpha = swipeHintAlpha),
+                                modifier = Modifier.size(14.dp)
+                            )
                         }
                     }
                 }
             }
 
-            AnimatedVisibility(
-                visible = activeDownloadCount > 0,
-                enter = RufoxMotion.elevationScaleEnter(180),
-                exit = RufoxMotion.elevationScaleExit(140)
-            ) {
+            if (activeDownloadCount > 0) {
                 val dlInteraction = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(32.dp)
                         .rufoxPressScale(dlInteraction, pressedScale = 0.94f)
-                        .clip(CircleShape)
+                        .clip(RoundedCornerShape(10.dp))
                         .background(ext.primarySoft)
                         .clickable(interactionSource = dlInteraction, indication = null) {
                             RufoxHaptics.tap(view, hapticsEnabled)
@@ -1072,205 +1218,30 @@ private fun UrlCapsuleWithOutlineProgress(
                     RufoxAnimatedDownloadIcon(
                         progress = activeDownloadProgress,
                         tint = MaterialTheme.colorScheme.primary,
-                        size = 20.dp
+                        size = 19.dp
+                    )
+                }
+            } else {
+                val reloadInteraction = remember { MutableInteractionSource() }
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .rufoxPressScale(reloadInteraction, pressedScale = 0.94f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(interactionSource = reloadInteraction, indication = null) {
+                            RufoxHaptics.tap(view, hapticsEnabled)
+                            onReloadOrStop()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (tab?.isLoading == true) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                        contentDescription = if (tab?.isLoading == true) "Остановить" else "Обновить",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
-
-            val reloadInteraction = remember { MutableInteractionSource() }
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .rufoxPressScale(reloadInteraction, pressedScale = 0.94f)
-                    .clip(CircleShape)
-                    .clickable(interactionSource = reloadInteraction, indication = null) {
-                        RufoxHaptics.tap(view, hapticsEnabled)
-                        onReloadOrStop()
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (tab?.isLoading == true) Icons.Rounded.Close else Icons.Rounded.Refresh,
-                    contentDescription = if (tab?.isLoading == true) "Остановить" else "Обновить",
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun BrowserNavRow(
-    activeTab: RufoxTab?,
-    activeContainer: RufoxContainer?,
-    canGoBack: Boolean,
-    canGoForward: Boolean,
-    tabCount: Int,
-    hapticsEnabled: Boolean,
-    onGoBack: () -> Unit,
-    onLongPressBack: () -> Unit,
-    onGoForward: () -> Unit,
-    onLongPressForward: () -> Unit,
-    onOpenNewTab: () -> Unit,
-    onLongPressNewTab: () -> Unit,
-    onOpenTabs: () -> Unit,
-    onLongPressTabs: () -> Unit,
-    onOpenMenu: () -> Unit
-) {
-    val view = LocalView.current
-    val ext = LocalRufoxColors.current
-    val backInt = remember { MutableInteractionSource() }
-    val fwdInt = remember { MutableInteractionSource() }
-    val addInt = remember { MutableInteractionSource() }
-    val tabsInt = remember { MutableInteractionSource() }
-    val menuInt = remember { MutableInteractionSource() }
-
-    Row(
-        modifier = Modifier.fillMaxWidth().height(42.dp),
-        horizontalArrangement = Arrangement.SpaceAround,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .rufoxPressScale(backInt, pressedScale = 0.94f)
-                .clip(RoundedCornerShape(14.dp))
-                .combinedClickable(
-                    enabled = canGoBack,
-                    interactionSource = backInt,
-                    indication = null,
-                    onClick = {
-                        RufoxHaptics.tap(view, hapticsEnabled)
-                        onGoBack()
-                    },
-                    onLongClick = {
-                        RufoxHaptics.longPress(view, hapticsEnabled)
-                        onLongPressBack()
-                    }
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = "Назад",
-                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = if (canGoBack) 1f else 0.34f),
-                modifier = Modifier.size(21.dp)
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .rufoxPressScale(fwdInt, pressedScale = 0.94f)
-                .clip(RoundedCornerShape(14.dp))
-                .combinedClickable(
-                    enabled = canGoForward,
-                    interactionSource = fwdInt,
-                    indication = null,
-                    onClick = {
-                        RufoxHaptics.tap(view, hapticsEnabled)
-                        onGoForward()
-                    },
-                    onLongClick = {
-                        RufoxHaptics.longPress(view, hapticsEnabled)
-                        onLongPressForward()
-                    }
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                contentDescription = "Вперёд",
-                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = if (canGoForward) 1f else 0.34f),
-                modifier = Modifier.size(21.dp)
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .size(width = 52.dp, height = 36.dp)
-                .rufoxPressScale(addInt, pressedScale = 0.94f)
-                .clip(CircleShape)
-                .background(ext.primarySoft)
-                .combinedClickable(
-                    interactionSource = addInt,
-                    indication = null,
-                    onClick = {
-                        RufoxHaptics.tap(view, hapticsEnabled)
-                        onOpenNewTab()
-                    },
-                    onLongClick = {
-                        RufoxHaptics.longPress(view, hapticsEnabled)
-                        onLongPressNewTab()
-                    }
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Add,
-                contentDescription = "Новая вкладка",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .rufoxPressScale(tabsInt, pressedScale = 0.94f)
-                .clip(RoundedCornerShape(14.dp))
-                .combinedClickable(
-                    interactionSource = tabsInt,
-                    indication = null,
-                    onClick = {
-                        RufoxHaptics.tap(view, hapticsEnabled)
-                        onOpenTabs()
-                    },
-                    onLongClick = {
-                        RufoxHaptics.longPress(view, hapticsEnabled)
-                        onLongPressTabs()
-                    }
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            when {
-                activeTab?.isPrivate == true -> Icon(
-                    imageVector = RufoxIcons.IncognitoMask,
-                    contentDescription = "Вкладки Инкогнито",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp)
-                )
-                activeContainer != null -> Icon(
-                    imageVector = RufoxIcons.Container,
-                    contentDescription = "Вкладки контейнера",
-                    tint = Color(activeContainer.colorArgb),
-                    modifier = Modifier.size(21.dp)
-                )
-                else -> RufoxTabCountIcon(
-                    count = tabCount,
-                    tint = MaterialTheme.colorScheme.onSurface
-                )
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .rufoxPressScale(menuInt, pressedScale = 0.94f)
-                .clip(RoundedCornerShape(14.dp))
-                .clickable(interactionSource = menuInt, indication = null) {
-                    RufoxHaptics.tap(view, hapticsEnabled)
-                    onOpenMenu()
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Menu,
-                contentDescription = "Меню",
-                tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(21.dp)
-            )
         }
     }
 }

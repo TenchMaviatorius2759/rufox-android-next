@@ -255,6 +255,11 @@ object RufoxDarkModeBridge {
                 !settings.backgroundMediaPlayback,
                 GeckoPreferenceController.PREF_BRANCH_USER
             )
+            GeckoPreferenceController.setGeckoPref(
+                "media.block-autoplay-until-in-foreground",
+                !settings.backgroundMediaPlayback,
+                GeckoPreferenceController.PREF_BRANCH_USER
+            )
         }
 
         if (useDarkReader) {

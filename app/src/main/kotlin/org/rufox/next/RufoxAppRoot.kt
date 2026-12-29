@@ -8,6 +8,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
@@ -1081,6 +1082,13 @@ fun RufoxAppRoot(
         }
     }
 
+    LaunchedEffect(currentRoute, engineState.activeTabId) {
+        if (currentRoute != AppRoute.Browser) {
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(view.windowToken, 0)
+        }
+    }
+
     LaunchedEffect(engineState.isInFullscreen, isInPipMode) {
         if (engineState.isInFullscreen || isInPipMode) {
             findBarOpen = false
@@ -1396,11 +1404,16 @@ fun RufoxAppRoot(
 
                             AppRoute.Home -> {
                                 val homeActiveContainer = stored.containers.firstOrNull { !homeIsPrivate && it.id == homeContainerId }
+                                val homeUndoVisible = engineState.lastClosedTab != null &&
+                                    !engineState.isInFullscreen &&
+                                    !isInPipMode &&
+                                    !hasBlockingOverlay
                                 HomeScreen(
                                     settings = stored.settings,
                                     folders = stored.homeFolders,
                                     shortcuts = stored.homeShortcuts,
                                     tabCount = engineState.normalTabCount,
+                                    hasUndoBanner = homeUndoVisible,
                                     isPrivate = homeIsPrivate,
                                     activeContainer = homeActiveContainer,
                                     containers = stored.containers,
@@ -2537,6 +2550,12 @@ fun RufoxAppRoot(
                 activeDownloadProgress = activeDownloadProgress,
                 hapticsEnabled = stored.settings.hapticsEnabled,
                 onDismiss = { menuOpen = false },
+                onGoForward = { tabController.goForward() },
+                onLongPressForward = {
+                    if (activeTab?.canGoForward == true) {
+                        historySheetForward = true
+                    }
+                },
                 onCopyUrl = { copyToClipboard(it) },
                 onShareUrl = { shareText(it) },
                 onToggleBookmark = {
@@ -3391,8 +3410,9 @@ fun RufoxAppRoot(
             !hasBlockingOverlay
         val undoBannerBottomPadding = when (currentRoute) {
             AppRoute.Tabs -> 148.dp
-            AppRoute.Browser -> if (engineState.activeTabGroup != null) 174.dp else 130.dp
-            else -> 92.dp
+            AppRoute.Home -> 80.dp
+            AppRoute.Browser -> if (engineState.activeTabGroup != null) 110.dp else 72.dp
+            else -> 80.dp
         }
         Box(modifier = Modifier.fillMaxSize()) {
             RufoxUndoClosedTabBanner(
@@ -3400,9 +3420,7 @@ fun RufoxAppRoot(
                 hapticsEnabled = stored.settings.hapticsEnabled,
                 timeoutMillis = 3500,
                 onUndo = {
-                    if (tabController.undoLastClosedTab()) {
-                        navigate(AppRoute.Browser)
-                    }
+                    tabController.undoLastClosedTab(select = currentRoute == AppRoute.Browser)
                 },
                 onDismiss = { tabController.clearLastClosedTab() },
                 modifier = Modifier

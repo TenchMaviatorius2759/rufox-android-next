@@ -28,61 +28,97 @@
         }
     }
 
+    const nativeHiddenDesc = Object.getOwnPropertyDescriptor(Document.prototype, "hidden");
+    const nativeVisDesc = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
+    const nativeHasFocusFn = typeof Document.prototype.hasFocus === "function" ? Document.prototype.hasFocus : null;
+
+    function getNativeHidden() {
+        try {
+            if (nativeHiddenDesc && typeof nativeHiddenDesc.get === "function") {
+                return Boolean(nativeHiddenDesc.get.call(document));
+            }
+        } catch {}
+        return false;
+    }
+
+    function getNativeVisibilityState() {
+        try {
+            if (nativeVisDesc && typeof nativeVisDesc.get === "function") {
+                return String(nativeVisDesc.get.call(document));
+            }
+        } catch {}
+        return "visible";
+    }
+
+    function getNativeHasFocus() {
+        try {
+            if (nativeHasFocusFn) {
+                return Boolean(nativeHasFocusFn.call(document));
+            }
+        } catch {}
+        return true;
+    }
+
     const pageWin = (typeof window !== "undefined" && window.wrappedJSObject) ? window.wrappedJSObject : window;
     const pageDoc = (typeof document !== "undefined" && document.wrappedJSObject) ? document.wrappedJSObject : document;
     const pageDocProto = pageWin && pageWin.Document ? pageWin.Document.prototype : Document.prototype;
-    const hasXray = typeof exportFunction === "function" && typeof cloneInto === "function" && pageWin !== window;
+    const hasXray = typeof exportFunction === "function" && pageWin !== window;
 
-    const defProp = (hasXray && pageWin.Object && typeof pageWin.Object.defineProperty === "function")
-        ? pageWin.Object.defineProperty
-        : Object.defineProperty;
-    const getDesc = (hasXray && pageWin.Object && typeof pageWin.Object.getOwnPropertyDescriptor === "function")
-        ? pageWin.Object.getOwnPropertyDescriptor
-        : Object.getOwnPropertyDescriptor;
-
-    function defineGetterSafe(target, prop, getter) {
+    function definePageGetter(target, prop, fn) {
         if (!target) return;
         try {
-            const desc = getDesc(target, prop);
-            if (desc && desc.configurable === false) return;
-            const origGet = desc && typeof desc.get === "function" ? desc.get : null;
-            const rawGetter = function () {
-                return getter.call(this, origGet);
-            };
-            const descriptor = hasXray
-                ? cloneInto(
-                    {
-                        configurable: true,
-                        enumerable: true,
-                        get: exportFunction(rawGetter, pageWin)
-                    },
-                    pageWin,
-                    { cloneFunctions: true }
-                )
-                : {
+            if (hasXray) {
+                const desc = new pageWin.Object();
+                desc.configurable = true;
+                desc.enumerable = true;
+                desc.get = exportFunction(fn, pageWin);
+                pageWin.Object.defineProperty(target, prop, desc);
+            } else {
+                const existing = Object.getOwnPropertyDescriptor(target, prop);
+                if (existing && existing.configurable === false) return;
+                Object.defineProperty(target, prop, {
                     configurable: true,
                     enumerable: true,
-                    get: rawGetter
-                };
-            defProp(target, prop, descriptor);
+                    get: fn
+                });
+            }
         } catch {}
     }
 
-    const hiddenGetter = function (origGet) {
-        if (isEnabled() && hasMediaElement()) return false;
+    function definePageMethod(target, prop, fn) {
+        if (!target) return;
         try {
-            return origGet ? origGet.call(this) : false;
-        } catch {
-            return false;
-        }
+            if (hasXray) {
+                const desc = new pageWin.Object();
+                desc.configurable = true;
+                desc.writable = true;
+                desc.value = exportFunction(fn, pageWin);
+                pageWin.Object.defineProperty(target, prop, desc);
+            } else {
+                const existing = Object.getOwnPropertyDescriptor(target, prop);
+                if (existing && existing.configurable === false) return;
+                Object.defineProperty(target, prop, {
+                    configurable: true,
+                    writable: true,
+                    value: fn
+                });
+            }
+        } catch {}
+    }
+
+    const hiddenGetter = function rufoxHiddenGetter() {
+        if (isEnabled()) return false;
+        return getNativeHidden();
     };
-    const visGetter = function (origGet) {
-        if (isEnabled() && hasMediaElement()) return "visible";
-        try {
-            return origGet ? origGet.call(this) : "visible";
-        } catch {
-            return "visible";
-        }
+
+    const visGetter = function rufoxVisibilityGetter() {
+        if (isEnabled()) return "visible";
+        return getNativeVisibilityState();
+    };
+
+    const focusMethod = function rufoxHasFocus() {
+        if (isEnabled() && (hasMediaElement() || hasPlayingMedia())) return true;
+        return getNativeHasFocus();
     };
 
     const targets = [pageDocProto, pageDoc];
@@ -91,63 +127,41 @@
     }
 
     for (const target of targets) {
-        defineGetterSafe(target, "hidden", hiddenGetter);
-        defineGetterSafe(target, "mozHidden", hiddenGetter);
-        defineGetterSafe(target, "webkitHidden", hiddenGetter);
-        defineGetterSafe(target, "visibilityState", visGetter);
-        defineGetterSafe(target, "mozVisibilityState", visGetter);
-        defineGetterSafe(target, "webkitVisibilityState", visGetter);
+        definePageGetter(target, "hidden", hiddenGetter);
+        definePageGetter(target, "mozHidden", hiddenGetter);
+        definePageGetter(target, "webkitHidden", hiddenGetter);
+        definePageGetter(target, "visibilityState", visGetter);
+        definePageGetter(target, "mozVisibilityState", visGetter);
+        definePageGetter(target, "webkitVisibilityState", visGetter);
     }
+    definePageMethod(pageDocProto, "hasFocus", focusMethod);
 
-    try {
-        const origHasFocus = pageDocProto && typeof pageDocProto.hasFocus === "function"
-            ? pageDocProto.hasFocus
-            : Document.prototype.hasFocus;
-        if (pageDocProto && typeof origHasFocus === "function") {
-            const rawHasFocus = function rufoxHasFocus() {
-                if (isEnabled() && hasPlayingMedia()) return true;
-                try {
-                    return origHasFocus.call(this);
-                } catch {
-                    return true;
-                }
-            };
-            const desc = hasXray
-                ? cloneInto(
-                    {
-                        configurable: true,
-                        writable: true,
-                        value: exportFunction(rawHasFocus, pageWin)
-                    },
-                    pageWin,
-                    { cloneFunctions: true }
-                )
-                : {
-                    configurable: true,
-                    writable: true,
-                    value: rawHasFocus
-                };
-            defProp(pageDocProto, "hasFocus", desc);
-        }
-    } catch {}
-
-    const blockVisibility = (event) => {
-        if (isEnabled() && hasMediaElement()) {
+    let sawNativeHidden = false;
+    const blockHiddenTransition = (event) => {
+        if (!isEnabled()) return;
+        const nativeHidden = getNativeHidden();
+        if (nativeHidden) {
+            sawNativeHidden = true;
+            event.stopImmediatePropagation();
+            event.stopPropagation();
+        } else if (sawNativeHidden) {
+            sawNativeHidden = false;
+        } else if (hasMediaElement() || hasPlayingMedia()) {
             event.stopImmediatePropagation();
             event.stopPropagation();
         }
     };
 
     const blockBlurDuringPlayback = (event) => {
-        if (isEnabled() && hasPlayingMedia()) {
+        if (isEnabled() && (hasPlayingMedia() || hasMediaElement())) {
             event.stopImmediatePropagation();
             event.stopPropagation();
         }
     };
 
-    for (const evName of ["visibilitychange", "webkitvisibilitychange", "mozvisibilitychange"]) {
-        window.addEventListener(evName, blockVisibility, true);
-        document.addEventListener(evName, blockVisibility, true);
+    for (const evName of ["visibilitychange", "webkitvisibilitychange", "mozvisibilitychange", "freeze"]) {
+        window.addEventListener(evName, blockHiddenTransition, true);
+        document.addEventListener(evName, blockHiddenTransition, true);
     }
     window.addEventListener("pagehide", blockBlurDuringPlayback, true);
     window.addEventListener("blur", blockBlurDuringPlayback, true);
@@ -155,9 +169,9 @@
 
     if (hasXray) {
         try {
-            const pageBlockVis = exportFunction(blockVisibility, pageWin);
+            const pageBlockVis = exportFunction(blockHiddenTransition, pageWin);
             const pageBlockBlur = exportFunction(blockBlurDuringPlayback, pageWin);
-            for (const evName of ["visibilitychange", "webkitvisibilitychange", "mozvisibilitychange"]) {
+            for (const evName of ["visibilitychange", "webkitvisibilitychange", "mozvisibilitychange", "freeze"]) {
                 pageWin.addEventListener(evName, pageBlockVis, true);
                 pageDoc.addEventListener(evName, pageBlockVis, true);
             }

@@ -5042,6 +5042,9 @@
                         break;
                     }
                     case MessageTypeCStoBG.DARK_THEME_DETECTED: {
+                        if (sender.frameId !== 0) {
+                            break;
+                        }
                         const tabId = sender.tab.id;
                         rememberRufoxNativeDark(sender.tab.url || sender.url);
                         const frames = TabManager.tabs[tabId];
@@ -7154,7 +7157,7 @@
     const MAX_RETRY_MS = 30000;
     const ANSWER_TIMEOUT_MS = 5000;
     let retryMs = RETRY_MS;
-    const RUFOX_NATIVE_DARK_STORAGE_KEY = "rufoxNativeDarkHosts_v2";
+    const RUFOX_NATIVE_DARK_STORAGE_KEY = "rufoxNativeDarkHosts_v3";
     const RUFOX_MAX_NATIVE_DARK_HOSTS = 500;
     let rufoxExcludedHosts = null;
     let rufoxPrepaintEnabled = false;

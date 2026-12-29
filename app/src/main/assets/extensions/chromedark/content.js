@@ -378,16 +378,14 @@
                 const rows = 4;
                 const stepX = w / cols;
                 const stepY = h / rows;
-                const seen = new Set();
                 for (let ry = 0; ry < rows; ry++) {
                     const y = Math.floor(stepY * (ry + 0.5));
                     for (let cx = 0; cx < cols; cx++) {
                         const x = Math.floor(stepX * (cx + 0.5));
                         const hit = document.elementFromPoint(x, y);
-                        if (!hit || seen.has(hit) || hit.tagName === "IMG" || hit.tagName === "VIDEO") {
+                        if (!hit || hit.tagName === "IMG" || hit.tagName === "VIDEO") {
                             continue;
                         }
-                        seen.add(hit);
                         let cur = hit;
                         let depth = 0;
                         let resolvedBg = null;
@@ -407,8 +405,8 @@
                         if (resolvedBg) {
                             const [L] = rgbToLab(resolvedBg[0], resolvedBg[1], resolvedBg[2]);
                             if (L < 38) darkSamples += 1;
-                            else if (L > 62) lightSamples += 1;
-                        } else {
+                            else if (L > 56) lightSamples += 1;
+                        } else if (hit !== document.documentElement && hit !== document.body) {
                             suspendOwnInline(hit);
                             const fgRgba = parseRgb(getComputedStyle(hit).color);
                             if (fgRgba) {

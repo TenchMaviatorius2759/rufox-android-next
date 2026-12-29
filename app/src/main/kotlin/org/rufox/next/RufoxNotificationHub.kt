@@ -252,9 +252,17 @@ object RufoxNotificationHub {
         }
     }
 
+    @Volatile
+    private var lastSyncedMediaKey: String = ""
+
     fun updateMediaNotification(context: Context, state: MediaPlaybackState, artwork: Bitmap? = null) {
         latestMediaState = state
         latestMediaArtwork = if (state.isActive) artwork else null
+        val syncKey = "${state.isActive}|${state.isPlaying}|${state.tabId}|${state.title}|${state.artist}|${state.album}|${state.durationMs}|${state.canSeek}|${state.canNextTrack}|${state.canPreviousTrack}|${state.artworkRevision}|${state.audioSessionType}"
+        if (syncKey == lastSyncedMediaKey && state.isActive) {
+            return
+        }
+        lastSyncedMediaKey = if (state.isActive) syncKey else ""
         RufoxMediaPlaybackService.sync(context.applicationContext, state)
     }
 

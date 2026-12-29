@@ -1,12 +1,15 @@
 package org.rufox.next
 
 import android.Manifest
+import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.app.RemoteAction
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -16,6 +19,7 @@ import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -88,6 +92,11 @@ class MainActivity : ComponentActivity() {
     private var activeScrollY by mutableIntStateOf(0)
     private var settledImeBottomPx by mutableIntStateOf(0)
     private var imeAnimationRunning: Boolean = false
+    private val imeSafetyWatchdog = Runnable {
+        if (imeAnimationRunning) {
+            syncImeInsetNow(forceClearIfHidden = true)
+        }
+    }
     private var currentSurfaceColorArgb by mutableIntStateOf(Color.parseColor("#15141A"))
     private var isInPipMode by mutableStateOf(false)
     private var latestMediaState by mutableStateOf(MediaPlaybackState())
@@ -447,15 +456,13 @@ class MainActivity : ComponentActivity() {
             val inFullscreen = tabController.state.value.isInFullscreen
             val media = tabController.currentMediaPlaybackState()
             if (inFullscreen && media.isPlaying) {
-                isInPipMode = true
                 tabController.setPipKeepActive(true)
                 val entered = runCatching {
-                    enterPictureInPictureMode(buildPipParams(media))
+                    enterPictureInPictureMode(buildPipParams(media, autoEnter = false))
                 }.getOrDefault(false)
                 if (entered) {
                     return
                 }
-                isInPipMode = false
                 tabController.setPipKeepActive(false)
             }
         }
@@ -468,6 +475,7 @@ class MainActivity : ComponentActivity() {
         if (isInPipMode != inPip) {
             isInPipMode = inPip
         }
+        syncImeInsetNow(forceClearIfHidden = true)
     }
 
     override fun onPictureInPictureModeChanged(
@@ -477,8 +485,9 @@ class MainActivity : ComponentActivity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPipMode = isInPictureInPictureMode
         if (::tabController.isInitialized) {
-            tabController.onPipModeChanged(isInPictureInPictureMode)
-            if (!isInPictureInPictureMode && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            val started = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            tabController.onPipModeChanged(isInPictureInPictureMode, activityStarted = started)
+            if (!isInPictureInPictureMode && !started) {
                 tabController.pauseActiveMedia()
                 tabController.exitFullScreen()
             }
@@ -487,6 +496,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        syncImeInsetNow(forceClearIfHidden = true)
+        window.decorView.post { syncImeInsetNow(forceClearIfHidden = true) }
         if (::downloadManager.isInitialized && currentDownloads.isNotEmpty()) {
             lifecycleScope.launch {
                 downloadManager.pruneMissingFiles(currentDownloads)
@@ -496,6 +507,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        window.decorView.removeCallbacks(imeSafetyWatchdog)
+        imeAnimationRunning = false
+        if (settledImeBottomPx != 0) {
+            settledImeBottomPx = 0
+            val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(window.decorView.windowToken, 0)
+        }
         if (::tabController.isInitialized) {
             tabController.persistNow()
             if (!isInPictureInPictureMode && !currentSettings.backgroundMediaPlayback) {
@@ -589,6 +607,26 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun syncImeInsetNow(forceClearIfHidden: Boolean) {
+        val decor = window.decorView
+        decor.removeCallbacks(imeSafetyWatchdog)
+        imeAnimationRunning = false
+        val root = ViewCompat.getRootWindowInsets(decor)
+        if (root == null) {
+            if (forceClearIfHidden && settledImeBottomPx != 0) {
+                settledImeBottomPx = 0
+            }
+            return
+        }
+        val visible = root.isVisible(WindowInsetsCompat.Type.ime())
+        val navBottom = root.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+        val rawBottom = if (visible) root.getInsets(WindowInsetsCompat.Type.ime()).bottom else 0
+        val target = if (rawBottom > navBottom) rawBottom else 0
+        if (settledImeBottomPx != target) {
+            settledImeBottomPx = target
+        }
+    }
+
     private fun setupSettledImeObserver() {
         val decor = window.decorView
         ViewCompat.setWindowInsetsAnimationCallback(
@@ -597,6 +635,8 @@ class MainActivity : ComponentActivity() {
                 override fun onPrepare(animation: WindowInsetsAnimationCompat) {
                     if ((animation.typeMask and WindowInsetsCompat.Type.ime()) != 0) {
                         imeAnimationRunning = true
+                        decor.removeCallbacks(imeSafetyWatchdog)
+                        decor.postDelayed(imeSafetyWatchdog, 450L)
                     }
                 }
 
@@ -606,6 +646,8 @@ class MainActivity : ComponentActivity() {
                 ): WindowInsetsAnimationCompat.BoundsCompat {
                     if ((animation.typeMask and WindowInsetsCompat.Type.ime()) != 0) {
                         imeAnimationRunning = true
+                        decor.removeCallbacks(imeSafetyWatchdog)
+                        decor.postDelayed(imeSafetyWatchdog, 450L)
                         val opening = ViewCompat.getRootWindowInsets(decor)
                             ?.isVisible(WindowInsetsCompat.Type.ime()) == true
                         if (!opening && settledImeBottomPx != 0) {
@@ -624,30 +666,22 @@ class MainActivity : ComponentActivity() {
 
                 override fun onEnd(animation: WindowInsetsAnimationCompat) {
                     if ((animation.typeMask and WindowInsetsCompat.Type.ime()) != 0) {
-                        imeAnimationRunning = false
-                        val root = ViewCompat.getRootWindowInsets(decor)
-                        val visible = root?.isVisible(WindowInsetsCompat.Type.ime()) == true
-                        val navBottom = root?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
-                        val rawBottom = if (visible) {
-                            root?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
-                        } else {
-                            0
-                        }
-                        val target = if (rawBottom > navBottom) rawBottom else 0
-                        if (settledImeBottomPx != target) {
-                            settledImeBottomPx = target
-                        }
+                        syncImeInsetNow(forceClearIfHidden = true)
                     }
                 }
             }
         )
         ViewCompat.setOnApplyWindowInsetsListener(decor) { view, insets ->
             val result = ViewCompat.onApplyWindowInsets(view, insets)
-            if (!imeAnimationRunning) {
-                val visible = result.isVisible(WindowInsetsCompat.Type.ime())
-                val navBottom = result.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
-                val rawBottom = if (visible) result.getInsets(WindowInsetsCompat.Type.ime()).bottom else 0
-                val target = if (rawBottom > navBottom) rawBottom else 0
+            val visible = result.isVisible(WindowInsetsCompat.Type.ime())
+            val navBottom = result.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+            val rawBottom = if (visible) result.getInsets(WindowInsetsCompat.Type.ime()).bottom else 0
+            val target = if (rawBottom > navBottom) rawBottom else 0
+            if (!imeAnimationRunning || (!visible && settledImeBottomPx != 0)) {
+                if (!visible) {
+                    decor.removeCallbacks(imeSafetyWatchdog)
+                    imeAnimationRunning = false
+                }
                 if (settledImeBottomPx != target) {
                     settledImeBottomPx = target
                 }
@@ -775,10 +809,14 @@ class MainActivity : ComponentActivity() {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus) {
             clearPendingEdgeTouch()
+        } else {
+            syncImeInsetNow(forceClearIfHidden = true)
+            window.decorView.post { syncImeInsetNow(forceClearIfHidden = true) }
         }
     }
 
     override fun onDestroy() {
+        window.decorView.removeCallbacks(imeSafetyWatchdog)
         clearPendingEdgeTouch()
         disposePendingDownload(pendingDownload)
         if (isFinishing) {
@@ -833,12 +871,43 @@ class MainActivity : ComponentActivity() {
         if (::tabController.isInitialized) {
             tabController.setPipKeepActive(pipAllowed && (pipActive || (inFullscreen && media.isPlaying)))
         }
+
+        if (packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            val autoEnter = pipAllowed && inFullscreen && media.isPlaying
+            runCatching {
+                setPictureInPictureParams(buildPipParams(media, autoEnter = autoEnter))
+            }
+        }
     }
 
-    private fun buildPipParams(media: MediaPlaybackState): PictureInPictureParams {
+    private fun buildPipParams(media: MediaPlaybackState, autoEnter: Boolean): PictureInPictureParams {
         val builder = PictureInPictureParams.Builder()
         if (media.videoWidth > 0L && media.videoHeight > 0L) {
             builder.setAspectRatio(computeSafePipRatio(media.videoWidth, media.videoHeight))
+        }
+        val togglePi = PendingIntent.getBroadcast(
+            this,
+            RufoxNotificationHub.ID_MEDIA + 11,
+            Intent(this, RufoxNotificationReceiver::class.java).apply {
+                action = RufoxNotificationHub.ACTION_MEDIA_TOGGLE
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val iconRes = if (media.isPlaying) R.drawable.ic_notif_pause else R.drawable.ic_notif_play
+        val label = if (media.isPlaying) "Пауза" else "Воспроизвести"
+        builder.setActions(
+            listOf(
+                RemoteAction(
+                    Icon.createWithResource(this, iconRes),
+                    label,
+                    label,
+                    togglePi
+                )
+            )
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(autoEnter)
+            builder.setSeamlessResizeEnabled(true)
         }
         return builder.build()
     }

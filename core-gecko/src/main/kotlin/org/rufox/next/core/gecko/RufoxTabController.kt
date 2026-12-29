@@ -397,7 +397,7 @@ class RufoxTabController(
         }
     }
 
-    fun onPipModeChanged(enabled: Boolean) {
+    fun onPipModeChanged(enabled: Boolean, activityStarted: Boolean = true) {
         val activeId = _state.value.activeTabId
         setPipKeepActive(enabled)
         if (activeId != null) {
@@ -408,6 +408,9 @@ class RufoxTabController(
                 } else {
                     runCatching {
                         session.settings.setSuspendMediaWhenInactive(!settingsProvider().backgroundMediaPlayback)
+                    }
+                    if (activityStarted) {
+                        session.setActive(true)
                     }
                 }
                 session.compositorController.onPipModeChanged(enabled)
@@ -891,9 +894,10 @@ class RufoxTabController(
         return samePartitionRemaining.lastOrNull()?.id
     }
 
-    fun undoLastClosedTab(): Boolean {
+    fun undoLastClosedTab(select: Boolean = false): Boolean {
         val snapshot = _state.value.lastClosedTab ?: return false
         val savedTab = snapshot.tab
+        val shouldSelect = select || _state.value.activeTabId == null
         val restoredGroupId = snapshot.group?.let { grp ->
             val exists = _state.value.groups.any { it.id == grp.id }
             if (!exists) {
@@ -907,7 +911,7 @@ class RufoxTabController(
             contextId = savedTab.contextId,
             groupId = restoredGroupId,
             desktopMode = savedTab.isDesktopMode,
-            select = true
+            select = shouldSelect
         )
         _state.update { it.copy(lastClosedTab = null) }
         return true

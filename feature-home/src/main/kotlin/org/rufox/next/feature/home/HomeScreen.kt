@@ -116,6 +116,7 @@ fun HomeScreen(
     folders: List<HomeFolder>,
     shortcuts: List<HomeShortcut>,
     tabCount: Int,
+    hasUndoBanner: Boolean = false,
     isPrivate: Boolean = false,
     activeContainer: RufoxContainer? = null,
     containers: List<RufoxContainer> = emptyList(),
@@ -406,12 +407,17 @@ fun HomeScreen(
                 }
             }
 
+            val gridBottomPad by animateDpAsState(
+                targetValue = if (hasUndoBanner) 72.dp else 12.dp,
+                animationSpec = RufoxMotion.effectsSpec(220),
+                label = "homeUndoGap"
+            )
             LazyVerticalGrid(
                 columns = GridCells.Fixed(4),
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = gridBottomPad),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.Bottom)
             ) {

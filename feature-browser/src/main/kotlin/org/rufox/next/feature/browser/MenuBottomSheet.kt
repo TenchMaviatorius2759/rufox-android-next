@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
@@ -120,6 +121,8 @@ fun RufoxMenuBottomSheet(
     activeDownloadProgress: Float? = null,
     hapticsEnabled: Boolean,
     onDismiss: () -> Unit,
+    onGoForward: () -> Unit = {},
+    onLongPressForward: () -> Unit = {},
     onCopyUrl: (String) -> Unit,
     onShareUrl: (String) -> Unit,
     onToggleBookmark: () -> Unit,
@@ -195,6 +198,24 @@ fun RufoxMenuBottomSheet(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        if (activeTab.canGoForward) {
+                            SiteInlineIconChip(
+                                icon = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = "Вперёд",
+                                active = false,
+                                onClick = {
+                                    RufoxHaptics.tap(view, hapticsEnabled)
+                                    onDismiss()
+                                    onGoForward()
+                                },
+                                onLongClick = {
+                                    RufoxHaptics.longPress(view, hapticsEnabled)
+                                    onDismiss()
+                                    onLongPressForward()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                         SiteInlineIconChip(
                             icon = Icons.Rounded.ContentCopy,
                             contentDescription = "Копировать",
@@ -1153,17 +1174,32 @@ private fun SiteInlineIconChip(
     contentDescription: String,
     active: Boolean,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val ext = LocalRufoxColors.current
     val interactionSource = remember { MutableInteractionSource() }
+    val clickMod = if (onLongClick != null) {
+        Modifier.combinedClickable(
+            interactionSource = interactionSource,
+            indication = null,
+            onClick = onClick,
+            onLongClick = onLongClick
+        )
+    } else {
+        Modifier.clickable(
+            interactionSource = interactionSource,
+            indication = null,
+            onClick = onClick
+        )
+    }
     Box(
         modifier = modifier
             .height(44.dp)
             .rufoxPressScale(interactionSource, pressedScale = 0.95f)
             .clip(RoundedCornerShape(14.dp))
             .background(if (active) ext.primarySoft else MaterialTheme.colorScheme.surfaceContainerLow)
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
+            .then(clickMod),
         contentAlignment = Alignment.Center
     ) {
         Icon(
