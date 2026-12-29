@@ -9,8 +9,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import org.mozilla.gecko.EventDispatcher
+import org.mozilla.gecko.util.GeckoBundle
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ExperimentalGeckoViewApi
+import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
@@ -33,6 +36,7 @@ import org.rufox.next.core.model.RufoxTabGroup
 import org.rufox.next.core.model.RufoxTabGroupName
 import org.rufox.next.core.model.RufoxUrlResolver
 import org.rufox.next.core.model.SearchEngineConfig
+import org.rufox.next.core.model.SitePermissionsConfig
 import org.rufox.next.core.model.TabHistoryEntry
 import org.rufox.next.core.model.TabHistoryNavigationLogic
 import org.rufox.next.core.model.TabPartitionLogic
@@ -44,6 +48,7 @@ import org.rufox.next.core.model.TranslatorConfig
 import org.rufox.next.core.model.WebChoiceOption
 import org.rufox.next.core.model.WebPromptRequest
 import java.io.InputStream
+import java.math.BigInteger
 import java.util.Locale
 import java.util.UUID
 
@@ -250,6 +255,63 @@ class RufoxTabController(
         _state.update { it.copy(sessionRevision = it.sessionRevision + 1) }
     }
 
+    private fun createSafeSessionContextId(contextId: String?): String? {
+        if (contextId == null) return null
+        if (contextId.isEmpty()) return "gvctxempty"
+        return String.format(Locale.ROOT, "gvctx%x", BigInteger(contextId.toByteArray(Charsets.UTF_8)))
+    }
+
+    private fun dispatchSetPermissionByUri(
+        host: String,
+        permType: String,
+        geckoValue: Int,
+        contextId: String?,
+        isPrivate: Boolean
+    ) {
+        val cleanHost = host.trim().lowercase(Locale.ROOT)
+        if (cleanHost.isEmpty()) return
+        runCatching {
+            val bundle = GeckoBundle(5)
+            bundle.putString("uri", "https://$cleanHost/")
+            bundle.putString("perm", permType)
+            bundle.putInt("newValue", geckoValue)
+            bundle.putInt("privateId", if (isPrivate) 1 else 0)
+            val safeCtx = createSafeSessionContextId(contextId)
+            if (safeCtx != null) {
+                bundle.putString("contextId", safeCtx)
+            }
+            EventDispatcher.getInstance().dispatch("GeckoView:SetPermissionByURI", bundle)
+        }
+    }
+
+    private fun isHostNotificationAllowed(url: String): Boolean {
+        val host = RufoxUrlResolver.extractHost(url)
+        if (host.isEmpty()) return false
+        val cfg = settingsProvider().sitePermissions
+        val hostOverride = cfg.hostOverrides[host]?.notifications
+        if (hostOverride != null) return hostOverride == PermissionPolicy.ALLOW
+        val isException = cfg.exceptions.any { rule ->
+            val clean = MinistryCertPolicy.normalizeInput(rule)
+            clean.isNotEmpty() && (host == clean || host.endsWith(".$clean"))
+        }
+        return if (isException) true else cfg.notifications == PermissionPolicy.ALLOW
+    }
+
+    private fun refreshTabPriorityHints() {
+        val cur = _state.value
+        val activeId = cur.activeTabId
+        cur.tabs.forEach { tab ->
+            val session = sessions[tab.id] ?: return@forEach
+            if (!session.isOpen) return@forEach
+            val high = tab.id == activeId || isHostNotificationAllowed(tab.url)
+            runCatching {
+                session.setPriorityHint(
+                    if (high) GeckoSession.PRIORITY_HIGH else GeckoSession.PRIORITY_DEFAULT
+                )
+            }
+        }
+    }
+
     fun syncHostNotificationPermission(
         host: String,
         policy: PermissionPolicy,
@@ -262,19 +324,34 @@ class RufoxTabController(
             onRequestNotificationPermission()
         }
         val geckoVal = policyToGeckoValue(policy)
+        val uriVal = when (policy) {
+            PermissionPolicy.ALLOW -> GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+            PermissionPolicy.BLOCK -> GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+            PermissionPolicy.ASK -> 0
+        }
         mainHandler.post {
+            dispatchSetPermissionByUri(
+                host = cleanHost,
+                permType = "desktop-notification",
+                geckoValue = uriVal,
+                contextId = contextId,
+                isPrivate = isPrivate
+            )
             runCatching {
                 runtime.storageController.getPermissions("https://$cleanHost", contextId, isPrivate).accept(
                     { perms ->
                         perms.orEmpty()
                             .filter { it.permission == GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION }
                             .forEach { p ->
-                                runCatching { runtime.storageController.setPermission(p, geckoVal) }
+                                if (policy != PermissionPolicy.ASK) {
+                                    runCatching { runtime.storageController.setPermission(p, geckoVal) }
+                                }
                             }
                     },
                     {}
                 )
             }
+            refreshTabPriorityHints()
         }
     }
 
@@ -283,8 +360,25 @@ class RufoxTabController(
             onRequestNotificationPermission()
         }
         val geckoVal = policyToGeckoValue(policy)
+        val defaultPrefVal = when (policy) {
+            PermissionPolicy.ALLOW -> 1
+            PermissionPolicy.BLOCK -> 2
+            PermissionPolicy.ASK -> 0
+        }
         val hostOverrides = settingsProvider().sitePermissions.hostOverrides
         mainHandler.post {
+            runCatching {
+                GeckoPreferenceController.setGeckoPref(
+                    "permissions.default.desktop-notification",
+                    defaultPrefVal,
+                    GeckoPreferenceController.PREF_BRANCH_USER
+                )
+                GeckoPreferenceController.setGeckoPref(
+                    "dom.webnotifications.requireuserinteraction",
+                    policy == PermissionPolicy.BLOCK,
+                    GeckoPreferenceController.PREF_BRANCH_USER
+                )
+            }
             runCatching {
                 runtime.storageController.getAllPermissions().accept(
                     { perms ->
@@ -293,14 +387,88 @@ class RufoxTabController(
                             .forEach { p ->
                                 val h = RufoxUrlResolver.extractHost(p.uri)
                                 if (h.isEmpty() || hostOverrides[h]?.notifications == null) {
-                                    runCatching { runtime.storageController.setPermission(p, geckoVal) }
+                                    if (policy == PermissionPolicy.ASK && h.isNotEmpty()) {
+                                        dispatchSetPermissionByUri(
+                                            host = h,
+                                            permType = "desktop-notification",
+                                            geckoValue = 0,
+                                            contextId = p.contextId,
+                                            isPrivate = p.privateMode
+                                        )
+                                    } else {
+                                        runCatching { runtime.storageController.setPermission(p, geckoVal) }
+                                    }
                                 }
                             }
                     },
                     {}
                 )
             }
+            refreshTabPriorityHints()
         }
+    }
+
+    fun syncSavedHostNotificationPermissions(
+        sitePermissions: SitePermissionsConfig,
+        containerIds: List<String>
+    ) {
+        mainHandler.post {
+            val contexts: List<String?> = listOf(null) + containerIds.distinct()
+            sitePermissions.hostOverrides.forEach { (host, perms) ->
+                val notif = perms.notifications ?: return@forEach
+                val uriVal = when (notif) {
+                    PermissionPolicy.ALLOW -> GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                    PermissionPolicy.BLOCK -> GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                    PermissionPolicy.ASK -> 0
+                }
+                contexts.forEach { ctxId ->
+                    dispatchSetPermissionByUri(
+                        host = host,
+                        permType = "desktop-notification",
+                        geckoValue = uriVal,
+                        contextId = ctxId,
+                        isPrivate = false
+                    )
+                }
+            }
+            sitePermissions.exceptions.forEach { rule ->
+                val clean = MinistryCertPolicy.normalizeInput(rule)
+                if (clean.isNotEmpty() && sitePermissions.hostOverrides[clean]?.notifications == null) {
+                    contexts.forEach { ctxId ->
+                        dispatchSetPermissionByUri(
+                            host = clean,
+                            permType = "desktop-notification",
+                            geckoValue = GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW,
+                            contextId = ctxId,
+                            isPrivate = false
+                        )
+                    }
+                }
+            }
+            refreshTabPriorityHints()
+        }
+    }
+
+    fun selectTabByNotificationOrigin(originOrSource: String?): Boolean {
+        val raw = originOrSource?.trim().orEmpty()
+        if (raw.isEmpty()) return false
+        val tabs = _state.value.tabs
+        if (tabs.isEmpty()) return false
+        val exact = tabs.firstOrNull { it.url == raw }
+        if (exact != null) {
+            selectTab(exact.id)
+            return true
+        }
+        val cleanOrigin = raw.substringBefore('^')
+        val targetHost = RufoxUrlResolver.extractHost(cleanOrigin)
+        if (targetHost.isEmpty()) return false
+        val matching = tabs.filter { RufoxUrlResolver.extractHost(it.url) == targetHost }
+        if (matching.isEmpty()) return false
+        val preferred = recentActiveTabIds.asReversed().firstNotNullOfOrNull { recentId ->
+            matching.firstOrNull { it.id == recentId }
+        } ?: matching.first()
+        selectTab(preferred.id)
+        return true
     }
 
     private fun recordActiveTab(tabId: String?) {
@@ -1265,11 +1433,18 @@ class RufoxTabController(
 
     private fun updateSessionActivity(activeId: String?) {
         lastMarkedActiveTabId = activeId
+        val tabUrls = _state.value.tabs.associate { it.id to it.url }
         sessions.forEach { (id, session) ->
             if (session.isOpen) {
                 val active = id == activeId
                 session.setActive(active)
                 runtime.webExtensionController.setTabActive(session, active)
+                val keepHigh = active || isHostNotificationAllowed(tabUrls[id].orEmpty())
+                runCatching {
+                    session.setPriorityHint(
+                        if (keepHigh) GeckoSession.PRIORITY_HIGH else GeckoSession.PRIORITY_DEFAULT
+                    )
+                }
             }
         }
     }
@@ -2119,6 +2294,12 @@ class RufoxTabController(
                         return
                     }
                     committedUrls[tabId] = url
+                    val highPriority = tabId == _state.value.activeTabId || isHostNotificationAllowed(url)
+                    runCatching {
+                        session.setPriorityHint(
+                            if (highPriority) GeckoSession.PRIORITY_HIGH else GeckoSession.PRIORITY_DEFAULT
+                        )
+                    }
                     updateTab(tabId) { current ->
                         val fallbackTitle = RufoxUrlResolver.extractHost(url).ifEmpty { current.title }
                         current.copy(

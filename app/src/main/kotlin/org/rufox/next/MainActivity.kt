@@ -153,6 +153,9 @@ class MainActivity : ComponentActivity() {
         )
         val runtime = RufoxGeckoRuntime.getOrCreate(applicationContext, BrowserSettings())
         RufoxGeckoPrefsBridge.enforceZeroTelemetry()
+        RufoxNotificationHub.onNotificationPermissionMissing = {
+            runOnUiThread { requestPostNotificationsIfNeeded(force = true) }
+        }
         RufoxNotificationHub.attachWebNotificationDelegate(applicationContext, runtime)
 
         tabController = RufoxTabController(
@@ -195,7 +198,7 @@ class MainActivity : ComponentActivity() {
                 activeScrollY = scrollY
             },
             onRequestNotificationPermission = {
-                runOnUiThread { requestPostNotificationsIfNeeded() }
+                runOnUiThread { requestPostNotificationsIfNeeded(force = true) }
             },
             onSaveSitePermissionOverride = { host, permType, allowed ->
                 val policy = if (allowed) PermissionPolicy.ALLOW else PermissionPolicy.BLOCK
@@ -429,6 +432,16 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(stored.isLoaded) {
                 if (stored.isLoaded) {
                     tabController.restorePersistedSession(stored.savedSession)
+                    val perms = stored.settings.sitePermissions
+                    tabController.syncSavedHostNotificationPermissions(
+                        sitePermissions = perms,
+                        containerIds = stored.containers.map { it.id }
+                    )
+                    val hasAllowedSites = perms.notifications == PermissionPolicy.ALLOW ||
+                        perms.hostOverrides.values.any { it.notifications == PermissionPolicy.ALLOW }
+                    if (hasAllowedSites) {
+                        requestPostNotificationsIfNeeded()
+                    }
                 }
             }
 
@@ -1048,12 +1061,23 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
-    private fun requestPostNotificationsIfNeeded() {
-        if (notifPermissionRequested || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        if (!RufoxNotificationHub.hasNotificationPermission(applicationContext)) {
-            notifPermissionRequested = true
-            requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    private fun requestPostNotificationsIfNeeded(force: Boolean = false) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (RufoxNotificationHub.hasNotificationPermission(applicationContext)) return
+        if (!force && notifPermissionRequested) return
+        if (notifPermissionRequested && !shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) {
+            if (force) {
+                Toast.makeText(
+                    this,
+                    "Включите уведомления для Rufox в настройках Android",
+                    Toast.LENGTH_LONG
+                ).show()
+                RufoxNotificationHub.openSystemNotificationSettings(this)
+            }
+            return
         }
+        notifPermissionRequested = true
+        requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     private fun handleIntent(intent: Intent?) {
@@ -1064,6 +1088,20 @@ class MainActivity : ComponentActivity() {
             ACTION_OPEN_DOWNLOADS,
             ACTION_OPEN_BROWSER -> {
                 launchAction = intent.action
+            }
+            RufoxNotificationHub.ACTION_SITE_NOTIF_CLICK -> {
+                val notifId = intent.getIntExtra(RufoxNotificationHub.EXTRA_NOTIF_ID, -1)
+                val actionName = intent.getStringExtra(RufoxNotificationHub.EXTRA_NOTIF_ACTION)
+                val extraOrigin = intent.getStringExtra(RufoxNotificationHub.EXTRA_NOTIF_ORIGIN)
+                val resolvedOrigin = if (notifId > 0) {
+                    RufoxNotificationHub.handleWebNotificationClick(applicationContext, notifId, actionName)
+                } else {
+                    null
+                }
+                if (::tabController.isInitialized) {
+                    tabController.selectTabByNotificationOrigin(resolvedOrigin ?: extraOrigin)
+                }
+                launchAction = ACTION_OPEN_BROWSER
             }
             Intent.ACTION_VIEW -> {
                 val uri = intent.dataString

@@ -64,6 +64,26 @@ object RufoxGeckoRuntime {
                 MinistryCertPolicy.toPermittedPrefCsv(settings.ministryCert),
                 GeckoPreferenceController.PREF_BRANCH_USER
             )
+            GeckoPreferenceController.setGeckoPref(
+                "dom.webnotifications.enabled",
+                true,
+                GeckoPreferenceController.PREF_BRANCH_USER
+            )
+            GeckoPreferenceController.setGeckoPref(
+                "dom.webnotifications.requireuserinteraction",
+                settings.sitePermissions.notifications == PermissionPolicy.BLOCK,
+                GeckoPreferenceController.PREF_BRANCH_USER
+            )
+            val defaultNotifPref = when (settings.sitePermissions.notifications) {
+                PermissionPolicy.ALLOW -> 1
+                PermissionPolicy.BLOCK -> 2
+                PermissionPolicy.ASK -> 0
+            }
+            GeckoPreferenceController.setGeckoPref(
+                "permissions.default.desktop-notification",
+                defaultNotifPref,
+                GeckoPreferenceController.PREF_BRANCH_USER
+            )
         }
     }
 

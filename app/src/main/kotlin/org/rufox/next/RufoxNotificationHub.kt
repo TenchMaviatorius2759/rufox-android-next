@@ -14,6 +14,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -40,6 +41,7 @@ object RufoxNotificationHub {
     const val CHANNEL_DOWNLOADS_PROGRESS: String = "rufox_channel_downloads_progress"
     const val CHANNEL_DOWNLOADS_DONE: String = "rufox_channel_downloads_done"
     const val CHANNEL_SITES: String = "rufox_channel_sites"
+    const val CHANNEL_SITES_V2: String = "rufox_channel_sites_v2"
 
     const val ACTION_MEDIA_TOGGLE: String = "org.rufox.next.notif.MEDIA_TOGGLE"
     const val ACTION_MEDIA_STOP: String = "org.rufox.next.notif.MEDIA_STOP"
@@ -50,6 +52,8 @@ object RufoxNotificationHub {
     const val ACTION_DOWNLOAD_RESUME: String = "org.rufox.next.notif.DOWNLOAD_RESUME"
     const val ACTION_DOWNLOAD_CANCEL: String = "org.rufox.next.notif.DOWNLOAD_CANCEL"
     const val EXTRA_NOTIF_ID: String = "notif_id"
+    const val EXTRA_NOTIF_ACTION: String = "notif_action"
+    const val EXTRA_NOTIF_ORIGIN: String = "notif_origin"
     const val EXTRA_DOWNLOAD_ID: String = "download_id"
 
     const val ID_MEDIA: Int = 1001
@@ -103,6 +107,9 @@ object RufoxNotificationHub {
 
     @Volatile
     var onDownloadCancel: ((String) -> Unit)? = null
+
+    @Volatile
+    var onNotificationPermissionMissing: (() -> Unit)? = null
 
     fun ensureChannels(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -161,14 +168,18 @@ object RufoxNotificationHub {
         }
 
         val sitesChannel = NotificationChannel(
-            CHANNEL_SITES,
+            CHANNEL_SITES_V2,
             "Уведомления сайтов",
-            NotificationManager.IMPORTANCE_DEFAULT
+            NotificationManager.IMPORTANCE_HIGH
         ).apply {
             group = GROUP_SITES
             description = "Приходящие уведомления с сайтов"
+            setShowBadge(true)
+            enableVibration(true)
+            lockscreenVisibility = NotificationCompat.VISIBILITY_PRIVATE
         }
 
+        runCatching { manager.deleteNotificationChannel(CHANNEL_SITES) }
         manager.createNotificationChannels(
             listOf(mediaChannel, privateChannel, dlProgressChannel, dlDoneChannel, sitesChannel)
         )
@@ -205,23 +216,29 @@ object RufoxNotificationHub {
                 val id = resolveNotificationId(notification)
                 activeWebNotifications[id] = notification
                 if (!hasNotificationPermission(appContext)) {
+                    Log.w("RufoxNotificationHub", "WebNotification dropped: missing POST_NOTIFICATIONS")
+                    onNotificationPermissionMissing?.invoke()
                     notification.dismiss()
                     activeWebNotifications.remove(id)
                     return
                 }
-                val host = RufoxUrlResolver.extractHost(notification.origin).ifBlank { notification.origin }
+                val originUrl = notification.source?.takeIf { it.isNotBlank() }
+                    ?: notification.origin.substringBefore('^')
+                val host = RufoxUrlResolver.extractHost(originUrl).ifBlank { notification.origin }
                 val title = notification.title?.takeIf { it.isNotBlank() } ?: host
                 val body = notification.text.orEmpty()
 
-                val clickIntent = Intent(appContext, RufoxNotificationReceiver::class.java).apply {
+                val clickIntent = Intent(appContext, MainActivity::class.java).apply {
                     action = ACTION_SITE_NOTIF_CLICK
                     putExtra(EXTRA_NOTIF_ID, id)
+                    putExtra(EXTRA_NOTIF_ORIGIN, originUrl)
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 }
                 val dismissIntent = Intent(appContext, RufoxNotificationReceiver::class.java).apply {
                     action = ACTION_SITE_NOTIF_DISMISS
                     putExtra(EXTRA_NOTIF_ID, id)
                 }
-                val clickPi = PendingIntent.getBroadcast(
+                val clickPi = PendingIntent.getActivity(
                     appContext,
                     id,
                     clickIntent,
@@ -234,23 +251,48 @@ object RufoxNotificationHub {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
 
-                val builder = NotificationCompat.Builder(appContext, CHANNEL_SITES)
+                val builder = NotificationCompat.Builder(appContext, CHANNEL_SITES_V2)
                     .setSmallIcon(R.drawable.ic_notif_site)
                     .setContentTitle(title)
                     .setContentText(body)
                     .setStyle(NotificationCompat.BigTextStyle().bigText(body))
                     .setSubText(host)
+                    .setShowWhen(true)
+                    .setWhen(System.currentTimeMillis())
+                    .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                     .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                     .setAutoCancel(true)
                     .setSilent(notification.silent)
                     .setContentIntent(clickPi)
                     .setDeleteIntent(dismissPi)
-                    .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+
+                if (!notification.silent && notification.vibrate.isNotEmpty()) {
+                    builder.setVibrate(notification.vibrate.map { it.toLong().coerceAtLeast(0L) }.toLongArray())
+                }
+
+                notification.actions.take(3).forEachIndexed { idx, webAction ->
+                    val actionIntent = Intent(appContext, MainActivity::class.java).apply {
+                        action = ACTION_SITE_NOTIF_CLICK
+                        putExtra(EXTRA_NOTIF_ID, id)
+                        putExtra(EXTRA_NOTIF_ACTION, webAction.name)
+                        putExtra(EXTRA_NOTIF_ORIGIN, originUrl)
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    }
+                    val actionPi = PendingIntent.getActivity(
+                        appContext,
+                        id + 60_000 + idx,
+                        actionIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                    builder.addAction(0, webAction.title, actionPi)
+                }
 
                 runCatching {
                     NotificationManagerCompat.from(appContext).notify(id, builder.build())
                     notification.show()
-                }.onFailure {
+                }.onFailure { err ->
+                    Log.w("RufoxNotificationHub", "WebNotification notify failed", err)
                     activeWebNotifications.remove(id)
                     notification.dismiss()
                 }
@@ -260,7 +302,6 @@ object RufoxNotificationHub {
                 val id = resolveNotificationId(notification)
                 activeWebNotifications.remove(id)
                 NotificationManagerCompat.from(appContext).cancel(id)
-                notification.dismiss()
             }
         }
     }
@@ -464,17 +505,23 @@ object RufoxNotificationHub {
         }
     }
 
-    internal fun handleWebNotificationClick(context: Context, id: Int) {
+    internal fun handleWebNotificationClick(
+        context: Context,
+        id: Int,
+        actionName: String? = null
+    ): String? {
         val webNotif = activeWebNotifications.remove(id)
-        webNotif?.click()
-        NotificationManagerCompat.from(context).cancel(id)
-        runCatching {
-            val intent = Intent(context, MainActivity::class.java).apply {
-                action = MainActivity.ACTION_OPEN_BROWSER
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        if (webNotif != null) {
+            runCatching {
+                if (!actionName.isNullOrBlank()) {
+                    webNotif.click(actionName)
+                } else {
+                    webNotif.click()
+                }
             }
-            context.startActivity(intent)
         }
+        NotificationManagerCompat.from(context).cancel(id)
+        return webNotif?.source?.takeIf { it.isNotBlank() } ?: webNotif?.origin?.substringBefore('^')
     }
 
     internal fun handleWebNotificationDismiss(id: Int) {
@@ -513,7 +560,8 @@ class RufoxNotificationReceiver : BroadcastReceiver() {
             }
             RufoxNotificationHub.ACTION_SITE_NOTIF_CLICK -> {
                 val id = intent.getIntExtra(RufoxNotificationHub.EXTRA_NOTIF_ID, -1)
-                if (id > 0) RufoxNotificationHub.handleWebNotificationClick(context, id)
+                val actionName = intent.getStringExtra(RufoxNotificationHub.EXTRA_NOTIF_ACTION)
+                if (id > 0) RufoxNotificationHub.handleWebNotificationClick(context, id, actionName)
             }
             RufoxNotificationHub.ACTION_SITE_NOTIF_DISMISS -> {
                 val id = intent.getIntExtra(RufoxNotificationHub.EXTRA_NOTIF_ID, -1)

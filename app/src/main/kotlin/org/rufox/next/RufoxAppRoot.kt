@@ -138,7 +138,6 @@ import org.rufox.next.core.gecko.RufoxEdgeGestureGuard
 import org.rufox.next.core.gecko.RufoxGeckoCaptureHandle
 import org.rufox.next.core.gecko.RufoxGeckoPrefsBridge
 import org.rufox.next.core.gecko.RufoxGeckoRuntime
-import org.rufox.next.core.gecko.RufoxPageTranslator
 import org.rufox.next.core.gecko.RufoxSiteCleaner
 import org.rufox.next.core.gecko.RufoxTabController
 import org.rufox.next.core.gecko.RufoxWebExtensionManager
@@ -651,17 +650,10 @@ fun RufoxAppRoot(
             AppRoute.Settings(SettingsDestination.COOKIES),
             AppRoute.Settings(SettingsDestination.BACKUP) -> refreshCookies()
             AppRoute.Settings(SettingsDestination.ABOUT_CONFIG) -> refreshGeckoPrefs()
-            AppRoute.Settings(SettingsDestination.TRANSLATOR) -> RufoxPageTranslator.refreshLocalModels()
             AppRoute.Settings(SettingsDestination.DOWNLOADS_LIST) -> {
                 scope.launch { downloadManager.pruneMissingFiles(stored.downloads) }
             }
             else -> Unit
-        }
-    }
-
-    LaunchedEffect(translateSheetOpen) {
-        if (translateSheetOpen) {
-            RufoxPageTranslator.refreshLocalModels()
         }
     }
 
