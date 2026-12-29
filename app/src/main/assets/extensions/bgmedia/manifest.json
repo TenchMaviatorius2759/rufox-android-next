@@ -1,7 +1,7 @@
 {
     "manifest_version": 2,
     "name": "Rufox Background Media",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "description": "Keeps audio and video playing when app goes to background or PiP",
     "background": {
         "scripts": [
@@ -14,11 +14,22 @@
                 "<all_urls>"
             ],
             "js": [
-                "bridge.js",
+                "bridge.js"
+            ],
+            "run_at": "document_start",
+            "all_frames": true,
+            "world": "ISOLATED"
+        },
+        {
+            "matches": [
+                "<all_urls>"
+            ],
+            "js": [
                 "page.js"
             ],
             "run_at": "document_start",
-            "all_frames": true
+            "all_frames": true,
+            "world": "MAIN"
         }
     ],
     "permissions": [

@@ -17,6 +17,7 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.MediaSession
 import org.mozilla.geckoview.TranslationsController
+import org.mozilla.geckoview.WebRequestError
 import org.mozilla.geckoview.WebResponse
 import org.rufox.next.core.model.AutoplayPolicy
 import org.rufox.next.core.model.BrowserSettings
@@ -38,6 +39,7 @@ import org.rufox.next.core.model.TabHistoryEntry
 import org.rufox.next.core.model.TabHistoryNavigationLogic
 import org.rufox.next.core.model.TabPartitionLogic
 import org.rufox.next.core.model.TabSwipeOutcome
+import org.rufox.next.core.model.ThemeMode
 import org.rufox.next.core.model.TrackingProtectionLevel
 import org.rufox.next.core.model.TranslationPhase
 import org.rufox.next.core.model.TranslatorConfig
@@ -67,7 +69,8 @@ data class BrowserEngineState(
     val localTranslations: Map<String, PageTranslationState> = emptyMap(),
     val localDetectedLanguages: Map<String, String> = emptyMap(),
     val awaitingFirstPaintTabIds: Set<String> = emptySet(),
-    val lastClosedTab: ClosedTabSnapshot? = null
+    val lastClosedTab: ClosedTabSnapshot? = null,
+    val sessionRevision: Int = 0
 ) {
     val activeTab: RufoxTab?
         get() = tabs.firstOrNull { it.id == activeTabId }
@@ -131,13 +134,20 @@ class RufoxTabController(
     private val onWebPrompt: (WebPromptRequest) -> Unit = {},
     private val onMediaPlaybackChanged: (MediaPlaybackState) -> Unit = {},
     private val onActiveScrollChanged: (scrollY: Int) -> Unit = {},
+    private val onRequestNotificationPermission: () -> Unit = {},
+    private val onSaveSitePermissionOverride: (host: String, permissionType: Int, allowed: Boolean) -> Unit = { _, _, _ -> },
     private val onPersistSession: (PersistedSessionState) -> Unit
 ) {
     private val sessions = LinkedHashMap<String, GeckoSession>()
     private val committedUrls = LinkedHashMap<String, String>()
+    private val killedTabIds = HashSet<String>()
+    private val ministryAutoAttemptAt = HashMap<String, Long>()
     private val recentActiveTabIds = ArrayDeque<String>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var lastMarkedActiveTabId: String? = null
+    @Volatile
+    private var isActivityStarted: Boolean = true
+    private var activityStoppedAtMs: Long = 0L
     private val _state = MutableStateFlow(BrowserEngineState())
     val state: StateFlow<BrowserEngineState> = _state.asStateFlow()
     private var restored = false
@@ -163,7 +173,12 @@ class RufoxTabController(
     fun getSession(tabId: String?): GeckoSession? {
         if (tabId == null) return null
         val existing = sessions[tabId]
-        if (existing != null) return existing
+        if (existing != null && existing.isOpen && tabId !in killedTabIds) return existing
+        if (existing != null) {
+            sessions.remove(tabId)
+            RufoxWebExtensionManager.detachSession(tabId)
+        }
+        killedTabIds.remove(tabId)
         val tab = _state.value.tabs.firstOrNull { it.id == tabId } ?: return null
         val created = createAndAttachSession(tab)
         sessions[tabId] = created
@@ -179,6 +194,121 @@ class RufoxTabController(
             created.loadUri(tab.url)
         }
         return created
+    }
+
+    fun onActivityStarted() {
+        isActivityStarted = true
+    }
+
+    fun onActivityResumed() {
+        isActivityStarted = true
+        val stoppedDurationMs = if (activityStoppedAtMs > 0L) {
+            android.os.SystemClock.elapsedRealtime() - activityStoppedAtMs
+        } else {
+            0L
+        }
+        activityStoppedAtMs = 0L
+        val activeId = _state.value.activeTabId ?: return
+        val tab = _state.value.tabs.firstOrNull { it.id == activeId } ?: return
+        val existing = sessions[activeId]
+        if (existing == null || !existing.isOpen || activeId in killedTabIds) {
+            recoverTabSession(activeId)
+            return
+        }
+        if (!tab.isLoading && activeId in _state.value.awaitingFirstPaintTabIds) {
+            clearTabAwaitingFirstPaint(activeId, delayMs = 0L)
+        }
+        existing.compositorController.setClearColor(clearColorArgb)
+        existing.setActive(true)
+        runtime.webExtensionController.setTabActive(existing, true)
+        if (stoppedDurationMs >= 15_000L) {
+            _state.update { it.copy(sessionRevision = it.sessionRevision + 1) }
+        }
+    }
+
+    fun onActivityStopped() {
+        isActivityStarted = false
+        activityStoppedAtMs = android.os.SystemClock.elapsedRealtime()
+    }
+
+    private fun recoverTabSession(tabId: String) {
+        val tab = _state.value.tabs.firstOrNull { it.id == tabId } ?: return
+        killedTabIds.remove(tabId)
+        clearTabAwaitingFirstPaint(tabId, delayMs = 0L)
+        sessions.remove(tabId)?.let { old ->
+            if (old.isOpen) {
+                runCatching { old.close() }
+            }
+        }
+        RufoxWebExtensionManager.detachSession(tabId)
+        val created = createAndAttachSession(tab)
+        sessions[tabId] = created
+        created.open(runtime)
+        created.compositorController.setClearColor(clearColorArgb)
+        val isActive = tabId == _state.value.activeTabId
+        created.setActive(isActive)
+        if (isActive) {
+            runtime.webExtensionController.setTabActive(created, true)
+        }
+        val targetUrl = committedUrls[tabId]?.takeIf { it.isNotBlank() && it != "about:blank" } ?: tab.url
+        val canLoad = RufoxUrlResolver.isSafeNavigableUrl(targetUrl) || RufoxUrlResolver.isSafeExtensionPageUrl(targetUrl)
+        if (targetUrl.isNotBlank() && targetUrl != "about:blank" && canLoad) {
+            created.loadUri(targetUrl)
+        }
+        _state.update { it.copy(sessionRevision = it.sessionRevision + 1) }
+    }
+
+    fun syncHostNotificationPermission(
+        host: String,
+        policy: PermissionPolicy,
+        contextId: String? = null,
+        isPrivate: Boolean = false
+    ) {
+        val cleanHost = host.trim().lowercase(Locale.ROOT)
+        if (cleanHost.isEmpty()) return
+        if (policy == PermissionPolicy.ALLOW) {
+            onRequestNotificationPermission()
+        }
+        val geckoVal = policyToGeckoValue(policy)
+        mainHandler.post {
+            runCatching {
+                runtime.storageController.getPermissions("https://$cleanHost", contextId, isPrivate).accept(
+                    { perms ->
+                        perms.orEmpty()
+                            .filter { it.permission == GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION }
+                            .forEach { p ->
+                                runCatching { runtime.storageController.setPermission(p, geckoVal) }
+                            }
+                    },
+                    {}
+                )
+            }
+        }
+    }
+
+    fun syncGlobalNotificationPermission(policy: PermissionPolicy) {
+        if (policy == PermissionPolicy.ALLOW) {
+            onRequestNotificationPermission()
+        }
+        val geckoVal = policyToGeckoValue(policy)
+        val hostOverrides = settingsProvider().sitePermissions.hostOverrides
+        mainHandler.post {
+            runCatching {
+                runtime.storageController.getAllPermissions().accept(
+                    { perms ->
+                        perms.orEmpty()
+                            .filter { it.permission == GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION }
+                            .forEach { p ->
+                                val h = RufoxUrlResolver.extractHost(p.uri)
+                                if (h.isEmpty() || hostOverrides[h]?.notifications == null) {
+                                    runCatching { runtime.storageController.setPermission(p, geckoVal) }
+                                }
+                            }
+                    },
+                    {}
+                )
+            }
+        }
     }
 
     private fun recordActiveTab(tabId: String?) {
@@ -280,7 +410,17 @@ class RufoxTabController(
                 session: GeckoSession,
                 perm: GeckoSession.PermissionDelegate.ContentPermission
             ): GeckoResult<Int> {
-                return GeckoResult.fromValue(resolveContentPermission(perm))
+                return handleContentPermissionRequest(session, perm)
+            }
+
+            override fun onMediaPermissionRequest(
+                session: GeckoSession,
+                uri: String,
+                video: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+                audio: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+                callback: GeckoSession.PermissionDelegate.MediaCallback
+            ) {
+                handleMediaPermissionRequest(uri, video, audio, callback)
             }
         }
         session.contentDelegate = object : GeckoSession.ContentDelegate {
@@ -402,16 +542,9 @@ class RufoxTabController(
         setPipKeepActive(enabled)
         if (activeId != null) {
             sessions[activeId]?.let { session ->
-                if (enabled) {
-                    runCatching { session.settings.setSuspendMediaWhenInactive(false) }
+                if (!session.isOpen) return@let
+                if (enabled || activityStarted) {
                     session.setActive(true)
-                } else {
-                    runCatching {
-                        session.settings.setSuspendMediaWhenInactive(!settingsProvider().backgroundMediaPlayback)
-                    }
-                    if (activityStarted) {
-                        session.setActive(true)
-                    }
                 }
                 session.compositorController.onPipModeChanged(enabled)
             }
@@ -419,7 +552,8 @@ class RufoxTabController(
     }
 
     fun syncMediaSettings(backgroundMediaPlayback: Boolean) {
-        val suspend = !backgroundMediaPlayback
+        val keepAlive = backgroundMediaPlayback || settingsProvider().pictureInPictureEnabled
+        val suspend = !keepAlive
         sessions.values.forEach { session ->
             runCatching { session.settings.setSuspendMediaWhenInactive(suspend) }
         }
@@ -1385,6 +1519,114 @@ class RufoxTabController(
         }
     }
 
+    private fun handleContentPermissionRequest(
+        session: GeckoSession,
+        perm: GeckoSession.PermissionDelegate.ContentPermission
+    ): GeckoResult<Int> {
+        val resolved = resolveContentPermission(perm)
+        if (resolved == GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW) {
+            if (perm.permission == GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION) {
+                onRequestNotificationPermission()
+            }
+            runCatching { runtime.storageController.setPermission(perm, resolved) }
+            return GeckoResult.fromValue(resolved)
+        }
+        if (resolved == GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY) {
+            return GeckoResult.fromValue(resolved)
+        }
+        val promptLabel = when (perm.permission) {
+            GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION -> "отправку уведомлений"
+            GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION -> "доступ к местоположению"
+            GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE -> "постоянное хранилище данных"
+            GeckoSession.PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS -> "воспроизведение защищённого контента (DRM)"
+            GeckoSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS -> "доступ к межсайтовым cookie"
+            GeckoSession.PermissionDelegate.PERMISSION_LOCAL_DEVICE_ACCESS -> "доступ к устройствам и службам"
+            GeckoSession.PermissionDelegate.PERMISSION_LOCAL_NETWORK_ACCESS -> "доступ к локальной сети"
+            else -> return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT)
+        }
+        val host = RufoxUrlResolver.extractHost(perm.uri).ifBlank { perm.uri }
+        val result = GeckoResult<Int>()
+        onWebPrompt(
+            WebPromptRequest.Confirm(
+                title = "Разрешение для сайта",
+                message = "Сайт $host запрашивает $promptLabel.",
+                confirmLabel = "Разрешить",
+                dismissLabel = "Запретить",
+                onResult = { accepted ->
+                    val geckoVal = if (accepted) {
+                        GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                    } else {
+                        GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                    }
+                    if (accepted && perm.permission == GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION) {
+                        onRequestNotificationPermission()
+                    }
+                    runCatching { runtime.storageController.setPermission(perm, geckoVal) }
+                    val cleanHost = RufoxUrlResolver.extractHost(perm.uri)
+                    if (cleanHost.isNotEmpty() && !session.settings.usePrivateMode) {
+                        onSaveSitePermissionOverride(cleanHost, perm.permission, accepted)
+                    }
+                    result.complete(geckoVal)
+                }
+            )
+        )
+        return result
+    }
+
+    private fun handleMediaPermissionRequest(
+        uri: String,
+        video: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+        audio: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+        callback: GeckoSession.PermissionDelegate.MediaCallback
+    ) {
+        val cfg = settingsProvider().sitePermissions
+        val host = RufoxUrlResolver.extractHost(uri)
+        val hostOverride = if (host.isNotEmpty()) cfg.hostOverrides[host] else null
+        val isException = host.isNotEmpty() && cfg.exceptions.any { rule ->
+            val clean = MinistryCertPolicy.normalizeInput(rule)
+            clean.isNotEmpty() && (host == clean || host.endsWith(".$clean"))
+        }
+        val wantVideo = !video.isNullOrEmpty()
+        val wantAudio = !audio.isNullOrEmpty()
+        val camPolicy = hostOverride?.camera ?: if (isException) PermissionPolicy.ALLOW else cfg.camera
+        val micPolicy = hostOverride?.microphone ?: if (isException) PermissionPolicy.ALLOW else cfg.microphone
+        val videoBlocked = wantVideo && camPolicy == PermissionPolicy.BLOCK
+        val audioBlocked = wantAudio && micPolicy == PermissionPolicy.BLOCK
+        if (videoBlocked && audioBlocked || (wantVideo && !wantAudio && videoBlocked) || (wantAudio && !wantVideo && audioBlocked)) {
+            callback.reject()
+            return
+        }
+        val selectedVideo = if (wantVideo && !videoBlocked) video.firstOrNull() else null
+        val selectedAudio = if (wantAudio && !audioBlocked) audio.firstOrNull() else null
+        val needsPrompt = (selectedVideo != null && camPolicy == PermissionPolicy.ASK) ||
+            (selectedAudio != null && micPolicy == PermissionPolicy.ASK)
+        if (!needsPrompt) {
+            callback.grant(selectedVideo, selectedAudio)
+            return
+        }
+        val what = when {
+            selectedVideo != null && selectedAudio != null -> "доступ к камере и микрофону"
+            selectedVideo != null -> "доступ к камере"
+            else -> "доступ к микрофону"
+        }
+        val displayHost = host.ifBlank { uri }
+        onWebPrompt(
+            WebPromptRequest.Confirm(
+                title = "Доступ к медиа",
+                message = "Сайт $displayHost запрашивает $what.",
+                confirmLabel = "Разрешить",
+                dismissLabel = "Запретить",
+                onResult = { accepted ->
+                    if (accepted) {
+                        callback.grant(selectedVideo, selectedAudio)
+                    } else {
+                        callback.reject()
+                    }
+                }
+            )
+        )
+    }
+
     private fun policyToGeckoValue(policy: PermissionPolicy): Int {
         return when (policy) {
             PermissionPolicy.ALLOW -> GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
@@ -1578,7 +1820,7 @@ class RufoxTabController(
         val settingsBuilder = GeckoSessionSettings.Builder()
             .usePrivateMode(tab.isPrivate)
             .useTrackingProtection(isTrackingEnabledForUrl(tab.url))
-            .suspendMediaWhenInactive(!settingsProvider().backgroundMediaPlayback)
+            .suspendMediaWhenInactive(!settingsProvider().backgroundMediaPlayback && !settingsProvider().pictureInPictureEnabled)
             .userAgentMode(
                 if (tab.isDesktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
                 else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
@@ -1752,7 +1994,17 @@ class RufoxTabController(
                 session: GeckoSession,
                 perm: GeckoSession.PermissionDelegate.ContentPermission
             ): GeckoResult<Int> {
-                return GeckoResult.fromValue(resolveContentPermission(perm))
+                return handleContentPermissionRequest(session, perm)
+            }
+
+            override fun onMediaPermissionRequest(
+                session: GeckoSession,
+                uri: String,
+                video: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+                audio: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+                callback: GeckoSession.PermissionDelegate.MediaCallback
+            ) {
+                handleMediaPermissionRequest(uri, video, audio, callback)
             }
         }
 
@@ -1798,6 +2050,38 @@ class RufoxTabController(
         session.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onFirstContentfulPaint(session: GeckoSession) {
                 clearTabAwaitingFirstPaint(tabId, delayMs = 130L)
+            }
+
+            override fun onKill(session: GeckoSession) {
+                clearTabAwaitingFirstPaint(tabId, delayMs = 0L)
+                if (sessions[tabId] === session) {
+                    sessions.remove(tabId)
+                    RufoxWebExtensionManager.detachSession(tabId)
+                }
+                killedTabIds.add(tabId)
+                if (tabId == _state.value.activeTabId && isActivityStarted) {
+                    mainHandler.post {
+                        if (isActivityStarted && tabId == _state.value.activeTabId && tabId in killedTabIds) {
+                            recoverTabSession(tabId)
+                        }
+                    }
+                }
+            }
+
+            override fun onCrash(session: GeckoSession) {
+                clearTabAwaitingFirstPaint(tabId, delayMs = 0L)
+                if (sessions[tabId] === session) {
+                    sessions.remove(tabId)
+                    RufoxWebExtensionManager.detachSession(tabId)
+                }
+                killedTabIds.add(tabId)
+                if (tabId == _state.value.activeTabId && isActivityStarted) {
+                    mainHandler.post {
+                        if (isActivityStarted && tabId == _state.value.activeTabId && tabId in killedTabIds) {
+                            recoverTabSession(tabId)
+                        }
+                    }
+                }
             }
 
             override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
@@ -2060,6 +2344,57 @@ class RufoxTabController(
                     desktopMode = parent?.isDesktopMode ?: false
                 )
                 return GeckoResult.fromValue(unopenedChild)
+            }
+
+            override fun onLoadError(
+                session: GeckoSession,
+                uri: String?,
+                error: WebRequestError
+            ): GeckoResult<String> {
+                clearTabAwaitingFirstPaint(tabId, delayMs = 0L)
+                updateTab(tabId) { it.copy(isLoading = false, progress = 0) }
+                val failedUri = uri.orEmpty()
+                val host = RufoxUrlResolver.extractHost(failedUri)
+                val settings = settingsProvider()
+                val isCertError = error.code == WebRequestError.ERROR_SECURITY_BAD_CERT ||
+                    error.code == WebRequestError.ERROR_BAD_HSTS_CERT
+                val verifiedMinistry = isCertError &&
+                    RufoxMinistryCertVerifier.verifyLeafForHost(
+                        context = appContext,
+                        leafCert = error.certificate,
+                        host = host,
+                        config = settings.ministryCert
+                    )
+                val autoMinistry = if (verifiedMinistry) {
+                    if (error.code == WebRequestError.ERROR_SECURITY_BAD_CERT) {
+                        val key = "$tabId|$host"
+                        val now = System.currentTimeMillis()
+                        val prev = ministryAutoAttemptAt[key] ?: 0L
+                        if (now - prev > 15_000L) {
+                            ministryAutoAttemptAt[key] = now
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        true
+                    }
+                } else {
+                    false
+                }
+                val themeName = when (settings.themeMode) {
+                    ThemeMode.AMOLED -> "amoled"
+                    ThemeMode.LIGHT -> "light"
+                    ThemeMode.DARK -> "dark"
+                }
+                val errorUri = RufoxMinistryCertVerifier.buildErrorPageUri(
+                    failedUri = failedUri,
+                    error = error,
+                    autoMinistry = autoMinistry,
+                    isPrivate = session.settings.usePrivateMode,
+                    themeName = themeName
+                )
+                return GeckoResult.fromValue(errorUri)
             }
         }
 

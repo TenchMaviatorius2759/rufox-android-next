@@ -212,6 +212,7 @@ class RufoxGeckoCaptureHandle {
 @Composable
 fun RufoxGeckoSurface(
     session: GeckoSession?,
+    sessionRevision: Int = 0,
     surfaceColorArgb: Int = 0xFF15141A.toInt(),
     dynamicToolbarMaxHeightPx: Int = 0,
     verticalClippingPx: Int = 0,
@@ -243,6 +244,7 @@ fun RufoxGeckoSurface(
     var lastCoverColor by remember { mutableIntStateOf(0) }
     var lastClearSession by remember { mutableStateOf<GeckoSession?>(null) }
     var lastClearColor by remember { mutableIntStateOf(0) }
+    var lastSeenRevision by remember { mutableIntStateOf(sessionRevision) }
 
     val geckoView = remember(context) {
         val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
@@ -320,11 +322,15 @@ fun RufoxGeckoSurface(
     AndroidView(
         factory = { geckoView },
         update = { view ->
+            val currentRevision = sessionRevision
+            val revisionChanged = lastSeenRevision != currentRevision
+            lastSeenRevision = currentRevision
             if (lastCoverColor != surfaceColorArgb) {
                 lastCoverColor = surfaceColorArgb
                 view.setBackgroundColor(surfaceColorArgb)
             }
-            if (view.session !== session) {
+            val liveSession = session?.takeIf { it.isOpen }
+            if (view.session !== liveSession) {
                 val previous = view.session
                 if (previous != null) {
                     if (selectionDelegate != null && previous.selectionActionDelegate === selectionDelegate) {
@@ -332,22 +338,24 @@ fun RufoxGeckoSurface(
                     }
                     view.releaseSession()
                 }
-                if (session != null) {
-                    if (selectionDelegate != null && session.selectionActionDelegate !== selectionDelegate) {
-                        session.selectionActionDelegate = selectionDelegate
+                if (liveSession != null) {
+                    if (selectionDelegate != null && liveSession.selectionActionDelegate !== selectionDelegate) {
+                        liveSession.selectionActionDelegate = selectionDelegate
                     }
-                    session.compositorController.setClearColor(surfaceColorArgb)
-                    lastClearSession = session
+                    liveSession.compositorController.setClearColor(surfaceColorArgb)
+                    lastClearSession = liveSession
                     lastClearColor = surfaceColorArgb
                     view.coverUntilFirstPaint(surfaceColorArgb)
-                    view.setSession(session)
+                    view.setSession(liveSession)
+                    liveSession.setActive(true)
                     lastMaxToolbarHeight = dynamicToolbarMaxHeightPx
                     lastVerticalClipping = 0
                     view.setDynamicToolbarMaxHeight(dynamicToolbarMaxHeightPx)
                     view.setVerticalClipping(0)
                     view.post {
-                        if (view.isAttachedToWindow && view.session === session) {
-                            session.compositorController.setClearColor(surfaceColorArgb)
+                        if (view.isAttachedToWindow && view.session === liveSession && liveSession.isOpen) {
+                            liveSession.compositorController.setClearColor(surfaceColorArgb)
+                            liveSession.setActive(true)
                             view.setDynamicToolbarMaxHeight(lastMaxToolbarHeight)
                             view.setVerticalClipping(lastVerticalClipping)
                             view.invalidate()
@@ -355,14 +363,18 @@ fun RufoxGeckoSurface(
                     }
                     return@AndroidView
                 }
-            } else if (session != null) {
-                if (selectionDelegate != null && session.selectionActionDelegate !== selectionDelegate) {
-                    session.selectionActionDelegate = selectionDelegate
+            } else if (liveSession != null) {
+                if (selectionDelegate != null && liveSession.selectionActionDelegate !== selectionDelegate) {
+                    liveSession.selectionActionDelegate = selectionDelegate
                 }
-                if (lastClearSession !== session || lastClearColor != surfaceColorArgb) {
-                    session.compositorController.setClearColor(surfaceColorArgb)
-                    lastClearSession = session
+                if (lastClearSession !== liveSession || lastClearColor != surfaceColorArgb) {
+                    liveSession.compositorController.setClearColor(surfaceColorArgb)
+                    lastClearSession = liveSession
                     lastClearColor = surfaceColorArgb
+                }
+                if (revisionChanged) {
+                    liveSession.setActive(true)
+                    view.requestNewSurface()
                 }
             }
             if (lastMaxToolbarHeight != dynamicToolbarMaxHeightPx) {

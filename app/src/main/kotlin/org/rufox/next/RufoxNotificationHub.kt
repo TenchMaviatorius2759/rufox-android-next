@@ -64,6 +64,9 @@ object RufoxNotificationHub {
     var latestMediaArtwork: Bitmap? = null
 
     @Volatile
+    var isInPipMode: Boolean = false
+
+    @Volatile
     var onMediaToggle: (() -> Unit)? = null
 
     @Volatile
@@ -190,8 +193,14 @@ object RufoxNotificationHub {
     fun attachWebNotificationDelegate(context: Context, runtime: GeckoRuntime) {
         val appContext = context.applicationContext
         runtime.webNotificationDelegate = object : WebNotificationDelegate {
+            private fun resolveNotificationId(notification: WebNotification): Int {
+                val rawTag = notification.tag?.takeIf { it.isNotBlank() }
+                val key = rawTag ?: "${notification.origin}|${notification.title.orEmpty()}|${notification.text.orEmpty()}"
+                return ID_SITE_BASE + (abs(key.hashCode()) % 10_000)
+            }
+
             override fun onShowNotification(notification: WebNotification) {
-                val id = ID_SITE_BASE + abs(notification.tag.hashCode() % 10_000)
+                val id = resolveNotificationId(notification)
                 activeWebNotifications[id] = notification
                 if (!hasNotificationPermission(appContext)) {
                     notification.dismiss()
@@ -227,7 +236,9 @@ object RufoxNotificationHub {
                     .setSmallIcon(R.drawable.ic_notif_site)
                     .setContentTitle(title)
                     .setContentText(body)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(body))
                     .setSubText(host)
+                    .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                     .setAutoCancel(true)
                     .setSilent(notification.silent)
                     .setContentIntent(clickPi)
@@ -244,7 +255,7 @@ object RufoxNotificationHub {
             }
 
             override fun onCloseNotification(notification: WebNotification) {
-                val id = ID_SITE_BASE + abs(notification.tag.hashCode() % 10_000)
+                val id = resolveNotificationId(notification)
                 activeWebNotifications.remove(id)
                 NotificationManagerCompat.from(appContext).cancel(id)
                 notification.dismiss()

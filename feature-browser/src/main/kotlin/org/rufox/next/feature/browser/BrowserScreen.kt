@@ -122,6 +122,7 @@ import kotlin.math.roundToInt
 fun BrowserScreen(
     activeTab: RufoxTab?,
     activeSession: GeckoSession?,
+    sessionRevision: Int = 0,
     activeGroup: RufoxTabGroup? = null,
     activeGroupTabs: List<RufoxTab> = emptyList(),
     containers: List<RufoxContainer>,
@@ -325,6 +326,7 @@ fun BrowserScreen(
         ) {
             RufoxGeckoSurface(
                 session = activeSession,
+                sessionRevision = sessionRevision,
                 surfaceColorArgb = if (hideChrome) 0xFF000000.toInt() else surfaceColorArgb,
                 dynamicToolbarMaxHeightPx = geckoDynamicMaxHeight,
                 verticalClippingPx = geckoVerticalClipping,

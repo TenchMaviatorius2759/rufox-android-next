@@ -279,6 +279,7 @@ fun RufoxAppRoot(
     onClearWebPrompt: () -> Unit,
     onClearExtensionOptionsUrl: () -> Unit,
     onOpenSystemNotifications: () -> Unit,
+    onInstallMinistryRootCa: () -> Unit = {},
     onUpdateSecureScreen: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
@@ -1259,6 +1260,7 @@ fun RufoxAppRoot(
                 BrowserScreen(
                     activeTab = activeTab,
                     activeSession = tabController.getSession(activeTab.id),
+                    sessionRevision = engineState.sessionRevision,
                     activeGroup = engineState.activeTabGroup,
                     activeGroupTabs = engineState.activeGroupTabs,
                     containers = stored.containers,
@@ -1754,12 +1756,21 @@ fun RufoxAppRoot(
                                         onUpdateConfig = { cfg ->
                                             scope.launch { repository.updateSettings { it.copy(ministryCert = cfg) } }
                                         },
+                                        onInstallSystemRootCa = onInstallMinistryRootCa,
                                         onBack = { navigateBack() }
                                     )
                                     SettingsDestination.SITE_PERMISSIONS -> SitePermissionsScreen(
                                         settings = stored.settings,
                                         listState = listState,
-                                        onUpdateSettings = { transform -> scope.launch { repository.updateSettings(transform) } },
+                                        onUpdateSettings = { transform ->
+                                            val prevNotif = stored.settings.sitePermissions.notifications
+                                            val nextSettings = transform(stored.settings)
+                                            val nextNotif = nextSettings.sitePermissions.notifications
+                                            scope.launch { repository.updateSettings(transform) }
+                                            if (nextNotif != prevNotif) {
+                                                tabController.syncGlobalNotificationPermission(nextNotif)
+                                            }
+                                        },
                                         onBack = { navigateBack() }
                                     )
                                     SettingsDestination.TRACKING_PROTECTION -> TrackingProtectionScreen(
@@ -2701,6 +2712,13 @@ fun RufoxAppRoot(
                     }
                 },
                 onUpdateHostPermissions = { host, updated ->
+                    val nextNotif = updated?.notifications ?: stored.settings.sitePermissions.notifications
+                    tabController.syncHostNotificationPermission(
+                        host = host,
+                        policy = nextNotif,
+                        contextId = activeTab.contextId,
+                        isPrivate = activeTab.isPrivate
+                    )
                     scope.launch {
                         repository.updateSettings { cur ->
                             val nextMap = cur.sitePermissions.hostOverrides.toMutableMap()
@@ -2832,13 +2850,13 @@ fun RufoxAppRoot(
                         }
                     },
                     dismissButton = {
-                        RufoxPillButton(text = "Отмена", primary = false) {
+                        RufoxPillButton(text = prompt.dismissLabel, primary = false) {
                             prompt.onResult(false)
                             onClearWebPrompt()
                         }
                     },
                     confirmButton = {
-                        RufoxPillButton(text = "ОК") {
+                        RufoxPillButton(text = prompt.confirmLabel) {
                             prompt.onResult(true)
                             onClearWebPrompt()
                         }

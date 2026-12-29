@@ -1702,6 +1702,7 @@ fun MinistryCertScreen(
     listState: LazyListState = rememberLazyListState(),
     hapticsEnabled: Boolean,
     onUpdateConfig: (MinistryCertConfig) -> Unit,
+    onInstallSystemRootCa: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val ext = LocalRufoxColors.current
@@ -1808,12 +1809,23 @@ fun MinistryCertScreen(
                 }
 
                 Spacer(Modifier.height(10.dp))
-                RufoxSegmentedRow(
-                    title = "Сведения о закреплённой цепочке",
-                    icon = Icons.Rounded.Info,
-                    hapticsEnabled = hapticsEnabled,
-                    onClick = { showCertInfo = true }
-                )
+                RufoxSegmentedGroup {
+                    RufoxSegmentedRow(
+                        title = "Установить корень в Android",
+                        subtitle = "Доверие для поддоменов и API банков через систему",
+                        icon = Icons.Rounded.Security,
+                        shape = RufoxShapes.segmented(0, 2),
+                        hapticsEnabled = hapticsEnabled,
+                        onClick = onInstallSystemRootCa
+                    )
+                    RufoxSegmentedRow(
+                        title = "Сведения о закреплённой цепочке",
+                        icon = Icons.Rounded.Info,
+                        shape = RufoxShapes.segmented(1, 2),
+                        hapticsEnabled = hapticsEnabled,
+                        onClick = { showCertInfo = true }
+                    )
+                }
             }
         }
 

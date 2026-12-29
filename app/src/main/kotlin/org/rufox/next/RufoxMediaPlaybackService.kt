@@ -125,10 +125,10 @@ class RufoxMediaPlaybackService : Service() {
             }
             requestFocusIfNeeded(state)
         } else {
-            focusRequestKey = null
-            val wasTransient = transientFocusLoss
+            val keepSteady = transientFocusLoss || RufoxNotificationHub.isInPipMode
             transientFocusLoss = false
-            if (!wasTransient) {
+            if (!keepSteady) {
+                focusRequestKey = null
                 unregisterNoisyIfNeeded()
                 if (isForeground) {
                     stopForeground(STOP_FOREGROUND_DETACH)

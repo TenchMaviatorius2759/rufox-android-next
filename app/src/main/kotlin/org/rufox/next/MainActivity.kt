@@ -13,6 +13,7 @@ import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.security.KeyChain
 import android.util.Rational
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -50,6 +51,7 @@ import org.rufox.next.core.gecko.RufoxEdgeGestureGuard
 import org.rufox.next.core.gecko.RufoxExtensionTabBridge
 import org.rufox.next.core.gecko.RufoxGeckoPrefsBridge
 import org.rufox.next.core.gecko.RufoxGeckoRuntime
+import org.rufox.next.core.gecko.RufoxMinistryCertVerifier
 import org.rufox.next.core.gecko.RufoxPageTranslator
 import org.rufox.next.core.gecko.RufoxSiteCleaner
 import org.rufox.next.core.gecko.RufoxTabController
@@ -59,8 +61,10 @@ import org.rufox.next.core.model.ContextMenuData
 import org.rufox.next.core.model.DownloadStatus
 import org.rufox.next.core.model.MediaPlaybackState
 import org.rufox.next.core.model.PendingExtensionInstallPrompt
+import org.rufox.next.core.model.PermissionPolicy
 import org.rufox.next.core.model.RufoxDownloadItem
 import org.rufox.next.core.model.RufoxHistoryItem
+import org.rufox.next.core.model.SiteHostPermissions
 import org.rufox.next.core.model.ThemeMode
 import org.rufox.next.core.model.WebPromptRequest
 import org.rufox.next.core.storage.RufoxDownloadManager
@@ -183,6 +187,30 @@ class MainActivity : ComponentActivity() {
             },
             onActiveScrollChanged = { scrollY ->
                 activeScrollY = scrollY
+            },
+            onRequestNotificationPermission = {
+                runOnUiThread { requestPostNotificationsIfNeeded() }
+            },
+            onSaveSitePermissionOverride = { host, permType, allowed ->
+                val policy = if (allowed) PermissionPolicy.ALLOW else PermissionPolicy.BLOCK
+                lifecycleScope.launch {
+                    repository.updateSettings { cur ->
+                        val prev = cur.sitePermissions.hostOverrides[host] ?: SiteHostPermissions()
+                        val updated = when (permType) {
+                            GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION -> prev.copy(notifications = policy)
+                            GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION -> prev.copy(location = policy)
+                            GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE -> prev.copy(persistentStorage = policy)
+                            GeckoSession.PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS -> prev.copy(drmContent = policy)
+                            GeckoSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS -> prev.copy(crossSiteCookies = policy)
+                            GeckoSession.PermissionDelegate.PERMISSION_LOCAL_DEVICE_ACCESS -> prev.copy(deviceAppsAndServices = policy)
+                            GeckoSession.PermissionDelegate.PERMISSION_LOCAL_NETWORK_ACCESS -> prev.copy(localNetworkDevices = policy)
+                            else -> prev
+                        }
+                        val nextMap = cur.sitePermissions.hostOverrides.toMutableMap()
+                        nextMap[host] = updated
+                        cur.copy(sitePermissions = cur.sitePermissions.copy(hostOverrides = nextMap))
+                    }
+                }
             },
             onPersistSession = { session ->
                 lifecycleScope.launch {
@@ -452,6 +480,9 @@ class MainActivity : ComponentActivity() {
                 onOpenSystemNotifications = {
                     RufoxNotificationHub.openSystemNotificationSettings(this@MainActivity)
                 },
+                onInstallMinistryRootCa = {
+                    installMinistryRootCaInAndroid()
+                },
                 onUpdateSecureScreen = { secure ->
                     val currentFlags = window.attributes?.flags ?: 0
                     val isCurrentlySecure = (currentFlags and WindowManager.LayoutParams.FLAG_SECURE) != 0
@@ -466,7 +497,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onUserLeaveHint() {
-        if (::tabController.isInitialized &&
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
+            ::tabController.isInitialized &&
             currentSettings.pictureInPictureEnabled &&
             !isInPictureInPictureMode &&
             packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
@@ -490,6 +522,7 @@ class MainActivity : ComponentActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         val inPip = isInPictureInPictureMode
+        RufoxNotificationHub.isInPipMode = inPip
         if (isInPipMode != inPip) {
             isInPipMode = inPip
         }
@@ -502,6 +535,7 @@ class MainActivity : ComponentActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPipMode = isInPictureInPictureMode
+        RufoxNotificationHub.isInPipMode = isInPictureInPictureMode
         if (::tabController.isInitialized) {
             val started = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
             tabController.onPipModeChanged(isInPictureInPictureMode, activityStarted = started)
@@ -512,10 +546,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (::tabController.isInitialized) {
+            tabController.onActivityStarted()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        RufoxNotificationHub.isInPipMode = isInPictureInPictureMode
         syncImeInsetNow(forceClearIfHidden = true)
         window.decorView.post { syncImeInsetNow(forceClearIfHidden = true) }
+        if (::tabController.isInitialized) {
+            tabController.onActivityResumed()
+        }
         if (::downloadManager.isInitialized && currentDownloads.isNotEmpty()) {
             lifecycleScope.launch {
                 downloadManager.pruneMissingFiles(currentDownloads)
@@ -533,6 +578,7 @@ class MainActivity : ComponentActivity() {
             imm?.hideSoftInputFromWindow(window.decorView.windowToken, 0)
         }
         if (::tabController.isInitialized) {
+            tabController.onActivityStopped()
             tabController.persistNow()
             if (!isInPictureInPictureMode && !currentSettings.backgroundMediaPlayback) {
                 tabController.pauseActiveMedia()
@@ -873,11 +919,12 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        requestedOrientation = when {
-            pipActive -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            !inFullscreen -> ActivityInfo.SCREEN_ORIENTATION_USER
-            media.isPortraitVideo == true -> ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
-            else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        if (!pipActive) {
+            requestedOrientation = when {
+                !inFullscreen -> ActivityInfo.SCREEN_ORIENTATION_USER
+                media.isPortraitVideo == true -> ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
+                else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
         }
 
         if (inFullscreen && media.isPlaying) {
@@ -937,6 +984,17 @@ class MainActivity : ComponentActivity() {
             ratio < 0.45 -> Rational(9, 20)
             ratio > 2.35 -> Rational(21, 9)
             else -> Rational(width.coerceAtMost(10_000L).toInt(), height.coerceAtMost(10_000L).toInt())
+        }
+    }
+
+    private fun installMinistryRootCaInAndroid() {
+        val der = RufoxMinistryCertVerifier.loadRootCaDer(applicationContext) ?: return
+        runCatching {
+            val intent = KeyChain.createInstallIntent().apply {
+                putExtra(KeyChain.EXTRA_CERTIFICATE, der)
+                putExtra(KeyChain.EXTRA_NAME, "Russian Trusted Root CA")
+            }
+            startActivity(intent)
         }
     }
 

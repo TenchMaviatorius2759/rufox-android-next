@@ -236,7 +236,7 @@ data class SitePermissionsConfig(
     val camera: PermissionPolicy = PermissionPolicy.ASK,
     val location: PermissionPolicy = PermissionPolicy.BLOCK,
     val microphone: PermissionPolicy = PermissionPolicy.ASK,
-    val notifications: PermissionPolicy = PermissionPolicy.BLOCK,
+    val notifications: PermissionPolicy = PermissionPolicy.ASK,
     val persistentStorage: PermissionPolicy = PermissionPolicy.ASK,
     val crossSiteCookies: PermissionPolicy = PermissionPolicy.ASK,
     val drmContent: PermissionPolicy = PermissionPolicy.ASK,
@@ -631,6 +631,8 @@ sealed interface WebPromptRequest {
     data class Confirm(
         val title: String,
         val message: String,
+        val confirmLabel: String = "ОК",
+        val dismissLabel: String = "Отмена",
         val onResult: (accepted: Boolean) -> Unit
     ) : WebPromptRequest
 
