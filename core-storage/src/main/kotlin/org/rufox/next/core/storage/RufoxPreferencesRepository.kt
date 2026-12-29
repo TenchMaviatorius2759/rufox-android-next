@@ -85,7 +85,7 @@ class RufoxPreferencesRepository(private val context: Context) {
             val raw = prefs[keySettings] ?: return@edit
             val sanitized = sanitizeLegacySettingsJson(raw)
             val decoded = runCatching { json.decodeFromString<BrowserSettings>(sanitized) }.getOrNull() ?: return@edit
-            if (decoded.settingsSchemaVersion < 5 || sanitized != raw) {
+            if (decoded.settingsSchemaVersion < 6 || sanitized != raw) {
                 prefs[keySettings] = json.encodeToString(migrateSettings(decoded))
             }
         }
@@ -102,7 +102,7 @@ class RufoxPreferencesRepository(private val context: Context) {
     }
 
     private fun migrateSettings(settings: BrowserSettings): BrowserSettings {
-        if (settings.settingsSchemaVersion >= 5) return settings
+        if (settings.settingsSchemaVersion >= 6) return settings
         var current = settings
         if (current.settingsSchemaVersion < 2) {
             val fixedDns = if (current.dns.mode == DnsMode.AUTO) {
@@ -120,7 +120,15 @@ class RufoxPreferencesRepository(private val context: Context) {
                 trackingLevel = fixedTracking
             )
         }
-        return current.copy(settingsSchemaVersion = 5)
+        if (current.settingsSchemaVersion < 6) {
+            val perplexity = RufoxDefaults.searchEngines.firstOrNull { it.id == "perplexity" }
+            if (perplexity != null && current.search.engines.none { it.id == perplexity.id }) {
+                current = current.copy(
+                    search = current.search.copy(engines = current.search.engines + perplexity)
+                )
+            }
+        }
+        return current.copy(settingsSchemaVersion = 6)
     }
 
     suspend fun saveSession(session: PersistedSessionState) {
@@ -142,7 +150,7 @@ class RufoxPreferencesRepository(private val context: Context) {
     suspend fun updateSettings(transform: (BrowserSettings) -> BrowserSettings) {
         context.rufoxDataStore.edit { prefs ->
             val current = migrateSettings(decodeSettingsOrDefault(prefs))
-            prefs[keySettings] = json.encodeToString(transform(current).copy(settingsSchemaVersion = 5))
+            prefs[keySettings] = json.encodeToString(transform(current).copy(settingsSchemaVersion = 6))
         }
     }
 
@@ -188,7 +196,7 @@ class RufoxPreferencesRepository(private val context: Context) {
             prefs[keyFolders] = json.encodeToString(nextFolders)
             prefs[keyShortcuts] = json.encodeToString(nextShortcuts)
             prefs[keySettings] = json.encodeToString(
-                curSettings.copy(homeTileOrder = nextOrder, settingsSchemaVersion = 3)
+                curSettings.copy(homeTileOrder = nextOrder, settingsSchemaVersion = 6)
             )
         }
     }
@@ -494,7 +502,7 @@ class RufoxPreferencesRepository(private val context: Context) {
         context.rufoxDataStore.edit { prefs ->
             if (selection.includeSettings) {
                 payload.settings?.let { incoming ->
-                    prefs[keySettings] = json.encodeToString(migrateSettings(incoming).copy(settingsSchemaVersion = 3))
+                    prefs[keySettings] = json.encodeToString(migrateSettings(incoming).copy(settingsSchemaVersion = 6))
                 }
             }
             if (selection.includeContainers && payload.containers.isNotEmpty()) {

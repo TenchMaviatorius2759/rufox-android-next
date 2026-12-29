@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -277,15 +278,40 @@ fun RufoxFaviconIcon(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var bitmap by remember(url) { mutableStateOf(RufoxFaviconLoader.getCached(url)) }
+    val host = remember(url) { RufoxUrlResolver.extractHost(url) }
+    val isBlankOrInternal = remember(url, host) {
+        url.isBlank() || url == "about:blank" || (host.isEmpty() && url.startsWith("about:"))
+    }
+    var bitmap by remember { mutableStateOf(RufoxFaviconLoader.getCached(url)) }
+    var loadedHost by remember { mutableStateOf(if (bitmap != null) host else "") }
 
-    LaunchedEffect(url) {
-        if (bitmap == null) {
-            bitmap = RufoxFaviconLoader.loadForUrl(context, url)
+    LaunchedEffect(host) {
+        if (host.isEmpty()) return@LaunchedEffect
+        val cached = RufoxFaviconLoader.getCached(url)
+        if (cached != null) {
+            bitmap = cached
+            loadedHost = host
+            return@LaunchedEffect
+        }
+        if (loadedHost != host) {
+            bitmap = null
+        }
+        val fetched = RufoxFaviconLoader.loadForUrl(context, url)
+        if (fetched != null) {
+            bitmap = fetched
+            loadedHost = host
         }
     }
 
-    val loaded = bitmap
+    val loaded = if (host.isNotEmpty() && loadedHost == host) bitmap else if (isBlankOrInternal) bitmap else null
+    val safeFallback = remember(fallbackText, isBlankOrInternal) {
+        val cleaned = fallbackText.trim()
+        if (isBlankOrInternal || cleaned.equals("about:blank", ignoreCase = true) || cleaned.equals("ab", ignoreCase = true)) {
+            ""
+        } else {
+            cleaned.take(2).uppercase()
+        }
+    }
     Box(
         modifier = modifier
             .size(size)
@@ -300,12 +326,19 @@ fun RufoxFaviconIcon(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
-        } else {
+        } else if (safeFallback.isNotEmpty()) {
             Text(
-                text = fallbackText.take(2).uppercase(),
+                text = safeFallback,
                 fontSize = if (size <= 22.dp) 8.sp else 13.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color.White
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Rounded.Public,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size((size.value * 0.64f).dp)
             )
         }
     }

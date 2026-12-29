@@ -611,6 +611,23 @@ fun RufoxAppRoot(
         onUpdateSecureScreen(effectivePrivate && stored.settings.blockIncognitoScreenshots)
     }
 
+    var hadPrivateTabs by remember { mutableStateOf(false) }
+    val privateTabCount = remember(engineState.tabs) { engineState.tabs.count { it.isPrivate } }
+    LaunchedEffect(privateTabCount) {
+        if (privateTabCount > 0) {
+            hadPrivateTabs = true
+        } else if (hadPrivateTabs) {
+            hadPrivateTabs = false
+            if (activeTabsPage == TabsPage.INCOGNITO) {
+                activeTabsPage = TabsPage.NORMAL
+            }
+            if (homeIsPrivate) {
+                homeIsPrivate = false
+                homeContainerId = null
+            }
+        }
+    }
+
     LaunchedEffect(stored.isLoaded) {
         if (stored.isLoaded && stored.downloads.isNotEmpty()) {
             downloadManager.pruneMissingFiles(stored.downloads)
@@ -1161,7 +1178,7 @@ fun RufoxAppRoot(
     BackHandler(
         enabled = !canPredictiveBackSettings && (
             hasBlockingOverlay ||
-                (currentRoute == AppRoute.Browser && activeTab?.canGoBack == true) ||
+                (currentRoute == AppRoute.Browser && activeTab != null) ||
                 backStack.size > 1
             )
     ) {
@@ -1187,7 +1204,30 @@ fun RufoxAppRoot(
             siteInfoOpen -> siteInfoOpen = false
             contextMenuData != null -> onClearContextMenu()
             containerPickerUrl != null -> containerPickerUrl = null
-            currentRoute == AppRoute.Browser && tabController.goBack() -> Unit
+            currentRoute == AppRoute.Browser && activeTab != null -> {
+                if (!tabController.goBack()) {
+                    val closing = activeTab
+                    RufoxTabThumbnailCache.remove(closing.id)
+                    val emptied = tabController.closeTab(closing.id)
+                    val nextTab = tabController.state.value.activeTab
+                    if (emptied) {
+                        pendingHomeGroupId = null
+                        homeIsPrivate = false
+                        homeContainerId = null
+                        if (closing.isPrivate) {
+                            activeTabsPage = TabsPage.NORMAL
+                        }
+                        if (!(closing.isPrivate && nextTab != null)) {
+                            resetToHome()
+                        }
+                    } else if (nextTab == null) {
+                        pendingHomeGroupId = null
+                        homeIsPrivate = false
+                        homeContainerId = null
+                        resetToHome()
+                    }
+                }
+            }
             else -> navigateBack()
         }
     }
@@ -1344,13 +1384,18 @@ fun RufoxAppRoot(
                     },
                     onCloseGroupTab = { tid ->
                         RufoxTabThumbnailCache.remove(tid)
+                        val closingTab = engineState.tabs.firstOrNull { it.id == tid }
                         val closingActive = tid == engineState.activeTabId
                         val emptied = tabController.closeTab(tid)
                         if (closingActive && emptied) {
                             pendingHomeGroupId = null
                             homeIsPrivate = false
                             homeContainerId = null
-                            navigate(AppRoute.Home)
+                            if (closingTab?.isPrivate == true && tabController.state.value.activeTab != null) {
+                                activeTabsPage = TabsPage.NORMAL
+                            } else {
+                                resetToHome()
+                            }
                         }
                     },
                     onAddTabToActiveGroup = {
@@ -2431,6 +2476,7 @@ fun RufoxAppRoot(
                 },
                 onCloseTab = { tid ->
                     RufoxTabThumbnailCache.remove(tid)
+                    val closingTab = engineState.tabs.firstOrNull { it.id == tid }
                     val closingActive = tid == engineState.activeTabId
                     val emptied = tabController.closeTab(tid)
                     if (closingActive && emptied) {
@@ -2438,18 +2484,28 @@ fun RufoxAppRoot(
                         pendingHomeGroupId = null
                         homeIsPrivate = false
                         homeContainerId = null
-                        navigate(AppRoute.Home)
+                        if (closingTab?.isPrivate == true && tabController.state.value.activeTab != null) {
+                            activeTabsPage = TabsPage.NORMAL
+                        } else {
+                            resetToHome()
+                        }
                     }
                 },
                 onCloseTabs = { ids ->
                     ids.forEach { RufoxTabThumbnailCache.remove(it) }
+                    val allPrivate = ids.isNotEmpty() && ids.all { id -> engineState.tabs.firstOrNull { it.id == id }?.isPrivate == true }
                     val emptied = tabController.closeTabs(ids)
-                    if (emptied || tabController.state.value.activeTab == null) {
+                    val remainingActive = tabController.state.value.activeTab
+                    if (emptied || remainingActive == null) {
                         activeGroupMenuOpen = false
                         pendingHomeGroupId = null
                         homeIsPrivate = false
                         homeContainerId = null
-                        navigate(AppRoute.Home)
+                        if (allPrivate && remainingActive != null) {
+                            activeTabsPage = TabsPage.NORMAL
+                        } else {
+                            resetToHome()
+                        }
                     }
                 },
                 onAddTabInGroup = { gid ->
@@ -3431,10 +3487,15 @@ fun RufoxAppRoot(
                 val current = activeTab
                 if (current != null) {
                     val emptied = tabController.closeTab(current.id)
-                    if (emptied || engineState.tabs.size <= 1) {
+                    val remainingActive = tabController.state.value.activeTab
+                    if (emptied || remainingActive == null) {
                         homeIsPrivate = false
                         homeContainerId = null
-                        navigate(AppRoute.Home)
+                        if (current.isPrivate && remainingActive != null) {
+                            activeTabsPage = TabsPage.NORMAL
+                        } else {
+                            resetToHome()
+                        }
                     }
                 }
             },

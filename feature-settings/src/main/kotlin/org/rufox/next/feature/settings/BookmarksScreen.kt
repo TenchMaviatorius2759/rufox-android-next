@@ -53,6 +53,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,12 +63,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -976,7 +981,13 @@ fun BookmarksScreen(
     }
 
     editingFolder?.let { folder ->
-        var nameInput by remember(folder.id) { mutableStateOf(folder.name) }
+        var nameInput by remember(folder.id) {
+            mutableStateOf(TextFieldValue(folder.name, TextRange(0, folder.name.length)))
+        }
+        val focusRequester = remember(folder.id) { FocusRequester() }
+        LaunchedEffect(folder.id) {
+            runCatching { focusRequester.requestFocus() }
+        }
         var parentChoice by remember(folder.id) { mutableStateOf(folder.parentId) }
         val excluded = remember(folders, folder.id) { collectSubtreeFolderIds(listOf(folder.id)) }
         val treeRows = remember(folders, excluded) { buildFolderTreeRows(folders, excluded) }
@@ -997,7 +1008,9 @@ fun BookmarksScreen(
                         onValueChange = { nameInput = it },
                         label = { Text("Название папки") },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester)
                     )
                     if (treeRows.isNotEmpty() || folder.parentId != null) {
                         RufoxSectionLabel(text = "Расположение", muted = true)
@@ -1018,7 +1031,7 @@ fun BookmarksScreen(
             },
             confirmButton = {
                 RufoxPillButton(text = "Сохранить") {
-                    val clean = nameInput.trim()
+                    val clean = nameInput.text.trim()
                     if (clean.isNotBlank()) {
                         if (clean != folder.name) {
                             onRenameFolder(folder.id, clean)

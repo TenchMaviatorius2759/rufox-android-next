@@ -1019,7 +1019,8 @@ class RufoxTabController(
         allRemaining: List<RufoxTab>
     ): String? {
         if (samePartitionRemaining.isEmpty()) {
-            return allRemaining.lastOrNull()?.id
+            return allRemaining.lastOrNull { !it.isPrivate && it.contextId == null }?.id
+                ?: allRemaining.lastOrNull()?.id
         }
         val sameGroupId = closed.groupId
         if (sameGroupId != null) {
@@ -1126,9 +1127,15 @@ class RufoxTabController(
             contextId = target.contextId
         )
         _state.update { stateNow ->
-            val nextTabs = stateNow.tabs.map { tab ->
-                if (tab.id == target.id || tab.id == dragged.id) tab.copy(groupId = group.id) else tab
+            val draggedTab = stateNow.tabs.firstOrNull { it.id == dragged.id } ?: return@update stateNow
+            val withoutDragged = stateNow.tabs.filterNot { it.id == dragged.id }.map { tab ->
+                if (tab.id == target.id) tab.copy(groupId = group.id) else tab
             }
+            val targetIdx = withoutDragged.indexOfFirst { it.id == target.id }
+            val nextTabs = ArrayList<RufoxTab>(withoutDragged.size + 1)
+            nextTabs.addAll(withoutDragged)
+            val insertAt = if (targetIdx >= 0) targetIdx + 1 else nextTabs.size
+            nextTabs.add(insertAt, draggedTab.copy(groupId = group.id))
             stateNow.copy(
                 tabs = nextTabs,
                 groups = TabPartitionLogic.pruneEmptyGroups(nextTabs, stateNow.groups + group)
@@ -1205,16 +1212,21 @@ class RufoxTabController(
 
     fun addTabToGroup(tabId: String, groupId: String?) {
         _state.update { cur ->
-            val targetGroup = groupId?.let { gid -> cur.groups.firstOrNull { it.id == gid } }
-            val updatedTabs = cur.tabs.map { tab ->
-                if (tab.id != tabId) {
-                    tab
-                } else if (groupId == null) {
-                    tab.copy(groupId = null)
-                } else if (targetGroup != null && targetGroup.isPrivate == tab.isPrivate && targetGroup.contextId == tab.contextId) {
-                    tab.copy(groupId = groupId)
+            val moving = cur.tabs.firstOrNull { it.id == tabId } ?: return@update cur
+            val updatedTabs = if (groupId == null) {
+                cur.tabs.map { tab -> if (tab.id == tabId) tab.copy(groupId = null) else tab }
+            } else {
+                val targetGroup = cur.groups.firstOrNull { it.id == groupId }
+                if (targetGroup == null || targetGroup.isPrivate != moving.isPrivate || targetGroup.contextId != moving.contextId) {
+                    cur.tabs
                 } else {
-                    tab
+                    val withoutMoving = cur.tabs.filterNot { it.id == tabId }
+                    val lastInGroupIdx = withoutMoving.indexOfLast { it.groupId == groupId }
+                    val nextList = ArrayList<RufoxTab>(withoutMoving.size + 1)
+                    nextList.addAll(withoutMoving)
+                    val insertAt = if (lastInGroupIdx >= 0) lastInGroupIdx + 1 else nextList.size
+                    nextList.add(insertAt, moving.copy(groupId = groupId))
+                    nextList
                 }
             }
             cur.copy(tabs = updatedTabs, groups = TabPartitionLogic.pruneEmptyGroups(updatedTabs, cur.groups))

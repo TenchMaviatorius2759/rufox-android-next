@@ -475,7 +475,8 @@ fun RufoxExpandableSearchBar(
     hapticsEnabled: Boolean,
     onExpandedChange: (Boolean) -> Unit,
     onQueryChange: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    middleAction: (@Composable () -> Unit)? = null
 ) {
     AnimatedContent(
         targetState = expanded,
@@ -549,6 +550,9 @@ fun RufoxExpandableSearchBar(
                                 .focusRequester(focusRequester)
                         )
                     }
+                }
+                if (middleAction != null) {
+                    middleAction()
                 }
                 RufoxCircleButton(
                     icon = Icons.Rounded.Close,

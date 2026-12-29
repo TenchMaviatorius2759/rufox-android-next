@@ -62,6 +62,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -638,66 +639,75 @@ private fun BrowserTabGroupStrip(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 groupTabs.forEach { tab ->
-                    val isSelected = tab.id == activeTabId
-                    val pillInteraction = remember { MutableInteractionSource() }
-                    val fallbackChars = remember(tab.url, tab.title) {
-                        val host = RufoxUrlResolver.extractHost(tab.url).removePrefix("www.")
-                        (host.ifBlank { tab.title }).take(2)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(42.dp)
-                            .rufoxPressScale(pillInteraction, pressedScale = 0.92f),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        val baseCircle = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                        val circleMod = if (isSelected) {
-                            baseCircle.border(2.dp, groupRingColor, CircleShape)
-                        } else {
-                            baseCircle
+                    key(tab.id) {
+                        val isSelected = tab.id == activeTabId
+                        val pillInteraction = remember { MutableInteractionSource() }
+                        var stableUrl by remember(tab.id) { mutableStateOf(tab.url) }
+                        if (tab.url.isNotBlank() && tab.url != "about:blank") {
+                            stableUrl = tab.url
+                        }
+                        val fallbackChars = remember(stableUrl, tab.title) {
+                            val host = RufoxUrlResolver.extractHost(stableUrl).removePrefix("www.")
+                            val cleanTitle = tab.title.takeUnless {
+                                it.isBlank() || it.equals("about:blank", ignoreCase = true)
+                            }.orEmpty()
+                            (host.ifBlank { cleanTitle }).take(2)
                         }
                         Box(
-                            modifier = circleMod.clickable(
-                                interactionSource = pillInteraction,
-                                indication = null
-                            ) {
-                                RufoxHaptics.tap(view, hapticsEnabled)
-                                if (!isSelected) {
-                                    onSelectTab(tab.id)
-                                }
-                            },
+                            modifier = Modifier
+                                .size(42.dp)
+                                .rufoxPressScale(pillInteraction, pressedScale = 0.92f),
                             contentAlignment = Alignment.Center
                         ) {
-                            RufoxFaviconIcon(
-                                url = tab.url,
-                                fallbackText = fallbackChars,
-                                fallbackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                size = 22.dp,
-                                cornerRadius = 11.dp
-                            )
-                        }
-                        if (isSelected) {
+                            val baseCircle = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            val circleMod = if (isSelected) {
+                                baseCircle.border(2.dp, groupRingColor, CircleShape)
+                            } else {
+                                baseCircle
+                            }
                             Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .size(18.dp)
-                                    .clip(CircleShape)
-                                    .background(activeBadgeBg)
-                                    .clickable {
-                                        RufoxHaptics.confirm(view, hapticsEnabled)
-                                        onCloseTab(tab.id)
-                                    },
+                                modifier = circleMod.clickable(
+                                    interactionSource = pillInteraction,
+                                    indication = null
+                                ) {
+                                    RufoxHaptics.tap(view, hapticsEnabled)
+                                    if (!isSelected) {
+                                        onSelectTab(tab.id)
+                                    }
+                                },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Закрыть вкладку",
-                                    tint = activeBadgeFg,
-                                    modifier = Modifier.size(12.dp)
+                                RufoxFaviconIcon(
+                                    url = stableUrl,
+                                    fallbackText = fallbackChars,
+                                    fallbackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    size = 22.dp,
+                                    cornerRadius = 11.dp
                                 )
+                            }
+                            if (isSelected) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(18.dp)
+                                        .clip(CircleShape)
+                                        .background(activeBadgeBg)
+                                        .clickable {
+                                            RufoxHaptics.confirm(view, hapticsEnabled)
+                                            onCloseTab(tab.id)
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Закрыть вкладку",
+                                        tint = activeBadgeFg,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
                             }
                         }
                     }

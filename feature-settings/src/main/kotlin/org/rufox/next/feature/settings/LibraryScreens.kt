@@ -12,6 +12,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,12 +20,11 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -52,16 +52,20 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -176,6 +180,7 @@ private fun formatLibraryTime(epochMs: Long): String {
     return SimpleDateFormat("HH:mm", Locale.forLanguageTag("ru")).format(Date(epochMs))
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryScreen(
     history: List<RufoxHistoryItem>,
@@ -196,6 +201,7 @@ fun HistoryScreen(
     var searchExpanded by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var showClearDialog by remember { mutableStateOf(false) }
+    var showFilterSheet by remember { mutableStateOf(false) }
     var selectedRange by remember { mutableStateOf(HistoryClearRange.ALL_TIME) }
     var selectedDayKey by remember { mutableStateOf<Long?>(null) }
     var selectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -281,31 +287,6 @@ fun HistoryScreen(
         if (!statusMessage.isNullOrBlank()) {
             Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                 RufoxStatusPill(text = statusMessage, tone = StatusTone.OK)
-            }
-        }
-
-        if (availableDays.size > 1 && !inSelectionMode) {
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                item(key = "hist_day_all") {
-                    LibraryFilterChip(
-                        label = "Все даты",
-                        selected = selectedDayKey == null,
-                        hapticsEnabled = hapticsEnabled,
-                        onClick = { selectedDayKey = null }
-                    )
-                }
-                items(availableDays, key = { "hist_day_${it.first}" }) { (dayKey, label) ->
-                    LibraryFilterChip(
-                        label = label,
-                        selected = selectedDayKey == dayKey,
-                        hapticsEnabled = hapticsEnabled,
-                        onClick = { selectedDayKey = if (selectedDayKey == dayKey) null else dayKey }
-                    )
-                }
             }
         }
 
@@ -573,6 +554,7 @@ fun HistoryScreen(
                         )
                     }
                 } else {
+                    val hasHistoryFilter = selectedDayKey != null
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -586,10 +568,30 @@ fun HistoryScreen(
                                 hapticsEnabled = hapticsEnabled,
                                 onExpandedChange = { searchExpanded = it },
                                 onQueryChange = { query = it },
+                                middleAction = {
+                                    RufoxCircleButton(
+                                        icon = Icons.Rounded.Tune,
+                                        contentDescription = "Фильтр по дате",
+                                        containerColor = if (hasHistoryFilter) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                                        contentColor = if (hasHistoryFilter) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                        hapticsEnabled = hapticsEnabled,
+                                        onClick = { showFilterSheet = true }
+                                    )
+                                },
                                 modifier = Modifier.weight(1f)
                             )
                         } else {
                             Spacer(Modifier.weight(1f))
+                            if (availableDays.size > 1 || hasHistoryFilter) {
+                                RufoxCircleButton(
+                                    icon = Icons.Rounded.Tune,
+                                    contentDescription = "Фильтр по дате",
+                                    containerColor = if (hasHistoryFilter) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                                    contentColor = if (hasHistoryFilter) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                    hapticsEnabled = hapticsEnabled,
+                                    onClick = { showFilterSheet = true }
+                                )
+                            }
                             RufoxExpandableSearchBar(
                                 expanded = false,
                                 query = query,
@@ -598,19 +600,83 @@ fun HistoryScreen(
                                 onExpandedChange = { searchExpanded = it },
                                 onQueryChange = { query = it }
                             )
-                        }
-                        if (history.isNotEmpty()) {
-                            RufoxCircleButton(
-                                icon = Icons.Rounded.DeleteOutline,
-                                contentDescription = "Очистить историю",
-                                containerColor = ext.dangerSoft,
-                                contentColor = ext.danger,
-                                hapticsEnabled = hapticsEnabled,
-                                onClick = { showClearDialog = true }
-                            )
+                            if (history.isNotEmpty()) {
+                                RufoxCircleButton(
+                                    icon = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Очистить историю",
+                                    containerColor = ext.dangerSoft,
+                                    contentColor = ext.danger,
+                                    hapticsEnabled = hapticsEnabled,
+                                    onClick = { showClearDialog = true }
+                                )
+                            }
                         }
                     }
                 }
+            }
+        }
+    }
+
+    if (showFilterSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showFilterSheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = RufoxShapes.SheetCompact
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Фильтр истории",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (selectedDayKey != null) {
+                        RufoxPillButton(text = "Сбросить", primary = false) {
+                            selectedDayKey = null
+                            showFilterSheet = false
+                        }
+                    }
+                }
+                RufoxSectionLabel(text = "Дата", muted = true)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    LibraryFilterChip(
+                        label = "Все даты",
+                        selected = selectedDayKey == null,
+                        hapticsEnabled = hapticsEnabled,
+                        onClick = {
+                            selectedDayKey = null
+                            showFilterSheet = false
+                        }
+                    )
+                    availableDays.forEach { (dayKey, label) ->
+                        LibraryFilterChip(
+                            label = label,
+                            selected = selectedDayKey == dayKey,
+                            hapticsEnabled = hapticsEnabled,
+                            onClick = {
+                                selectedDayKey = if (selectedDayKey == dayKey) null else dayKey
+                                showFilterSheet = false
+                            }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
             }
         }
     }
@@ -687,6 +753,7 @@ fun HistoryScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DownloadsScreen(
     downloads: List<RufoxDownloadItem>,
@@ -712,6 +779,7 @@ fun DownloadsScreen(
     var searchExpanded by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var showClearDialog by remember { mutableStateOf(false) }
+    var showFilterSheet by remember { mutableStateOf(false) }
     var selectedCategory by remember { mutableStateOf(DownloadFileCategory.ALL) }
     var selectedDayKey by remember { mutableStateOf<Long?>(null) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -803,49 +871,6 @@ fun DownloadsScreen(
         if (!statusMessage.isNullOrBlank()) {
             Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                 RufoxStatusPill(text = statusMessage, tone = StatusTone.OK)
-            }
-        }
-
-        if (downloads.isNotEmpty() && !inSelectionMode) {
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                items(DownloadFileCategory.entries, key = { "dl_cat_${it.name}" }) { cat ->
-                    val count = if (cat == DownloadFileCategory.ALL) downloads.size else (categoryCounts[cat] ?: 0)
-                    val label = if (cat == DownloadFileCategory.ALL || count == 0) cat.label else "${cat.label} · $count"
-                    LibraryFilterChip(
-                        label = label,
-                        selected = selectedCategory == cat,
-                        hapticsEnabled = hapticsEnabled,
-                        onClick = { selectedCategory = cat }
-                    )
-                }
-            }
-            if (availableDays.size > 1) {
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    item(key = "dl_day_all") {
-                        LibraryFilterChip(
-                            label = "Все даты",
-                            selected = selectedDayKey == null,
-                            hapticsEnabled = hapticsEnabled,
-                            onClick = { selectedDayKey = null }
-                        )
-                    }
-                    items(availableDays, key = { "dl_day_${it.first}" }) { (dayKey, label) ->
-                        LibraryFilterChip(
-                            label = label,
-                            selected = selectedDayKey == dayKey,
-                            hapticsEnabled = hapticsEnabled,
-                            onClick = { selectedDayKey = if (selectedDayKey == dayKey) null else dayKey }
-                        )
-                    }
-                }
             }
         }
 
@@ -1231,6 +1256,7 @@ fun DownloadsScreen(
                         )
                     }
                 } else {
+                    val hasDownloadsFilter = selectedCategory != DownloadFileCategory.ALL || selectedDayKey != null
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1244,10 +1270,30 @@ fun DownloadsScreen(
                                 hapticsEnabled = hapticsEnabled,
                                 onExpandedChange = { searchExpanded = it },
                                 onQueryChange = { query = it },
+                                middleAction = {
+                                    RufoxCircleButton(
+                                        icon = Icons.Rounded.Tune,
+                                        contentDescription = "Фильтры загрузок",
+                                        containerColor = if (hasDownloadsFilter) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                                        contentColor = if (hasDownloadsFilter) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                        hapticsEnabled = hapticsEnabled,
+                                        onClick = { showFilterSheet = true }
+                                    )
+                                },
                                 modifier = Modifier.weight(1f)
                             )
                         } else {
                             Spacer(Modifier.weight(1f))
+                            if (downloads.isNotEmpty() || hasDownloadsFilter) {
+                                RufoxCircleButton(
+                                    icon = Icons.Rounded.Tune,
+                                    contentDescription = "Фильтры загрузок",
+                                    containerColor = if (hasDownloadsFilter) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                                    contentColor = if (hasDownloadsFilter) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                    hapticsEnabled = hapticsEnabled,
+                                    onClick = { showFilterSheet = true }
+                                )
+                            }
                             RufoxExpandableSearchBar(
                                 expanded = false,
                                 query = query,
@@ -1262,19 +1308,99 @@ fun DownloadsScreen(
                                 hapticsEnabled = hapticsEnabled,
                                 onClick = onOpenDownloadSettings
                             )
+                            if (downloads.any { it.status != DownloadStatus.IN_PROGRESS && it.status != DownloadStatus.PAUSED }) {
+                                RufoxCircleButton(
+                                    icon = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Очистить список загрузок",
+                                    containerColor = ext.dangerSoft,
+                                    contentColor = ext.danger,
+                                    hapticsEnabled = hapticsEnabled,
+                                    onClick = { showClearDialog = true }
+                                )
+                            }
                         }
-                        if (downloads.any { it.status != DownloadStatus.IN_PROGRESS && it.status != DownloadStatus.PAUSED }) {
-                            RufoxCircleButton(
-                                icon = Icons.Rounded.DeleteOutline,
-                                contentDescription = "Очистить список загрузок",
-                                containerColor = ext.dangerSoft,
-                                contentColor = ext.danger,
+                    }
+                }
+            }
+        }
+    }
+
+    if (showFilterSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val hasAnyFilter = selectedCategory != DownloadFileCategory.ALL || selectedDayKey != null
+        ModalBottomSheet(
+            onDismissRequest = { showFilterSheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = RufoxShapes.SheetCompact
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Фильтр загрузок",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (hasAnyFilter) {
+                        RufoxPillButton(text = "Сбросить", primary = false) {
+                            selectedCategory = DownloadFileCategory.ALL
+                            selectedDayKey = null
+                            showFilterSheet = false
+                        }
+                    }
+                }
+                RufoxSectionLabel(text = "Тип файлов", muted = true)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    DownloadFileCategory.entries.forEach { cat ->
+                        val count = if (cat == DownloadFileCategory.ALL) downloads.size else (categoryCounts[cat] ?: 0)
+                        val label = if (cat == DownloadFileCategory.ALL || count == 0) cat.label else "${cat.label} · $count"
+                        LibraryFilterChip(
+                            label = label,
+                            selected = selectedCategory == cat,
+                            hapticsEnabled = hapticsEnabled,
+                            onClick = { selectedCategory = cat }
+                        )
+                    }
+                }
+                if (availableDays.size > 1) {
+                    RufoxSectionLabel(text = "Дата", muted = true)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        LibraryFilterChip(
+                            label = "Все даты",
+                            selected = selectedDayKey == null,
+                            hapticsEnabled = hapticsEnabled,
+                            onClick = { selectedDayKey = null }
+                        )
+                        availableDays.forEach { (dayKey, label) ->
+                            LibraryFilterChip(
+                                label = label,
+                                selected = selectedDayKey == dayKey,
                                 hapticsEnabled = hapticsEnabled,
-                                onClick = { showClearDialog = true }
+                                onClick = { selectedDayKey = if (selectedDayKey == dayKey) null else dayKey }
                             )
                         }
                     }
                 }
+                Spacer(Modifier.height(6.dp))
             }
         }
     }

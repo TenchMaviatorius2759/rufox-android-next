@@ -113,6 +113,14 @@ object RufoxDefaults {
             searchTemplate = "https://www.startpage.com/sp/search?query={query}",
             enabled = true,
             isBuiltIn = true
+        ),
+        SearchEngineConfig(
+            id = "perplexity",
+            name = "Perplexity",
+            shortLabel = "P",
+            searchTemplate = "https://www.perplexity.ai/search?q={query}",
+            enabled = true,
+            isBuiltIn = true
         )
     )
 

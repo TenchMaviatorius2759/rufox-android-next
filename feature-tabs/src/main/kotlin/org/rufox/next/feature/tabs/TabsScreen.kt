@@ -104,8 +104,10 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -678,7 +680,13 @@ fun TabsScreen(
     }
 
     renamingGroup?.let { target ->
-        var text by remember(target.id) { mutableStateOf(target.title) }
+        var textValue by remember(target.id) {
+            mutableStateOf(TextFieldValue(target.title, TextRange(0, target.title.length)))
+        }
+        val renameFocusRequester = remember(target.id) { FocusRequester() }
+        LaunchedEffect(target.id) {
+            runCatching { renameFocusRequester.requestFocus() }
+        }
         AlertDialog(
             onDismissRequest = { renamingGroup = null },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -686,16 +694,18 @@ fun TabsScreen(
             title = { Text("Изменить название группы", style = MaterialTheme.typography.titleMedium) },
             text = {
                 OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
+                    value = textValue,
+                    onValueChange = { textValue = it },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(renameFocusRequester)
                 )
             },
             dismissButton = { RufoxPillButton(text = "Отмена", primary = false) { renamingGroup = null } },
             confirmButton = {
                 RufoxPillButton(text = "Сохранить") {
-                    onRenameGroup(target.id, text)
+                    onRenameGroup(target.id, textValue.text)
                     renamingGroup = null
                 }
             }
@@ -728,7 +738,10 @@ fun RufoxTabGroupDialog(
     val thumbRev by RufoxTabThumbnailCache.revision.collectAsState()
 
     var editingTitle by remember(group?.id, visible) { mutableStateOf(false) }
-    var titleDraft by remember(group?.id, group?.title) { mutableStateOf(group?.title.orEmpty()) }
+    var titleDraft by remember(group?.id, group?.title) {
+        val initial = group?.title.orEmpty()
+        mutableStateOf(TextFieldValue(initial, TextRange(0, initial.length)))
+    }
     var showColorPicker by remember(group?.id, visible) { mutableStateOf(false) }
     var overflowOpen by remember(group?.id, visible) { mutableStateOf(false) }
     var selectionMode by remember(group?.id, visible) { mutableStateOf(false) }
@@ -747,6 +760,8 @@ fun RufoxTabGroupDialog(
 
     LaunchedEffect(editingTitle) {
         if (editingTitle) {
+            val curText = group?.title.orEmpty()
+            titleDraft = TextFieldValue(curText, TextRange(0, curText.length))
             runCatching { titleFocusRequester.requestFocus() }
         }
     }
@@ -772,11 +787,11 @@ fun RufoxTabGroupDialog(
         val draggedTab = draggingTabId?.let { id -> groupTabs.firstOrNull { it.id == id } }
 
         fun commitTitle() {
-            val cleaned = titleDraft.trim()
+            val cleaned = titleDraft.text.trim()
             if (cleaned.isNotEmpty() && cleaned != currentGroup.title) {
                 onRenameGroup(currentGroup.id, cleaned)
             } else {
-                titleDraft = currentGroup.title
+                titleDraft = TextFieldValue(currentGroup.title, TextRange(0, currentGroup.title.length))
             }
             editingTitle = false
         }

@@ -381,7 +381,7 @@ data class MinistryCertConfig(
 
 @Serializable
 data class BrowserSettings(
-    val settingsSchemaVersion: Int = 5,
+    val settingsSchemaVersion: Int = 6,
     val themeMode: ThemeMode = ThemeMode.DARK,
     val darkSitesEnabled: Boolean = true,
     val backgroundMediaPlayback: Boolean = true,

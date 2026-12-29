@@ -240,57 +240,6 @@ fun RufoxMenuBottomSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         SiteInlineIconChip(
-                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Назад",
-                            active = false,
-                            enabled = activeTab.canGoBack,
-                            onClick = {
-                                RufoxHaptics.tap(view, hapticsEnabled)
-                                onDismiss()
-                                onGoBack()
-                            },
-                            onLongClick = {
-                                RufoxHaptics.longPress(view, hapticsEnabled)
-                                onDismiss()
-                                onLongPressBack()
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        SiteInlineIconChip(
-                            icon = Icons.AutoMirrored.Rounded.ArrowForward,
-                            contentDescription = "Вперёд",
-                            active = false,
-                            enabled = activeTab.canGoForward,
-                            onClick = {
-                                RufoxHaptics.tap(view, hapticsEnabled)
-                                onDismiss()
-                                onGoForward()
-                            },
-                            onLongClick = {
-                                RufoxHaptics.longPress(view, hapticsEnabled)
-                                onDismiss()
-                                onLongPressForward()
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        SiteInlineIconChip(
-                            icon = if (activeTab.isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
-                            contentDescription = if (activeTab.isLoading) "Остановить" else "Обновить",
-                            active = activeTab.isLoading,
-                            onClick = {
-                                RufoxHaptics.tap(view, hapticsEnabled)
-                                onDismiss()
-                                onReloadOrStop()
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        SiteInlineIconChip(
                             icon = Icons.Rounded.ContentCopy,
                             contentDescription = if (urlCopied) "Скопировано" else "Копировать",
                             active = false,
@@ -490,6 +439,59 @@ fun RufoxMenuBottomSheet(
                     onOpenSettings()
                 }
             )
+
+            if (!isHomeScreen && activeTab != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MenuToolIconTile(
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Назад",
+                        active = false,
+                        enabled = activeTab.canGoBack,
+                        onClick = {
+                            RufoxHaptics.tap(view, hapticsEnabled)
+                            onDismiss()
+                            onGoBack()
+                        },
+                        onLongClick = {
+                            RufoxHaptics.longPress(view, hapticsEnabled)
+                            onDismiss()
+                            onLongPressBack()
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    MenuToolIconTile(
+                        icon = Icons.AutoMirrored.Rounded.ArrowForward,
+                        contentDescription = "Вперёд",
+                        active = false,
+                        enabled = activeTab.canGoForward,
+                        onClick = {
+                            RufoxHaptics.tap(view, hapticsEnabled)
+                            onDismiss()
+                            onGoForward()
+                        },
+                        onLongClick = {
+                            RufoxHaptics.longPress(view, hapticsEnabled)
+                            onDismiss()
+                            onLongPressForward()
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    MenuToolIconTile(
+                        icon = if (activeTab.isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                        contentDescription = if (activeTab.isLoading) "Остановить" else "Обновить",
+                        active = activeTab.isLoading,
+                        onClick = {
+                            RufoxHaptics.tap(view, hapticsEnabled)
+                            onDismiss()
+                            onReloadOrStop()
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
         }
     }
 }
@@ -1347,21 +1349,22 @@ private fun MenuToolIconTile(
     icon: ImageVector,
     contentDescription: String,
     active: Boolean,
+    enabled: Boolean = true,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val ext = LocalRufoxColors.current
     val interactionSource = remember { MutableInteractionSource() }
-    val clickMod = if (onLongClick != null) {
-        Modifier.combinedClickable(
+    val clickMod = when {
+        !enabled -> Modifier
+        onLongClick != null -> Modifier.combinedClickable(
             interactionSource = interactionSource,
             indication = null,
             onClick = onClick,
             onLongClick = onLongClick
         )
-    } else {
-        Modifier.clickable(
+        else -> Modifier.clickable(
             interactionSource = interactionSource,
             indication = null,
             onClick = onClick
@@ -1370,7 +1373,7 @@ private fun MenuToolIconTile(
     Box(
         modifier = modifier
             .height(54.dp)
-            .rufoxPressScale(interactionSource, pressedScale = 0.95f)
+            .then(if (enabled) Modifier.rufoxPressScale(interactionSource, pressedScale = 0.95f) else Modifier)
             .clip(RufoxShapes.Tile)
             .background(if (active) ext.primarySoft else MaterialTheme.colorScheme.surfaceContainer)
             .then(clickMod),
@@ -1379,7 +1382,11 @@ private fun MenuToolIconTile(
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            tint = when {
+                !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.36f)
+                active -> MaterialTheme.colorScheme.primary
+                else -> MaterialTheme.colorScheme.onSurface
+            },
             modifier = Modifier.size(22.dp)
         )
     }

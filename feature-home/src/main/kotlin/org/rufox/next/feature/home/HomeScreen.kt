@@ -1303,7 +1303,13 @@ fun HomeScreen(
     }
 
     editingFolder?.let { folder ->
-        var nameInput by remember(folder.id) { mutableStateOf(folder.name) }
+        var nameInput by remember(folder.id) {
+            mutableStateOf(TextFieldValue(folder.name, TextRange(0, folder.name.length)))
+        }
+        val focusRequester = remember(folder.id) { FocusRequester() }
+        LaunchedEffect(folder.id) {
+            runCatching { focusRequester.requestFocus() }
+        }
         AlertDialog(
             onDismissRequest = { editingFolder = null },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1315,7 +1321,9 @@ fun HomeScreen(
                     onValueChange = { nameInput = it },
                     label = { Text("Название папки") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester)
                 )
             },
             dismissButton = {
@@ -1326,8 +1334,8 @@ fun HomeScreen(
             },
             confirmButton = {
                 RufoxPillButton(text = "Сохранить") {
-                    if (nameInput.isNotBlank()) {
-                        onRenameFolder(folder.id, nameInput.trim())
+                    if (nameInput.text.isNotBlank()) {
+                        onRenameFolder(folder.id, nameInput.text.trim())
                         editingFolder = null
                     }
                 }
