@@ -44,7 +44,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -576,24 +575,6 @@ fun Modifier.rufoxPressScale(
         scaleX = scale
         scaleY = scale
     }
-}
-
-fun Modifier.rufoxFadeAbove(
-    color: Color,
-    height: Dp = 24.dp,
-    alpha: Float = 0.85f
-): Modifier = drawBehind {
-    if (alpha <= 0.01f) return@drawBehind
-    val bandHeight = height.toPx()
-    drawRect(
-        brush = Brush.verticalGradient(
-            colors = listOf(Color.Transparent, color.copy(alpha = alpha)),
-            startY = -bandHeight,
-            endY = 0f
-        ),
-        topLeft = Offset(0f, -bandHeight),
-        size = Size(size.width, bandHeight)
-    )
 }
 
 fun Modifier.rufoxTopScrollFade(

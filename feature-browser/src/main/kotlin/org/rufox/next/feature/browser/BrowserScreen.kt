@@ -106,7 +106,6 @@ import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.design.RufoxIcons
 import org.rufox.next.core.design.RufoxMotion
 import org.rufox.next.core.design.RufoxTabCountIcon
-import org.rufox.next.core.design.rufoxFadeAbove
 import org.rufox.next.core.design.rufoxPressScale
 import org.rufox.next.core.gecko.RufoxGeckoCaptureHandle
 import org.rufox.next.core.gecko.RufoxGeckoSurface
@@ -386,6 +385,7 @@ fun BrowserScreen(
                         .fillMaxWidth()
                         .graphicsLayer {
                             translationY = effectiveHiddenPx
+                            alpha = if (visibleFraction > 0.005f) 1f else 0f
                         }
                 ) {
                     RufoxTranslationBanner(
@@ -406,11 +406,6 @@ fun BrowserScreen(
                                     toolbarHeightPx = size.height
                                 }
                             }
-                            .rufoxFadeAbove(
-                                color = toolbarSurfaceColor,
-                                height = 20.dp,
-                                alpha = 0.72f * visibleFraction
-                            )
                     ) {
                         renderToolbarContent()
                     }

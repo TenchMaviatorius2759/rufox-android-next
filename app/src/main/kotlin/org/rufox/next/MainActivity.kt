@@ -21,6 +21,7 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -115,7 +116,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
         cachedTouchSlop = ViewConfiguration.get(this).scaledTouchSlop.toFloat()
         window.decorView.setBackgroundColor(Color.parseColor("#15141A"))
         setupSettledImeObserver()
@@ -354,6 +362,16 @@ class MainActivity : ComponentActivity() {
                 val bgInt = Color.parseColor(bgHex)
                 currentSurfaceColorArgb = bgInt
                 window.decorView.setBackgroundColor(bgInt)
+                val barStyle = if (stored.settings.themeMode == ThemeMode.LIGHT) {
+                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.dark(Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    window.isNavigationBarContrastEnforced = false
+                    window.isStatusBarContrastEnforced = false
+                }
                 tabController.updateSurfaceClearColor(bgInt)
                 if (!stored.isLoaded) return@LaunchedEffect
                 RufoxGeckoRuntime.applyRuntimeSettings(runtime, stored.settings)
