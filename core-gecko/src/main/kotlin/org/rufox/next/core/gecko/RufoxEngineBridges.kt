@@ -85,6 +85,12 @@ object RufoxDarkModeBridge {
     @Volatile
     private var lastAppliedSchemeKey: String = ""
 
+    @Volatile
+    private var lastSyncedSettings: BrowserSettings? = null
+
+    @Volatile
+    private var rfpAuditDone: Boolean = false
+
     private fun normalizeHost(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
         val cleaned = raw.trim().lowercase().removePrefix("www.").removeSuffix(".")
@@ -104,9 +110,79 @@ object RufoxDarkModeBridge {
         legacyPrefsCleared = true
         LEGACY_COLOR_PREFS.forEach { pref ->
             runCatching {
-                GeckoPreferenceController.clearGeckoUserPref(pref)
-            }
+                GeckoPreferenceController.clearGeckoUserPref(pref).accept(
+                    {},
+                    { legacyPrefsCleared = false }
+                )
+            }.onFailure { legacyPrefsCleared = false }
         }
+    }
+
+    private fun ensureDarkCompatibleFingerprinting(runtime: GeckoRuntime, wantDarkContent: Boolean) {
+        if (!wantDarkContent) return
+        runCatching {
+            GeckoPreferenceController.getGeckoPrefs(
+                listOf("privacy.resistFingerprinting", "privacy.fingerprintingProtection")
+            ).accept(
+                { prefs ->
+                    val byKey = prefs.orEmpty().associateBy { it.pref }
+                    val legacyRfp = (byKey["privacy.resistFingerprinting"]?.getValue() as? Boolean) == true
+                    val modernFpp = (byKey["privacy.fingerprintingProtection"]?.getValue() as? Boolean) == true
+                    if (legacyRfp) {
+                        val fppAllExceptColorScheme = "+AllTargets,-CSSPrefersColorScheme"
+                        runCatching {
+                            GeckoPreferenceController.setGeckoPref(
+                                "privacy.resistFingerprinting",
+                                false,
+                                GeckoPreferenceController.PREF_BRANCH_USER
+                            )
+                            GeckoPreferenceController.setGeckoPref(
+                                "privacy.fingerprintingProtection",
+                                true,
+                                GeckoPreferenceController.PREF_BRANCH_USER
+                            )
+                            GeckoPreferenceController.setGeckoPref(
+                                "privacy.fingerprintingProtection.pbmode",
+                                true,
+                                GeckoPreferenceController.PREF_BRANCH_USER
+                            )
+                            GeckoPreferenceController.setGeckoPref(
+                                "privacy.fingerprintingProtection.overrides",
+                                fppAllExceptColorScheme,
+                                GeckoPreferenceController.PREF_BRANCH_USER
+                            )
+                            GeckoPreferenceController.setGeckoPref(
+                                "privacy.baselineFingerprintingProtection.overrides",
+                                "-CSSPrefersColorScheme",
+                                GeckoPreferenceController.PREF_BRANCH_USER
+                            )
+                            runtime.settings.setFingerprintingProtection(true)
+                            runtime.settings.setFingerprintingProtectionPrivateBrowsing(true)
+                            runtime.settings.setFingerprintingProtectionOverrides(fppAllExceptColorScheme)
+                            runtime.settings.setBaselineFingerprintingProtectionOverrides("-CSSPrefersColorScheme")
+                        }
+                    } else {
+                        val overrideValue = if (modernFpp) "+AllTargets,-CSSPrefersColorScheme" else "-CSSPrefersColorScheme"
+                        runCatching {
+                            GeckoPreferenceController.setGeckoPref(
+                                "privacy.fingerprintingProtection.overrides",
+                                overrideValue,
+                                GeckoPreferenceController.PREF_BRANCH_USER
+                            )
+                            GeckoPreferenceController.setGeckoPref(
+                                "privacy.baselineFingerprintingProtection.overrides",
+                                "-CSSPrefersColorScheme",
+                                GeckoPreferenceController.PREF_BRANCH_USER
+                            )
+                            runtime.settings.setFingerprintingProtectionOverrides(overrideValue)
+                            runtime.settings.setBaselineFingerprintingProtectionOverrides("-CSSPrefersColorScheme")
+                        }
+                    }
+                    rfpAuditDone = true
+                },
+                { rfpAuditDone = false }
+            )
+        }.onFailure { rfpAuditDone = false }
     }
 
     private fun applyColorSchemeForActiveHost(runtime: GeckoRuntime, settings: BrowserSettings) {
@@ -117,8 +193,10 @@ object RufoxDarkModeBridge {
         val paintDelayMs = if (settings.darkSitesEnabled && !hostExcluded) DARK_INITIAL_PAINT_DELAY_MS else 0
         val darkBg = if (settings.themeMode == ThemeMode.AMOLED) "#000000" else "#121214"
         val schemeKey = "$wantDarkContent|$paintDelayMs|$darkBg"
-        if (schemeKey == lastAppliedSchemeKey) return
+        if (schemeKey == lastAppliedSchemeKey && rfpAuditDone) return
         lastAppliedSchemeKey = schemeKey
+
+        ensureDarkCompatibleFingerprinting(runtime, wantDarkContent)
 
         runCatching {
             runtime.settings.setPreferredColorScheme(
@@ -129,35 +207,37 @@ object RufoxDarkModeBridge {
                 "layout.css.prefers-color-scheme.content-override",
                 contentOverride,
                 GeckoPreferenceController.PREF_BRANCH_USER
-            )
+            ).accept({}, { lastAppliedSchemeKey = "" })
             GeckoPreferenceController.setGeckoPref(
                 "nglayout.initialpaint.delay",
                 paintDelayMs,
                 GeckoPreferenceController.PREF_BRANCH_USER
-            )
+            ).accept({}, { lastAppliedSchemeKey = "" })
             GeckoPreferenceController.setGeckoPref(
                 "nglayout.initialpaint.delay_in_oopif",
                 paintDelayMs,
                 GeckoPreferenceController.PREF_BRANCH_USER
-            )
+            ).accept({}, { lastAppliedSchemeKey = "" })
             GeckoPreferenceController.setGeckoPref(
                 "browser.display.background_color.dark",
                 darkBg,
                 GeckoPreferenceController.PREF_BRANCH_USER
-            )
-        }
+            ).accept({}, { lastAppliedSchemeKey = "" })
+        }.onFailure { lastAppliedSchemeKey = "" }
     }
 
     fun onActiveUrlChanged(runtime: GeckoRuntime, url: String?, settings: BrowserSettings) {
+        lastSyncedSettings = settings
         val extracted = url?.let { RufoxUrlResolver.extractHost(it) }
         val normalized = normalizeHost(extracted)
-        if (normalized == activeHost) return
+        if (normalized == activeHost && rfpAuditDone) return
         activeHost = normalized
         applyColorSchemeForActiveHost(runtime, settings)
     }
 
     fun syncSettings(runtime: GeckoRuntime, settings: BrowserSettings) {
         val gen = syncGeneration.incrementAndGet()
+        lastSyncedSettings = settings
         val useChromeLab = settings.darkSitesEnabled && settings.darkSitesMode == DarkSitesMode.CHROME_LAB
         val useDarkReader = settings.darkSitesEnabled && settings.darkSitesMode == DarkSitesMode.DARK_READER
         recolorEnabled = useDarkReader
@@ -167,6 +247,7 @@ object RufoxDarkModeBridge {
         disabledHosts = settings.darkSitesExceptions
 
         lastAppliedSchemeKey = ""
+        rfpAuditDone = false
         applyColorSchemeForActiveHost(runtime, settings)
         runCatching {
             GeckoPreferenceController.setGeckoPref(
@@ -248,6 +329,12 @@ object RufoxDarkModeBridge {
                                     }
                                 })
                                 sendSnapshot(port)
+                                lastSyncedSettings?.let {
+                                    lastAppliedSchemeKey = ""
+                                    legacyPrefsCleared = false
+                                    rfpAuditDone = false
+                                    applyColorSchemeForActiveHost(runtime, it)
+                                }
                             }
                         },
                         NATIVE_APP
@@ -290,6 +377,12 @@ object RufoxDarkModeBridge {
                                     }
                                 })
                                 sendChromeSnapshot(port)
+                                lastSyncedSettings?.let {
+                                    lastAppliedSchemeKey = ""
+                                    legacyPrefsCleared = false
+                                    rfpAuditDone = false
+                                    applyColorSchemeForActiveHost(runtime, it)
+                                }
                             }
                         },
                         NATIVE_APP

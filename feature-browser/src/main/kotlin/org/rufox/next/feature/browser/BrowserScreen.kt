@@ -194,11 +194,25 @@ fun BrowserScreen(
 
     val canCollapse = dynamicOverlayMode && !findBarOpen && toolbarHeightPx > 0
 
-    LaunchedEffect(activeTab?.id, activeTab?.url, findBarOpen, collapseToolbarOnScroll, hideChrome, isExtensionOrInternalPage, hideBottomToolbarForIme) {
+    LaunchedEffect(activeTab?.id, activeTab?.isPrivate, dynamicOverlayMode) {
+        isDraggingToolbar = false
+        prevScrollY = 0
+        if (hiddenAnim.value != 0f) {
+            hiddenAnim.snapTo(0f)
+        }
+    }
+
+    LaunchedEffect(activeTab?.url, findBarOpen, collapseToolbarOnScroll, hideChrome, isExtensionOrInternalPage, hideBottomToolbarForIme) {
         isDraggingToolbar = false
         prevScrollY = activeScrollY
         if (hiddenAnim.value != 0f) {
-            hiddenAnim.animateTo(0f, tween(durationMillis = 180, easing = FastOutSlowInEasing))
+            hiddenAnim.animateTo(0f, tween(durationMillis = 280, easing = RufoxMotion.emphasizedDecelerate))
+        }
+    }
+
+    LaunchedEffect(toolbarHeightPx) {
+        if (!isDraggingToolbar && toolbarHeightPx > 0 && hiddenAnim.value > toolbarHeightPx.toFloat()) {
+            hiddenAnim.snapTo(0f)
         }
     }
 
@@ -211,7 +225,7 @@ fun BrowserScreen(
             return@LaunchedEffect
         }
         if (!isDraggingToolbar && prevScrollY > 24 && activeScrollY <= 4 && hiddenAnim.targetValue != 0f) {
-            hiddenAnim.animateTo(0f, tween(durationMillis = 190, easing = FastOutSlowInEasing))
+            hiddenAnim.animateTo(0f, tween(durationMillis = 300, easing = RufoxMotion.emphasizedDecelerate))
         }
         prevScrollY = activeScrollY
     }
@@ -341,13 +355,13 @@ fun BrowserScreen(
                         scope.launch {
                             hiddenAnim.animateTo(
                                 snapTarget,
-                                tween(durationMillis = 185, easing = FastOutSlowInEasing)
+                                tween(durationMillis = 300, easing = RufoxMotion.emphasizedDecelerate)
                             )
                         }
                     } else {
                         isDraggingToolbar = false
                         scope.launch {
-                            hiddenAnim.animateTo(0f, tween(durationMillis = 170, easing = FastOutSlowInEasing))
+                            hiddenAnim.animateTo(0f, tween(durationMillis = 280, easing = RufoxMotion.emphasizedDecelerate))
                         }
                     }
                 },

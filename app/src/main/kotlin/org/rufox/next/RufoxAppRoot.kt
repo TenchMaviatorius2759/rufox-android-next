@@ -1076,7 +1076,7 @@ fun RufoxAppRoot(
 
     LaunchedEffect(engineState.lastClosedTab?.closedAtMillis) {
         if (engineState.lastClosedTab != null) {
-            delay(4800L)
+            delay(3500L)
             tabController.clearLastClosedTab()
         }
     }
@@ -1606,6 +1606,10 @@ fun RufoxAppRoot(
                             }
 
                             AppRoute.Tabs -> {
+                                val tabsUndoVisible = engineState.lastClosedTab != null &&
+                                    !engineState.isInFullscreen &&
+                                    !isInPipMode &&
+                                    !hasBlockingOverlay
                                 TabsScreen(
                                     tabs = engineState.tabs,
                                     groups = engineState.groups,
@@ -1614,6 +1618,7 @@ fun RufoxAppRoot(
                                     activePage = activeTabsPage,
                                     viewMode = stored.settings.tabsViewMode,
                                     hapticsEnabled = stored.settings.hapticsEnabled,
+                                    hasUndoBanner = tabsUndoVisible,
                                     onSelectPage = { activeTabsPage = it },
                                     onToggleViewMode = {
                                         val next = if (stored.settings.tabsViewMode == TabsViewMode.LIST) TabsViewMode.GRID else TabsViewMode.LIST
@@ -3385,14 +3390,15 @@ fun RufoxAppRoot(
             currentRoute !is AppRoute.Settings &&
             !hasBlockingOverlay
         val undoBannerBottomPadding = when (currentRoute) {
-            AppRoute.Tabs -> 142.dp
-            AppRoute.Browser -> if (engineState.activeTabGroup != null) 172.dp else 128.dp
-            else -> 88.dp
+            AppRoute.Tabs -> 148.dp
+            AppRoute.Browser -> if (engineState.activeTabGroup != null) 174.dp else 130.dp
+            else -> 92.dp
         }
         Box(modifier = Modifier.fillMaxSize()) {
             RufoxUndoClosedTabBanner(
                 snapshot = if (showUndoClosedBanner) engineState.lastClosedTab else null,
                 hapticsEnabled = stored.settings.hapticsEnabled,
+                timeoutMillis = 3500,
                 onUndo = {
                     if (tabController.undoLastClosedTab()) {
                         navigate(AppRoute.Browser)

@@ -3,7 +3,10 @@ package org.rufox.next.feature.tabs
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -16,7 +19,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -117,6 +120,7 @@ fun TabsScreen(
     activePage: TabsPage,
     viewMode: TabsViewMode,
     hapticsEnabled: Boolean,
+    hasUndoBanner: Boolean = false,
     onSelectPage: (TabsPage) -> Unit,
     onToggleViewMode: () -> Unit,
     onSelectTab: (String) -> Unit,
@@ -206,6 +210,7 @@ fun TabsScreen(
                     activeTabId = activeTabId,
                     viewMode = mode,
                     hapticsEnabled = hapticsEnabled,
+                    hasUndoBanner = hasUndoBanner,
                     onSelectTab = onSelectTab,
                     onOpenTabMenu = { managingTab = it },
                     onCloseTab = onCloseTab,
@@ -644,6 +649,7 @@ fun TabsScreen(
 fun RufoxUndoClosedTabBanner(
     snapshot: ClosedTabSnapshot?,
     hapticsEnabled: Boolean,
+    timeoutMillis: Int = 3500,
     onUndo: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
@@ -652,104 +658,166 @@ fun RufoxUndoClosedTabBanner(
     val ext = LocalRufoxColors.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val dismissThresholdPx = with(density) { 68.dp.toPx() }
+    val dismissThresholdXPx = with(density) { 68.dp.toPx() }
+    val dismissThresholdYPx = with(density) { 42.dp.toPx() }
     val swipeOffsetX = remember(snapshot?.closedAtMillis) { Animatable(0f) }
+    val swipeOffsetY = remember(snapshot?.closedAtMillis) { Animatable(0f) }
+    val countdownProgress = remember(snapshot?.closedAtMillis) { Animatable(1f) }
     var crossedDetent by remember(snapshot?.closedAtMillis) { mutableStateOf(false) }
+
+    LaunchedEffect(snapshot?.closedAtMillis) {
+        if (snapshot != null) {
+            countdownProgress.snapTo(1f)
+            countdownProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = timeoutMillis, easing = LinearEasing)
+            )
+        }
+    }
 
     AnimatedVisibility(
         visible = snapshot != null,
-        enter = slideInVertically(RufoxMotion.fastSpatialSpec()) { it } + fadeIn(RufoxMotion.effectsSpec(140)),
-        exit = slideOutVertically(RufoxMotion.effectsSpec(120)) { it } + fadeOut(RufoxMotion.effectsSpec(100)),
+        enter = slideInVertically(RufoxMotion.emphasizedSpec(320)) { it } + fadeIn(RufoxMotion.effectsSpec(240)),
+        exit = slideOutVertically(RufoxMotion.effectsSpec(220)) { it } + fadeOut(RufoxMotion.effectsSpec(180)),
         modifier = modifier
     ) {
         val current = snapshot ?: return@AnimatedVisibility
         Surface(
-            shape = CircleShape,
+            shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHighest,
             shadowElevation = 4.dp,
             tonalElevation = 2.dp,
             modifier = Modifier
+                .fillMaxWidth()
                 .graphicsLayer {
                     val sx = swipeOffsetX.value
+                    val sy = swipeOffsetY.value
                     translationX = sx
-                    alpha = (1f - abs(sx) / (dismissThresholdPx * 2.1f)).coerceIn(0.25f, 1f)
+                    translationY = sy
+                    val alphaX = (1f - abs(sx) / (dismissThresholdXPx * 2.1f)).coerceIn(0.22f, 1f)
+                    val alphaY = (1f - sy.coerceAtLeast(0f) / (dismissThresholdYPx * 2.1f)).coerceIn(0.22f, 1f)
+                    alpha = minOf(alphaX, alphaY)
                 }
-                .pointerInput(current.closedAtMillis, dismissThresholdPx, hapticsEnabled) {
-                    detectHorizontalDragGestures(
+                .pointerInput(current.closedAtMillis, dismissThresholdXPx, dismissThresholdYPx, hapticsEnabled) {
+                    var dragAxis = 0
+                    detectDragGestures(
+                        onDragStart = {
+                            dragAxis = 0
+                        },
                         onDragEnd = {
                             val finalX = swipeOffsetX.value
+                            val finalY = swipeOffsetY.value
                             crossedDetent = false
-                            if (abs(finalX) >= dismissThresholdPx) {
-                                RufoxHaptics.confirm(view, hapticsEnabled)
-                                scope.launch {
-                                    val exitTarget = if (finalX > 0f) dismissThresholdPx * 4f else -dismissThresholdPx * 4f
-                                    swipeOffsetX.animateTo(exitTarget, RufoxMotion.effectsSpec(120))
-                                    onDismiss()
+                            when {
+                                dragAxis == 1 && abs(finalX) >= dismissThresholdXPx -> {
+                                    RufoxHaptics.confirm(view, hapticsEnabled)
+                                    scope.launch {
+                                        val exitTarget = if (finalX > 0f) dismissThresholdXPx * 4f else -dismissThresholdXPx * 4f
+                                        swipeOffsetX.animateTo(exitTarget, RufoxMotion.effectsSpec(200))
+                                        onDismiss()
+                                    }
                                 }
-                            } else {
-                                scope.launch {
-                                    swipeOffsetX.animateTo(0f, RufoxMotion.fastSpatialSpec())
+                                dragAxis == 2 && finalY >= dismissThresholdYPx -> {
+                                    RufoxHaptics.confirm(view, hapticsEnabled)
+                                    scope.launch {
+                                        swipeOffsetY.animateTo(dismissThresholdYPx * 3.5f, RufoxMotion.effectsSpec(200))
+                                        onDismiss()
+                                    }
+                                }
+                                else -> {
+                                    scope.launch {
+                                        launch { swipeOffsetX.animateTo(0f, RufoxMotion.fastSpatialSpec()) }
+                                        launch { swipeOffsetY.animateTo(0f, RufoxMotion.fastSpatialSpec()) }
+                                    }
                                 }
                             }
+                            dragAxis = 0
                         },
                         onDragCancel = {
                             crossedDetent = false
+                            dragAxis = 0
                             scope.launch {
-                                swipeOffsetX.animateTo(0f, RufoxMotion.fastSpatialSpec())
+                                launch { swipeOffsetX.animateTo(0f, RufoxMotion.fastSpatialSpec()) }
+                                launch { swipeOffsetY.animateTo(0f, RufoxMotion.fastSpatialSpec()) }
                             }
                         },
-                        onHorizontalDrag = { _, dragAmount ->
-                            val next = swipeOffsetX.value + dragAmount
-                            val crossed = abs(next) >= dismissThresholdPx
-                            if (crossed && !crossedDetent) {
-                                crossedDetent = true
-                                RufoxHaptics.tap(view, hapticsEnabled)
-                            } else if (!crossed && crossedDetent) {
-                                crossedDetent = false
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            if (dragAxis == 0) {
+                                dragAxis = if (abs(dragAmount.x) >= abs(dragAmount.y)) 1 else 2
                             }
-                            scope.launch { swipeOffsetX.snapTo(next) }
+                            if (dragAxis == 1) {
+                                val nextX = swipeOffsetX.value + dragAmount.x
+                                val crossed = abs(nextX) >= dismissThresholdXPx
+                                if (crossed && !crossedDetent) {
+                                    crossedDetent = true
+                                    RufoxHaptics.tap(view, hapticsEnabled)
+                                } else if (!crossed && crossedDetent) {
+                                    crossedDetent = false
+                                }
+                                scope.launch { swipeOffsetX.snapTo(nextX) }
+                            } else {
+                                val nextY = (swipeOffsetY.value + dragAmount.y).coerceAtLeast(0f)
+                                val crossed = nextY >= dismissThresholdYPx
+                                if (crossed && !crossedDetent) {
+                                    crossedDetent = true
+                                    RufoxHaptics.tap(view, hapticsEnabled)
+                                } else if (!crossed && crossedDetent) {
+                                    crossedDetent = false
+                                }
+                                scope.launch { swipeOffsetY.snapTo(nextY) }
+                            }
                         }
                     )
                 }
         ) {
-            Row(
-                modifier = Modifier
-                    .height(40.dp)
-                    .padding(start = 14.dp, end = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = current.tab.title.ifBlank { "Вкладка закрыта" },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
-                        .height(30.dp)
-                        .clip(CircleShape)
-                        .background(ext.primarySoft)
-                        .clickable {
-                            RufoxHaptics.confirm(view, hapticsEnabled)
-                            onUndo()
-                        }
-                        .padding(horizontal = 10.dp),
+                        .fillMaxWidth()
+                        .height(45.dp)
+                        .padding(start = 16.dp, end = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Undo,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(14.dp)
-                    )
                     Text(
-                        text = "Вернуть",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.primary
+                        text = current.tab.title.ifBlank { "Вкладка закрыта" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(ext.primarySoft)
+                            .clickable {
+                                RufoxHaptics.confirm(view, hapticsEnabled)
+                                onUndo()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Undo,
+                            contentDescription = "Вернуть вкладку",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(countdownProgress.value.coerceIn(0f, 1f))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.86f))
                     )
                 }
             }
@@ -765,6 +833,7 @@ private fun TabsCollectionList(
     activeTabId: String?,
     viewMode: TabsViewMode,
     hapticsEnabled: Boolean,
+    hasUndoBanner: Boolean,
     onSelectTab: (String) -> Unit,
     onOpenTabMenu: (RufoxTab) -> Unit,
     onCloseTab: (String) -> Unit,
@@ -851,9 +920,15 @@ private fun TabsCollectionList(
         hoverTabInsert = null
     }
 
+    val listBottomPadding by animateDpAsState(
+        targetValue = if (hasUndoBanner) 72.dp else 10.dp,
+        animationSpec = RufoxMotion.emphasizedSpec(300),
+        label = "rufoxTabsListUndoGap"
+    )
+
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = listBottomPadding),
         verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom)
     ) {
         items(pageGroups, key = { "grp_${it.id}" }) { group ->

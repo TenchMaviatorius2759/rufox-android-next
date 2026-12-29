@@ -787,10 +787,10 @@ object RufoxGeckoPrefsCatalog {
 
     val specs: List<GeckoPrefSpec> = listOf(
         GeckoPrefSpec(
-            key = "privacy.resistFingerprinting",
+            key = "privacy.fingerprintingProtection",
             section = "Приватность",
             title = "Защита от цифрового отпечатка",
-            summary = "Скрывает разрешение экрана, шрифты и часовой пояс (Resist Fingerprinting)",
+            summary = "Скрывает параметры устройства, шрифты и часовой пояс без сброса тёмной темы сайтов",
             kind = GeckoPrefKind.BOOL,
             defaultBool = false
         ),

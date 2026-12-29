@@ -426,9 +426,11 @@ class MainActivity : ComponentActivity() {
                     RufoxNotificationHub.openSystemNotificationSettings(this@MainActivity)
                 },
                 onUpdateSecureScreen = { secure ->
-                    if (secure) {
+                    val currentFlags = window.attributes?.flags ?: 0
+                    val isCurrentlySecure = (currentFlags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+                    if (secure && !isCurrentlySecure) {
                         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                    } else {
+                    } else if (!secure && isCurrentlySecure) {
                         window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     }
                 }

@@ -33,12 +33,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.text.TextStyle
@@ -181,33 +186,38 @@ fun RufoxAnimatedDownloadIcon(
             arrowPhase > 0.8f -> ((1f - arrowPhase) / 0.2f).coerceIn(0f, 1f)
             else -> 1f
         }
-        val arrowColor = tint.copy(alpha = arrowAlpha)
         val arrowStroke = (w * 0.085f).coerceAtLeast(1.6.dp.toPx())
         val stemTop = h * 0.27f + shiftY
         val stemBottom = h * 0.65f + shiftY
         val wing = w * 0.16f
-
-        drawLine(
-            color = arrowColor,
-            start = Offset(cx, stemTop),
-            end = Offset(cx, stemBottom),
-            strokeWidth = arrowStroke,
-            cap = StrokeCap.Round
-        )
-        drawLine(
-            color = arrowColor,
-            start = Offset(cx - wing, stemBottom - wing),
-            end = Offset(cx, stemBottom),
-            strokeWidth = arrowStroke,
-            cap = StrokeCap.Round
-        )
-        drawLine(
-            color = arrowColor,
-            start = Offset(cx + wing, stemBottom - wing),
-            end = Offset(cx, stemBottom),
-            strokeWidth = arrowStroke,
-            cap = StrokeCap.Round
-        )
+        val chevronPath = Path().apply {
+            moveTo(cx - wing, stemBottom - wing)
+            lineTo(cx, stemBottom)
+            lineTo(cx + wing, stemBottom - wing)
+        }
+        val layerPaint = Paint().apply {
+            alpha = arrowAlpha
+        }
+        drawIntoCanvas { canvas ->
+            canvas.saveLayer(Rect(0f, 0f, w, h), layerPaint)
+            drawLine(
+                color = tint,
+                start = Offset(cx, stemTop),
+                end = Offset(cx, stemBottom - arrowStroke * 0.35f),
+                strokeWidth = arrowStroke,
+                cap = StrokeCap.Round
+            )
+            drawPath(
+                path = chevronPath,
+                color = tint,
+                style = Stroke(
+                    width = arrowStroke,
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round
+                )
+            )
+            canvas.restore()
+        }
     }
 }
 

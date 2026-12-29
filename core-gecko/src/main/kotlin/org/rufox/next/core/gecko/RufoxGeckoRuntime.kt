@@ -25,7 +25,11 @@ object RufoxGeckoRuntime {
 
     fun applyRuntimeSettings(runtime: GeckoRuntime, settings: BrowserSettings) {
         val rs = runtime.settings
+        val wantDark = settings.darkSitesEnabled || settings.themeMode != ThemeMode.LIGHT
         rs.setPreferredColorScheme(toGeckoColorScheme(settings.themeMode, settings.darkSitesEnabled))
+        val fppOverrides = if (wantDark) "-CSSPrefersColorScheme" else ""
+        rs.setFingerprintingProtectionOverrides(fppOverrides)
+        rs.setBaselineFingerprintingProtectionOverrides(fppOverrides)
         rs.setForceUserScalableEnabled(settings.forceZoomEnabled)
         val clampedFont = settings.fontSizePercent.coerceIn(50, 200)
         if (clampedFont == 100) {

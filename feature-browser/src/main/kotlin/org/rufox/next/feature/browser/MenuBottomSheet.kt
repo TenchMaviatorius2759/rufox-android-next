@@ -42,6 +42,8 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RadioButtonChecked
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
@@ -661,11 +663,15 @@ fun RufoxContextMenuSheet(
     }
 }
 
-private data class SitePermRow(
+private data class SitePermChoice(
     val label: String,
-    val valueText: String,
-    val isOverridden: Boolean,
-    val onClick: () -> Unit
+    val selected: Boolean,
+    val onSelect: () -> Unit
+)
+
+private data class SitePermPickerState(
+    val title: String,
+    val choices: List<SitePermChoice>
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -690,6 +696,7 @@ fun RufoxSiteInfoSheet(
     val hostPerms = sitePermissions.hostOverrides[host] ?: SiteHostPermissions()
     val overrideCount = hostPerms.overrideCount()
     var page by remember(tab.id) { mutableStateOf(0) }
+    var activePicker by remember(tab.id) { mutableStateOf<SitePermPickerState?>(null) }
 
     val coveringMinistry = remember(host, ministryConfig) {
         if (validHost) MinistryCertPolicy.coveringRules(host, ministryConfig) else emptyList()
@@ -699,24 +706,6 @@ fun RufoxSiteInfoSheet(
     }
     val ministryActiveForHost = coveringMinistry.isNotEmpty() || isCustomMinistryHost
 
-    fun nextPolicy(current: PermissionPolicy?): PermissionPolicy? {
-        return when (current) {
-            null -> PermissionPolicy.ALLOW
-            PermissionPolicy.ALLOW -> PermissionPolicy.BLOCK
-            PermissionPolicy.BLOCK -> PermissionPolicy.ASK
-            PermissionPolicy.ASK -> null
-        }
-    }
-
-    fun nextAutoplay(current: AutoplayPolicy?): AutoplayPolicy? {
-        return when (current) {
-            null -> AutoplayPolicy.ALLOW
-            AutoplayPolicy.ALLOW -> AutoplayPolicy.BLOCK_AUDIO
-            AutoplayPolicy.BLOCK_AUDIO -> AutoplayPolicy.BLOCK_ALL
-            AutoplayPolicy.BLOCK_ALL -> null
-        }
-    }
-
     fun policyStatusText(override: PermissionPolicy?, fallback: PermissionPolicy): String {
         return if (override == null) "По умолчанию (${fallback.label})" else override.label
     }
@@ -724,6 +713,73 @@ fun RufoxSiteInfoSheet(
     fun applyHostChange(updated: SiteHostPermissions) {
         if (!validHost) return
         onUpdateHostPermissions(host, if (updated.overrideCount() == 0) null else updated)
+    }
+
+    fun openPolicyPicker(
+        title: String,
+        current: PermissionPolicy?,
+        fallback: PermissionPolicy,
+        onPick: (PermissionPolicy?) -> Unit
+    ) {
+        val options = buildList<SitePermChoice> {
+            add(
+                SitePermChoice(
+                    label = "По умолчанию (${fallback.label})",
+                    selected = current == null,
+                    onSelect = {
+                        onPick(null)
+                        page = 1
+                        activePicker = null
+                    }
+                )
+            )
+            PermissionPolicy.entries.forEach { policy ->
+                add(
+                    SitePermChoice(
+                        label = policy.label,
+                        selected = current == policy,
+                        onSelect = {
+                            onPick(policy)
+                            page = 1
+                            activePicker = null
+                        }
+                    )
+                )
+            }
+        }
+        activePicker = SitePermPickerState(title = title, choices = options)
+        page = 3
+    }
+
+    fun openAutoplayPicker(current: AutoplayPolicy?) {
+        val options = buildList<SitePermChoice> {
+            add(
+                SitePermChoice(
+                    label = "По умолчанию (${sitePermissions.autoplay.label})",
+                    selected = current == null,
+                    onSelect = {
+                        applyHostChange(hostPerms.copy(autoplay = null))
+                        page = 1
+                        activePicker = null
+                    }
+                )
+            )
+            AutoplayPolicy.entries.forEach { policy ->
+                add(
+                    SitePermChoice(
+                        label = policy.label,
+                        selected = current == policy,
+                        onSelect = {
+                            applyHostChange(hostPerms.copy(autoplay = policy))
+                            page = 1
+                            activePicker = null
+                        }
+                    )
+                )
+            }
+        }
+        activePicker = SitePermPickerState(title = "Автовоспроизведение", choices = options)
+        page = 3
     }
 
     ModalBottomSheet(
@@ -735,7 +791,7 @@ fun RufoxSiteInfoSheet(
         AnimatedContent(
             targetState = page,
             transitionSpec = {
-                RufoxMotion.sharedAxisX(forward = targetState > initialState, durationMillis = 240)
+                RufoxMotion.sharedAxisX(forward = targetState > initialState, durationMillis = 360)
                     .using(SizeTransform(clip = false))
             },
             label = "rufoxShieldPageTransition"
@@ -846,7 +902,7 @@ fun RufoxSiteInfoSheet(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "$host · нажмите для смены",
+                                    text = "$host · выберите разрешение",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -862,35 +918,53 @@ fun RufoxSiteInfoSheet(
                             autoplayOverride.label
                         }
                         val siteRows = listOf(
-                            SitePermRow("Автовоспроизведение", autoplayText, autoplayOverride != null) {
-                                applyHostChange(hostPerms.copy(autoplay = nextAutoplay(autoplayOverride)))
+                            Triple("Автовоспроизведение", autoplayText, autoplayOverride != null) to {
+                                openAutoplayPicker(autoplayOverride)
                             },
-                            SitePermRow("Камера", policyStatusText(hostPerms.camera, sitePermissions.camera), hostPerms.camera != null) {
-                                applyHostChange(hostPerms.copy(camera = nextPolicy(hostPerms.camera)))
+                            Triple("Камера", policyStatusText(hostPerms.camera, sitePermissions.camera), hostPerms.camera != null) to {
+                                openPolicyPicker("Камера", hostPerms.camera, sitePermissions.camera) {
+                                    applyHostChange(hostPerms.copy(camera = it))
+                                }
                             },
-                            SitePermRow("Местоположение", policyStatusText(hostPerms.location, sitePermissions.location), hostPerms.location != null) {
-                                applyHostChange(hostPerms.copy(location = nextPolicy(hostPerms.location)))
+                            Triple("Местоположение", policyStatusText(hostPerms.location, sitePermissions.location), hostPerms.location != null) to {
+                                openPolicyPicker("Местоположение", hostPerms.location, sitePermissions.location) {
+                                    applyHostChange(hostPerms.copy(location = it))
+                                }
                             },
-                            SitePermRow("Микрофон", policyStatusText(hostPerms.microphone, sitePermissions.microphone), hostPerms.microphone != null) {
-                                applyHostChange(hostPerms.copy(microphone = nextPolicy(hostPerms.microphone)))
+                            Triple("Микрофон", policyStatusText(hostPerms.microphone, sitePermissions.microphone), hostPerms.microphone != null) to {
+                                openPolicyPicker("Микрофон", hostPerms.microphone, sitePermissions.microphone) {
+                                    applyHostChange(hostPerms.copy(microphone = it))
+                                }
                             },
-                            SitePermRow("Уведомления", policyStatusText(hostPerms.notifications, sitePermissions.notifications), hostPerms.notifications != null) {
-                                applyHostChange(hostPerms.copy(notifications = nextPolicy(hostPerms.notifications)))
+                            Triple("Уведомления", policyStatusText(hostPerms.notifications, sitePermissions.notifications), hostPerms.notifications != null) to {
+                                openPolicyPicker("Уведомления", hostPerms.notifications, sitePermissions.notifications) {
+                                    applyHostChange(hostPerms.copy(notifications = it))
+                                }
                             },
-                            SitePermRow("Постоянное хранилище", policyStatusText(hostPerms.persistentStorage, sitePermissions.persistentStorage), hostPerms.persistentStorage != null) {
-                                applyHostChange(hostPerms.copy(persistentStorage = nextPolicy(hostPerms.persistentStorage)))
+                            Triple("Постоянное хранилище", policyStatusText(hostPerms.persistentStorage, sitePermissions.persistentStorage), hostPerms.persistentStorage != null) to {
+                                openPolicyPicker("Постоянное хранилище", hostPerms.persistentStorage, sitePermissions.persistentStorage) {
+                                    applyHostChange(hostPerms.copy(persistentStorage = it))
+                                }
                             },
-                            SitePermRow("Межсайтовые куки", policyStatusText(hostPerms.crossSiteCookies, sitePermissions.crossSiteCookies), hostPerms.crossSiteCookies != null) {
-                                applyHostChange(hostPerms.copy(crossSiteCookies = nextPolicy(hostPerms.crossSiteCookies)))
+                            Triple("Межсайтовые куки", policyStatusText(hostPerms.crossSiteCookies, sitePermissions.crossSiteCookies), hostPerms.crossSiteCookies != null) to {
+                                openPolicyPicker("Межсайтовые куки", hostPerms.crossSiteCookies, sitePermissions.crossSiteCookies) {
+                                    applyHostChange(hostPerms.copy(crossSiteCookies = it))
+                                }
                             },
-                            SitePermRow("Защищённое содержимое (DRM)", policyStatusText(hostPerms.drmContent, sitePermissions.drmContent), hostPerms.drmContent != null) {
-                                applyHostChange(hostPerms.copy(drmContent = nextPolicy(hostPerms.drmContent)))
+                            Triple("Защищённое содержимое (DRM)", policyStatusText(hostPerms.drmContent, sitePermissions.drmContent), hostPerms.drmContent != null) to {
+                                openPolicyPicker("Защищённое содержимое (DRM)", hostPerms.drmContent, sitePermissions.drmContent) {
+                                    applyHostChange(hostPerms.copy(drmContent = it))
+                                }
                             },
-                            SitePermRow("Приложения и службы", policyStatusText(hostPerms.deviceAppsAndServices, sitePermissions.deviceAppsAndServices), hostPerms.deviceAppsAndServices != null) {
-                                applyHostChange(hostPerms.copy(deviceAppsAndServices = nextPolicy(hostPerms.deviceAppsAndServices)))
+                            Triple("Приложения и службы", policyStatusText(hostPerms.deviceAppsAndServices, sitePermissions.deviceAppsAndServices), hostPerms.deviceAppsAndServices != null) to {
+                                openPolicyPicker("Приложения и службы", hostPerms.deviceAppsAndServices, sitePermissions.deviceAppsAndServices) {
+                                    applyHostChange(hostPerms.copy(deviceAppsAndServices = it))
+                                }
                             },
-                            SitePermRow("Устройства локальной сети", policyStatusText(hostPerms.localNetworkDevices, sitePermissions.localNetworkDevices), hostPerms.localNetworkDevices != null) {
-                                applyHostChange(hostPerms.copy(localNetworkDevices = nextPolicy(hostPerms.localNetworkDevices)))
+                            Triple("Устройства локальной сети", policyStatusText(hostPerms.localNetworkDevices, sitePermissions.localNetworkDevices), hostPerms.localNetworkDevices != null) to {
+                                openPolicyPicker("Устройства локальной сети", hostPerms.localNetworkDevices, sitePermissions.localNetworkDevices) {
+                                    applyHostChange(hostPerms.copy(localNetworkDevices = it))
+                                }
                             }
                         )
 
@@ -901,14 +975,15 @@ fun RufoxSiteInfoSheet(
                                 .verticalScroll(rememberScrollState())
                         ) {
                             RufoxSegmentedGroup {
-                                siteRows.forEachIndexed { idx, row ->
+                                siteRows.forEachIndexed { idx, (meta, onRowClick) ->
+                                    val (label, valueText, isOverridden) = meta
                                     RufoxSegmentedRow(
-                                        title = row.label,
-                                        subtitle = row.valueText,
+                                        title = label,
+                                        subtitle = valueText,
                                         shape = RufoxShapes.segmented(idx, siteRows.size),
                                         hapticsEnabled = hapticsEnabled,
-                                        onClick = row.onClick,
-                                        trailing = if (row.isOverridden) {
+                                        onClick = onRowClick,
+                                        trailing = if (isOverridden) {
                                             {
                                                 RufoxStatusPill(text = "Своё", tone = StatusTone.PRIMARY)
                                             }
@@ -1011,6 +1086,60 @@ fun RufoxSiteInfoSheet(
                                 onOpenGlobalMinistry()
                             }
                         )
+                    }
+
+                    3 -> {
+                        val picker = activePicker
+                        if (picker != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                RufoxCircleButton(
+                                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = "Назад",
+                                    hapticsEnabled = hapticsEnabled,
+                                    onClick = {
+                                        page = 1
+                                        activePicker = null
+                                    }
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = picker.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = host,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            RufoxSegmentedGroup {
+                                picker.choices.forEachIndexed { idx, choice ->
+                                    RufoxSegmentedRow(
+                                        title = choice.label,
+                                        shape = RufoxShapes.segmented(idx, picker.choices.size),
+                                        hapticsEnabled = hapticsEnabled,
+                                        onClick = choice.onSelect,
+                                        trailing = {
+                                            Icon(
+                                                imageVector = if (choice.selected) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
+                                                contentDescription = null,
+                                                tint = if (choice.selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

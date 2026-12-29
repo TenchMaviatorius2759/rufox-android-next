@@ -7319,16 +7319,18 @@
     }
 
     function updateRufoxExceptions(hosts, prepaintEnabled = false, amoled = rufoxAmoled) {
-        rufoxPrepaintEnabled = prepaintEnabled;
+        const amoledChanged = Boolean(amoled) !== rufoxAmoled;
+        const prepaintChanged = Boolean(prepaintEnabled) !== rufoxPrepaintEnabled;
+        rufoxPrepaintEnabled = Boolean(prepaintEnabled);
         rufoxAmoled = Boolean(amoled);
         applyRufoxAmoledTheme(rufoxAmoled);
-        updateRufoxPrepaint(prepaintEnabled ? hosts : null);
+        updateRufoxPrepaint(rufoxPrepaintEnabled ? hosts : null);
         const current = rufoxExcludedHosts;
-        if (
+        const hostsUnchanged =
             current === hosts ||
             (current && hosts && current.size === hosts.size &&
-                [...current].every((host) => hosts.has(host)))
-        ) {
+                [...current].every((host) => hosts.has(host)));
+        if (hostsUnchanged && !amoledChanged && !prepaintChanged) {
             return;
         }
         rufoxExcludedHosts = hosts;

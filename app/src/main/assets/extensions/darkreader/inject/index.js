@@ -1693,6 +1693,9 @@
     }
     let observer$1;
     let readyStateListener;
+    let stylesheetLoadListener;
+    let windowLoadListener;
+    let detectorTimers = [];
     function canCheckForStyle() {
         if (!(
             document.body &&
@@ -1729,25 +1732,58 @@
             detectUsingHint(hint, () => callback(true));
             return;
         }
+        let settled = false;
+        const evaluateNow = () => {
+            if (settled || !canCheckForStyle()) {
+                return;
+            }
+            runCheck((isDark) => {
+                if (isDark && !settled) {
+                    settled = true;
+                    stopDarkThemeDetector();
+                    callback(true);
+                }
+            });
+        };
         if (canCheckForStyle()) {
-            runCheck(callback);
-            return;
+            evaluateNow();
+            if (settled) {
+                return;
+            }
         }
         observer$1 = new MutationObserver(() => {
-            if (canCheckForStyle()) {
-                stopDarkThemeDetector();
-                runCheck(callback);
-            }
+            evaluateNow();
         });
-        observer$1.observe(document.documentElement, {childList: true});
+        observer$1.observe(document.documentElement, {
+            childList: true,
+            attributes: true,
+            attributeFilter: ["class", "dark", "data-theme", "data-color-mode", "data-color-scheme", "data-bs-theme"]
+        });
+        if (document.body) {
+            observer$1.observe(document.body, {
+                attributes: true,
+                attributeFilter: ["class", "dark", "data-theme", "data-color-scheme", "data-bs-theme"]
+            });
+        }
+        stylesheetLoadListener = (ev) => {
+            const target = ev && ev.target;
+            if (target && target.tagName === "LINK" && target.rel && target.rel.toLowerCase().includes("stylesheet")) {
+                evaluateNow();
+            }
+        };
+        document.addEventListener("load", stylesheetLoadListener, true);
         if (document.readyState !== "complete") {
             readyStateListener = () => {
                 if (document.readyState === "complete") {
-                    stopDarkThemeDetector();
-                    runCheck(callback);
+                    evaluateNow();
                 }
             };
             document.addEventListener("readystatechange", readyStateListener);
+            windowLoadListener = () => evaluateNow();
+            window.addEventListener("load", windowLoadListener, {once: true});
+        }
+        for (const delay of [500, 1400]) {
+            detectorTimers.push(setTimeout(evaluateNow, delay));
         }
     }
     function stopDarkThemeDetector() {
@@ -1762,6 +1798,18 @@
             );
             readyStateListener = null;
         }
+        if (stylesheetLoadListener) {
+            document.removeEventListener("load", stylesheetLoadListener, true);
+            stylesheetLoadListener = null;
+        }
+        if (windowLoadListener) {
+            window.removeEventListener("load", windowLoadListener);
+            windowLoadListener = null;
+        }
+        for (const id of detectorTimers) {
+            clearTimeout(id);
+        }
+        detectorTimers = [];
         stopDetectingUsingHint();
     }
     let hintTargetObserver;
@@ -10502,8 +10550,8 @@ _______|_______/__/ ____ \\__\\__|___\\__\\__|___\\__\\____
         removeNode(document.getElementById("dark-reader-svg"));
     }
 
-    const POST_DOM_STYLESHEET_TIMEOUT_MS = 900;
-    const SPA_STYLE_TIMEOUT_MS = 1200;
+    const POST_DOM_STYLESHEET_TIMEOUT_MS = 1500;
+    const SPA_STYLE_TIMEOUT_MS = 1500;
     let cancelNativeThemeCheck;
 
     function stopNativeThemeCheck() {

@@ -341,8 +341,19 @@ fun RufoxGeckoSurface(
                     lastClearColor = surfaceColorArgb
                     view.coverUntilFirstPaint(surfaceColorArgb)
                     view.setSession(session)
-                    lastMaxToolbarHeight = -1
-                    lastVerticalClipping = Int.MIN_VALUE
+                    lastMaxToolbarHeight = dynamicToolbarMaxHeightPx
+                    lastVerticalClipping = 0
+                    view.setDynamicToolbarMaxHeight(dynamicToolbarMaxHeightPx)
+                    view.setVerticalClipping(0)
+                    view.post {
+                        if (view.isAttachedToWindow && view.session === session) {
+                            session.compositorController.setClearColor(surfaceColorArgb)
+                            view.setDynamicToolbarMaxHeight(lastMaxToolbarHeight)
+                            view.setVerticalClipping(lastVerticalClipping)
+                            view.invalidate()
+                        }
+                    }
+                    return@AndroidView
                 }
             } else if (session != null) {
                 if (selectionDelegate != null && session.selectionActionDelegate !== selectionDelegate) {
