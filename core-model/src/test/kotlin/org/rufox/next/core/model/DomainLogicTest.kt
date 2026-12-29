@@ -257,4 +257,99 @@ class DomainLogicTest {
         assertEquals(listOf("t3", "t1", "t2", "t4"), swipeFromMiddle.map { it.id })
         assertEquals(1, swipeFromMiddle.indexOfFirst { it.id == "t1" })
     }
+
+    @Test
+    fun closedTabQueueSequentialUndoExpiryCapAndDismiss() {
+        val t1 = ClosedTabSnapshot(RufoxTab("c1", "https://a.example", "A"), null, closedAtMillis = 1000L)
+        val t2 = ClosedTabSnapshot(RufoxTab("c2", "https://b.example", "B"), null, closedAtMillis = 2000L)
+        val t3 = ClosedTabSnapshot(RufoxTab("c3", "https://c.example", "C"), null, closedAtMillis = 3000L)
+
+        var q = ClosedTabQueueLogic.push(emptyList(), t1, nowMillis = 1000L)
+        q = ClosedTabQueueLogic.push(q, t2, nowMillis = 2000L)
+        q = ClosedTabQueueLogic.push(q, t3, nowMillis = 3000L)
+        assertEquals(listOf("c1", "c2", "c3"), q.map { it.tab.id })
+
+        val (firstPop, afterFirst) = ClosedTabQueueLogic.popLatestValid(q, nowMillis = 4600L)
+        assertEquals("c3", firstPop?.tab?.id)
+        assertEquals(listOf("c2"), afterFirst.map { it.tab.id })
+
+        val (secondPop, afterSecond) = ClosedTabQueueLogic.popLatestValid(afterFirst, nowMillis = 5000L)
+        assertEquals("c2", secondPop?.tab?.id)
+        assertTrue(afterSecond.isEmpty())
+
+        val (emptyPop, stillEmpty) = ClosedTabQueueLogic.popLatestValid(afterSecond, nowMillis = 5100L)
+        assertNull(emptyPop)
+        assertTrue(stillEmpty.isEmpty())
+
+        val afterDismiss = ClosedTabQueueLogic.dismissLatest(listOf(t1, t2, t3), nowMillis = 3200L)
+        assertEquals(listOf("c1", "c2"), afterDismiss.map { it.tab.id })
+
+        var capped = emptyList<ClosedTabSnapshot>()
+        for (i in 1..30) {
+            val snap = ClosedTabSnapshot(
+                tab = RufoxTab("cap$i", "https://site$i.example", "S$i"),
+                group = null,
+                closedAtMillis = 10_000L + i
+            )
+            capped = ClosedTabQueueLogic.push(capped, snap, nowMillis = 10_000L + i)
+        }
+        assertEquals(24, capped.size)
+        assertEquals("cap7", capped.first().tab.id)
+        assertEquals("cap30", capped.last().tab.id)
+    }
+
+    @Test
+    fun ministryPolicyPermittedPrefCsvAndIdnPunycode() {
+        assertEquals("ru,xn--p1ai,su", MinistryCertPolicy.toPermittedPrefCsv(MinistryCertConfig()))
+        assertEquals(
+            "",
+            MinistryCertPolicy.toPermittedPrefCsv(
+                MinistryCertConfig(
+                    zoneRuEnabled = false,
+                    zoneRfEnabled = false,
+                    zoneSuEnabled = false,
+                    customDomains = emptyList()
+                )
+            )
+        )
+        val customCfg = MinistryCertConfig(
+            zoneRuEnabled = false,
+            zoneRfEnabled = false,
+            zoneSuEnabled = false,
+            customDomains = listOf("пример.com", "Tochka.com", "tochka.com", "192.168.0.1", "*.bad.com")
+        )
+        assertEquals("xn--e1afmkfd.com,tochka.com", MinistryCertPolicy.toPermittedPrefCsv(customCfg))
+        assertTrue(MinistryCertPolicy.coveringRules("api.tochka.com", customCfg).contains("Домен Tochka.com"))
+        assertEquals("Только отдельные домены (5)", MinistryCertPolicy.summary(customCfg))
+    }
+
+    @Test
+    fun urlResolverTranslationLanguagesAndContainerDetails() {
+        val engine = RufoxDefaults.searchEngines.first()
+        assertEquals("about:blank", RufoxUrlResolver.resolveInput("   ", engine))
+        assertEquals("https://sberbank.ru", RufoxUrlResolver.resolveInput("sberbank.ru", engine))
+        assertEquals("about:config", RufoxUrlResolver.resolveInput("about:config", engine))
+        assertEquals("online." to "sberbank.ru", RufoxUrlResolver.splitTwoToneHost("https://online.sberbank.ru/CSAFront"))
+        assertEquals("" to "github.com", RufoxUrlResolver.splitTwoToneHost("https://github.com/org/repo"))
+
+        assertEquals("ru", RufoxTranslationLanguages.normalizeCode("Русский"))
+        assertEquals("en", RufoxTranslationLanguages.normalizeCode("en-US"))
+        assertNull(RufoxTranslationLanguages.normalizeCode("und"))
+        assertTrue(RufoxTranslationLanguages.isNeverTranslateHost("https://www.sub.github.com/a", listOf("github.com")))
+        assertFalse(RufoxTranslationLanguages.isNeverTranslateHost("https://habr.com/a", listOf("github.com")))
+        assertTrue(RufoxTranslationLanguages.isNeverTranslateLanguage("en-GB", listOf("en")))
+
+        val containerTabs = listOf(
+            RufoxTab("t1", "https://online.sberbank.ru/a", "SB1", contextId = "rufox-banking"),
+            RufoxTab("t2", "https://online.sberbank.ru/b", "SB2", contextId = "rufox-banking"),
+            RufoxTab("t3", "https://gosuslugi.ru", "GU", contextId = "rufox-banking"),
+            RufoxTab("t4", "https://github.com", "GH")
+        )
+        val details = TabPartitionLogic.containerDetails(containerTabs)
+        assertEquals(1, details.size)
+        val bank = details["rufox-banking"]
+        assertEquals(3, bank?.tabCount)
+        assertEquals("online.sberbank.ru", bank?.sites?.firstOrNull()?.host)
+        assertEquals(2, bank?.sites?.firstOrNull()?.tabCount)
+    }
 }

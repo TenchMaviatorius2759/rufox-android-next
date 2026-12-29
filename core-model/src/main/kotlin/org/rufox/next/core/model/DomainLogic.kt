@@ -1,5 +1,6 @@
 package org.rufox.next.core.model
 
+import java.net.IDN
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -400,6 +401,7 @@ object RufoxTabGroupName {
 }
 
 object MinistryCertPolicy {
+    const val GECKO_PERMITTED_PREF: String = "security.rurefox.ministry_ca.permitted"
     const val MAX_CUSTOM_DOMAINS: Int = 100
     const val ROOT_CA_NAME: String = "Russian Trusted Root CA (RSA, 2022)"
     const val ROOT_CA_EXPIRY: String = "27.02.2032, 21:04:15 UTC"
@@ -481,6 +483,23 @@ object MinistryCertPolicy {
 
     fun isEnabled(config: MinistryCertConfig): Boolean {
         return config.zoneRuEnabled || config.zoneRfEnabled || config.zoneSuEnabled || config.customDomains.isNotEmpty()
+    }
+
+    fun toPermittedPrefCsv(config: MinistryCertConfig): String {
+        val entries = LinkedHashSet<String>()
+        if (config.zoneRuEnabled) entries.add("ru")
+        if (config.zoneRfEnabled) entries.add("xn--p1ai")
+        if (config.zoneSuEnabled) entries.add("su")
+        for (raw in config.customDomains) {
+            val host = normalizeInput(raw)
+            if (host.isEmpty() || host.contains('*') || host.contains(':') || ipv4Regex.matches(host)) continue
+            val ascii = runCatching { IDN.toASCII(host).lowercase(Locale.ROOT) }.getOrDefault(host)
+            if (ascii.isNotEmpty() && ascii.length <= 253) {
+                entries.add(ascii)
+            }
+            if (entries.size >= 128) break
+        }
+        return entries.joinToString(",")
     }
 
     fun summary(config: MinistryCertConfig): String {

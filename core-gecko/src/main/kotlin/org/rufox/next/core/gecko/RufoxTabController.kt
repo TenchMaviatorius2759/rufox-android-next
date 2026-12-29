@@ -147,6 +147,7 @@ class RufoxTabController(
     private val ministryAutoAttemptAt = HashMap<String, Long>()
     private val recentActiveTabIds = ArrayDeque<String>()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingPersistRunnable: Runnable? = null
     private var lastMarkedActiveTabId: String? = null
     @Volatile
     private var isActivityStarted: Boolean = true
@@ -1344,11 +1345,11 @@ class RufoxTabController(
     }
 
     fun persistNow() {
-        persistCurrent()
+        persistCurrentNow()
     }
 
     fun releaseAll() {
-        persistCurrent()
+        persistCurrentNow()
         paintCurtainRunnables.values.forEach { mainHandler.removeCallbacks(it) }
         paintCurtainRunnables.clear()
         setPipKeepActive(false)
@@ -1363,6 +1364,18 @@ class RufoxTabController(
     }
 
     private fun persistCurrent() {
+        pendingPersistRunnable?.let { mainHandler.removeCallbacks(it) }
+        val task = Runnable {
+            pendingPersistRunnable = null
+            persistCurrentNow()
+        }
+        pendingPersistRunnable = task
+        mainHandler.postDelayed(task, 600L)
+    }
+
+    private fun persistCurrentNow() {
+        pendingPersistRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingPersistRunnable = null
         val cur = _state.value
         onPersistSession(
             PersistedSessionState(

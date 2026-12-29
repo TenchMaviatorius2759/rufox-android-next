@@ -15,8 +15,8 @@ android {
         applicationId = "org.rufox.next"
         minSdk = 29
         targetSdk = 36
-        versionCode = 29
-        versionName = "0.9.18"
+        versionCode = 30
+        versionName = "0.9.19"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -74,5 +74,4 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.kotlinx.coroutines.android)
-    implementation(libs.mozilla.geckoview)
 }

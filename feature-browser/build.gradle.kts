@@ -29,5 +29,4 @@ dependencies {
     implementation(project(":core-design"))
     implementation(project(":core-model"))
     implementation(project(":core-gecko"))
-    implementation(libs.mozilla.geckoview)
 }

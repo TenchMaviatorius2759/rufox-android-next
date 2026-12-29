@@ -2,12 +2,14 @@ package org.rufox.next.core.gecko
 
 import android.content.Context
 import org.mozilla.geckoview.ContentBlocking
+import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.StorageController
 import org.rufox.next.core.model.BrowserSettings
 import org.rufox.next.core.model.CustomTrackingConfig
 import org.rufox.next.core.model.DnsMode
+import org.rufox.next.core.model.MinistryCertPolicy
 import org.rufox.next.core.model.PermissionPolicy
 import org.rufox.next.core.model.ThemeMode
 import org.rufox.next.core.model.TrackingProtectionLevel
@@ -57,6 +59,13 @@ object RufoxGeckoRuntime {
             }
         }
         applyContentBlocking(rs.contentBlocking, settings)
+        runCatching {
+            GeckoPreferenceController.setGeckoPref(
+                MinistryCertPolicy.GECKO_PERMITTED_PREF,
+                MinistryCertPolicy.toPermittedPrefCsv(settings.ministryCert),
+                GeckoPreferenceController.PREF_BRANCH_USER
+            )
+        }
     }
 
     private fun buildCustomAntiTracking(cfg: CustomTrackingConfig): Int {

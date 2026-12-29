@@ -9,6 +9,12 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
+        val localGeckoMaven = file("local-gecko-maven")
+        if (localGeckoMaven.isDirectory) {
+            maven {
+                url = localGeckoMaven.toURI()
+            }
+        }
         google()
         mavenCentral()
         maven {

@@ -10,4 +10,5 @@ build/
 *.apk
 *.aab
 *.sha256
+local-gecko-maven/
 .DS_Store

@@ -34,6 +34,50 @@ jobs:
         with:
           gradle-version: '9.8.1'
 
+      - name: Fetch Custom Rufox GeckoView (Optional)
+        env:
+          RUFOX_GECKO_TOKEN: ${{ secrets.RUFOX_GECKO_TOKEN }}
+          RUFOX_GECKO_MAVEN_URL: ${{ vars.RUFOX_GECKO_MAVEN_URL }}
+          RUFOX_GECKO_TAG: ${{ vars.RUFOX_GECKO_TAG }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/gecko-dl"
+          downloaded=0
+          if [ -n "$RUFOX_GECKO_TOKEN" ]; then
+            export GH_TOKEN="$RUFOX_GECKO_TOKEN"
+            tag="$RUFOX_GECKO_TAG"
+            if [ -z "$tag" ]; then
+              tag=$(gh release list --repo TenchMaviatorius2759/mobile-android-private --limit 20 --json tagName -q '.[] | select(.tagName | startswith("gecko-v")) | .tagName' | head -n 1 || true)
+            fi
+            if [ -n "$tag" ]; then
+              echo "Downloading custom rufox-gecko release: $tag"
+              gh release download "$tag" \
+                --repo TenchMaviatorius2759/mobile-android-private \
+                --dir "${RUNNER_TEMP}/gecko-dl" \
+                --pattern 'rufox-gecko-maven-arm64-v8a.tar.gz' \
+                --pattern 'SHA256SUMS.txt'
+              downloaded=1
+            else
+              echo "No gecko-v* release found in mobile-android-private; falling back to upstream Maven GeckoView"
+            fi
+          elif [ -n "$RUFOX_GECKO_MAVEN_URL" ]; then
+            echo "Downloading custom rufox-gecko archive from RUFOX_GECKO_MAVEN_URL"
+            curl -fsSL "$RUFOX_GECKO_MAVEN_URL" -o "${RUNNER_TEMP}/gecko-dl/rufox-gecko-maven-arm64-v8a.tar.gz"
+            downloaded=1
+          fi
+          if [ "$downloaded" -eq 1 ]; then
+            if [ -f "${RUNNER_TEMP}/gecko-dl/SHA256SUMS.txt" ]; then
+              (cd "${RUNNER_TEMP}/gecko-dl" && grep 'rufox-gecko-maven-arm64-v8a.tar.gz' SHA256SUMS.txt | sha256sum -c -)
+            fi
+            rm -rf local-gecko-maven
+            mkdir -p local-gecko-maven
+            tar -xzf "${RUNNER_TEMP}/gecko-dl/rufox-gecko-maven-arm64-v8a.tar.gz" -C local-gecko-maven
+            test -f local-gecko-maven/rufox-gecko.properties
+            cat local-gecko-maven/rufox-gecko.properties
+          else
+            echo "Using upstream Maven GeckoView (configure RUFOX_GECKO_TOKEN or RUFOX_GECKO_MAVEN_URL for C++ Ministry CA AAR)"
+          fi
+
       - name: Run Unit Tests
         run: gradle :core-model:test :core-storage:testDebugUnitTest --stacktrace
 

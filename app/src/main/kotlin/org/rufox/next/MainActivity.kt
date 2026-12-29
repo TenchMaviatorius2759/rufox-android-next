@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
@@ -12,7 +13,10 @@ import android.graphics.Color
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.SystemClock
+import android.provider.MediaStore
+import android.provider.Settings
 import android.security.KeyChain
 import android.util.Rational
 import android.view.InputDevice
@@ -21,6 +25,7 @@ import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -106,6 +111,7 @@ class MainActivity : ComponentActivity() {
     private var isInPipMode by mutableStateOf(false)
     private var latestMediaState by mutableStateOf(MediaPlaybackState())
     private var notifPermissionRequested: Boolean = false
+    private var lastDownloadPruneAtMs: Long = 0L
     private var pendingEdgeDown: MotionEvent? = null
     private var edgeGestureSwallowing: Boolean = false
     private var replayingEdgeTouch: Boolean = false
@@ -561,7 +567,12 @@ class MainActivity : ComponentActivity() {
         if (::tabController.isInitialized) {
             tabController.onActivityResumed()
         }
-        if (::downloadManager.isInitialized && currentDownloads.isNotEmpty()) {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (::downloadManager.isInitialized &&
+            currentDownloads.isNotEmpty() &&
+            nowElapsed - lastDownloadPruneAtMs >= 60_000L
+        ) {
+            lastDownloadPruneAtMs = nowElapsed
             lifecycleScope.launch {
                 downloadManager.pruneMissingFiles(currentDownloads)
             }
@@ -989,6 +1000,29 @@ class MainActivity : ComponentActivity() {
 
     private fun installMinistryRootCaInAndroid() {
         val der = RufoxMinistryCertVerifier.loadRootCaDer(applicationContext) ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                val saved = exportRootCaToDownloads(der)
+                withContext(Dispatchers.Main) {
+                    val msg = if (saved) {
+                        "Файл russian_trusted_root_ca.cer сохранён в Загрузки. Откройте: Установить сертификат → Сертификат ЦС"
+                    } else {
+                        "Не удалось сохранить сертификат в Загрузки"
+                    }
+                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                    if (saved) {
+                        val opened = runCatching {
+                            startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
+                            true
+                        }.getOrDefault(false)
+                        if (!opened) {
+                            runCatching { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+                        }
+                    }
+                }
+            }
+            return
+        }
         runCatching {
             val intent = KeyChain.createInstallIntent().apply {
                 putExtra(KeyChain.EXTRA_CERTIFICATE, der)
@@ -996,6 +1030,36 @@ class MainActivity : ComponentActivity() {
             }
             startActivity(intent)
         }
+    }
+
+    private fun exportRootCaToDownloads(der: ByteArray): Boolean {
+        val resolver = applicationContext.contentResolver
+        val fileName = "russian_trusted_root_ca.cer"
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+            put(MediaStore.Downloads.MIME_TYPE, "application/x-x509-ca-cert")
+            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val uri = runCatching {
+            resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+        }.getOrNull() ?: return false
+        val written = runCatching {
+            resolver.openOutputStream(uri)?.use { out ->
+                out.write(der)
+                out.flush()
+                true
+            } ?: false
+        }.getOrDefault(false)
+        if (!written) {
+            runCatching { resolver.delete(uri, null, null) }
+            return false
+        }
+        val done = ContentValues().apply {
+            put(MediaStore.Downloads.IS_PENDING, 0)
+        }
+        runCatching { resolver.update(uri, done, null, null) }
+        return true
     }
 
     private fun requestPostNotificationsIfNeeded() {

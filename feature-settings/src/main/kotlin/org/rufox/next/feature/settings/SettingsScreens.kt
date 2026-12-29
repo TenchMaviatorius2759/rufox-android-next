@@ -1845,7 +1845,7 @@ fun MinistryCertScreen(
                 RufoxSegmentedGroup {
                     RufoxSegmentedRow(
                         title = "Установить корень в Android",
-                        subtitle = "Доверие для поддоменов и API банков через систему",
+                        subtitle = "Сохранит .cer в Загрузки и откроет Настройки → Сертификат ЦС",
                         icon = Icons.Rounded.Security,
                         shape = RufoxShapes.segmented(0, 2),
                         hapticsEnabled = hapticsEnabled,

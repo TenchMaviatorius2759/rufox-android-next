@@ -27,7 +27,19 @@ android {
 
 dependencies {
     api(project(":core-model"))
-    implementation(libs.mozilla.geckoview)
+    val customGeckoProps = rootProject.file("local-gecko-maven/rufox-gecko.properties")
+    val customGeckoCoord = if (customGeckoProps.isFile) {
+        val props = java.util.Properties()
+        customGeckoProps.inputStream().use { props.load(it) }
+        props.getProperty("coordinate")?.trim().orEmpty()
+    } else {
+        ""
+    }
+    if (customGeckoCoord.isNotEmpty()) {
+        api(customGeckoCoord)
+    } else {
+        api(libs.mozilla.geckoview)
+    }
     implementation(libs.kotlinx.coroutines.android)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
