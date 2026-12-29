@@ -1,5 +1,6 @@
 package org.rufox.next.core.storage
 
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -7,7 +8,9 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Base64
+import android.webkit.MimeTypeMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.rufox.next.core.model.DownloadConfig
 import org.rufox.next.core.model.DownloadStatus
+import org.rufox.next.core.model.RufoxDownloadClassifier
 import org.rufox.next.core.model.RufoxDownloadItem
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -91,7 +95,7 @@ class RufoxDownloadManager(
         spoolFilePath: String? = null,
         onFinished: ((RufoxDownloadItem) -> Unit)? = null
     ): String {
-        val safeMime = mimeType.substringBefore(';').trim().ifBlank { "application/octet-stream" }
+        val safeMime = resolveEffectiveMimeType(fileName, mimeType)
         val safeName = sanitizeFileName(fileName, safeMime)
         val id = UUID.randomUUID().toString()
         val persistedUrl = persistedUrlForStorage(url, safeMime)
@@ -267,13 +271,16 @@ class RufoxDownloadManager(
             return false
         }
         return runCatching {
+            val uri = Uri.parse(uriStr)
+            val effectiveMime = resolveEffectiveMimeType(item.fileName, item.mimeType)
             val intent = Intent(Intent.ACTION_SEND).apply {
-                type = item.mimeType.ifBlank { "*/*" }
-                putExtra(Intent.EXTRA_STREAM, Uri.parse(uriStr))
+                type = effectiveMime
+                putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newRawUri(item.fileName, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(Intent.createChooser(intent, item.fileName).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             })
             true
         }.getOrDefault(false)
@@ -296,14 +303,66 @@ class RufoxDownloadManager(
             scope.launch(Dispatchers.IO) { repository.removeDownload(item.id) }
             return false
         }
-        return runCatching {
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(Uri.parse(uriStr), item.mimeType.ifBlank { "*/*" })
+        val uri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return false
+        val effectiveMime = resolveEffectiveMimeType(item.fileName, item.mimeType)
+        val isApk = effectiveMime == "application/vnd.android.package-archive" ||
+            RufoxDownloadClassifier.extensionOf(item.fileName) == "apk"
+
+        if (isApk) {
+            if (!context.packageManager.canRequestPackageInstalls()) {
+                val permIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                return runCatching {
+                    context.startActivity(permIntent)
+                    true
+                }.getOrDefault(false)
+            }
+            val apkIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                clipData = ClipData.newRawUri(item.fileName, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(Intent.createChooser(intent, item.fileName).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            })
+            return runCatching {
+                context.startActivity(apkIntent)
+                true
+            }.getOrDefault(false)
+        }
+
+        val typedIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, effectiveMime)
+            clipData = ClipData.newRawUri(item.fileName, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val hasTypedHandler = runCatching {
+            context.packageManager.queryIntentActivities(typedIntent, 0).isNotEmpty()
+        }.getOrDefault(false)
+        if (hasTypedHandler) {
+            val launched = runCatching {
+                context.startActivity(
+                    Intent.createChooser(typedIntent, item.fileName).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                )
+                true
+            }.getOrDefault(false)
+            if (launched) return true
+        }
+
+        val wildcardIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "*/*")
+            clipData = ClipData.newRawUri(item.fileName, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            context.startActivity(
+                Intent.createChooser(wildcardIntent, item.fileName).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            )
             true
         }.getOrDefault(false)
     }
@@ -670,6 +729,17 @@ class RufoxDownloadManager(
     }
 
     companion object {
+        fun resolveEffectiveMimeType(fileName: String, rawMime: String?): String {
+            val base = RufoxDownloadClassifier.resolveMimeType(fileName, rawMime)
+            if (base != "application/octet-stream") return base
+            val ext = RufoxDownloadClassifier.extensionOf(fileName)
+            if (ext.isNotEmpty()) {
+                val fromSystem = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                if (!fromSystem.isNullOrBlank()) return fromSystem
+            }
+            return base
+        }
+
         fun formatTreeUriToPath(uri: Uri): String {
             val docId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull() ?: return uri.toString()
             return if (docId.startsWith("primary:")) {

@@ -9,19 +9,6 @@ enum class ThemeMode {
     LIGHT
 }
 
-@Serializable
-enum class DarkSitesMode(val label: String) {
-    ULTIMA_DARK("UltimaDark (рекомендуется)"),
-    DARK_READER("Dark Reader"),
-    CHROME_LAB("Argon / Chrome (CIELAB)")
-}
-
-@Serializable
-enum class TabsViewMode {
-    LIST,
-    GRID
-}
-
 enum class TabSwipeOutcome {
     SWITCHED,
     REACHED_BOUNDARY,
@@ -88,13 +75,6 @@ enum class TranslatorProvider(
         description = "Быстрый встроенный перевод страницы на месте",
         maxTexts = 20,
         maxChars = 4000
-    ),
-    LOCAL_GECKO(
-        shortLabel = "Firefox",
-        title = "Firefox (локально)",
-        description = "Офлайн-модели GeckoView прямо на устройстве",
-        maxTexts = 0,
-        maxChars = 0
     )
 }
 
@@ -114,14 +94,16 @@ data class PageTranslationState(
     val error: String? = null
 )
 
-data class TranslationModelInfo(
-    val languageCode: String,
-    val displayName: String,
-    val nativeName: String,
-    val isDownloaded: Boolean,
-    val sizeBytes: Long,
-    val isBusy: Boolean = false
-)
+enum class DownloadFileCategory(val label: String) {
+    ALL("Все"),
+    IMAGES("Изображения"),
+    VIDEO("Видео"),
+    AUDIO("Аудио"),
+    DOCUMENTS("Документы"),
+    APK("Установочные"),
+    ARCHIVES("Архивы"),
+    OTHER("Другое")
+}
 
 @Serializable
 enum class PermissionPolicy(val label: String) {
@@ -399,15 +381,11 @@ data class MinistryCertConfig(
 
 @Serializable
 data class BrowserSettings(
-    val settingsSchemaVersion: Int = 4,
+    val settingsSchemaVersion: Int = 5,
     val themeMode: ThemeMode = ThemeMode.DARK,
     val darkSitesEnabled: Boolean = true,
-    val darkSitesMode: DarkSitesMode = DarkSitesMode.ULTIMA_DARK,
-    val darkSitesAutoDetect: Boolean = true,
-    val darkSitesExceptions: List<String> = listOf("ozon.ru"),
     val backgroundMediaPlayback: Boolean = true,
     val pictureInPictureEnabled: Boolean = true,
-    val tabsViewMode: TabsViewMode = TabsViewMode.LIST,
     val startupDestination: StartupDestination = StartupDestination.LAST_TAB,
     val bookmarkSortOrder: BookmarkSortOrder = BookmarkSortOrder.POSITIONAL,
     val search: SearchSettings = SearchSettings(),

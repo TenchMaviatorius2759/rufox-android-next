@@ -788,14 +788,11 @@ fun RufoxSiteInfoSheet(
     tab: RufoxTab,
     trackingLabel: String,
     trackingEnabledOnSite: Boolean,
-    darkSitesGlobalEnabled: Boolean = false,
-    darkModeEnabledOnSite: Boolean = true,
     sitePermissions: SitePermissionsConfig,
     ministryConfig: MinistryCertConfig,
     hapticsEnabled: Boolean,
     onDismiss: () -> Unit,
     onToggleTrackingForSite: (Boolean) -> Unit,
-    onToggleDarkModeForSite: (host: String, enable: Boolean) -> Unit = { _, _ -> },
     onUpdateHostPermissions: (host: String, updated: SiteHostPermissions?) -> Unit,
     onToggleMinistryHost: (host: String, enable: Boolean) -> Unit,
     onOpenGlobalPermissions: () -> Unit,
@@ -944,38 +941,22 @@ fun RufoxSiteInfoSheet(
                             )
                         }
 
-                        val showDarkToggle = darkSitesGlobalEnabled && validHost
-                        val totalMainRows = if (showDarkToggle) 4 else 3
-                        var rowIdx = 0
                         RufoxSegmentedGroup {
                             RufoxSwitchRow(
                                 title = "Защита от отслеживания на сайте",
                                 subtitle = if (trackingEnabledOnSite) trackingLabel else "Отключена для $host",
                                 checked = trackingEnabledOnSite,
-                                shape = RufoxShapes.segmented(rowIdx++, totalMainRows),
+                                shape = RufoxShapes.segmented(0, 3),
                                 hapticsEnabled = hapticsEnabled,
                                 onCheckedChange = { enabled ->
                                     onToggleTrackingForSite(enabled)
                                     onDismiss()
                                 }
                             )
-                            if (showDarkToggle) {
-                                RufoxSwitchRow(
-                                    title = "Тёмный режим на этом сайте",
-                                    subtitle = if (darkModeEnabledOnSite) "Включён для $host" else "В списке исключений",
-                                    checked = darkModeEnabledOnSite,
-                                    shape = RufoxShapes.segmented(rowIdx++, totalMainRows),
-                                    hapticsEnabled = hapticsEnabled,
-                                    onCheckedChange = { enabled ->
-                                        onToggleDarkModeForSite(host, enabled)
-                                        onDismiss()
-                                    }
-                                )
-                            }
                             RufoxSegmentedRow(
                                 title = "Разрешения для сайта",
                                 subtitle = if (overrideCount > 0) "Изменено правил: $overrideCount" else "По умолчанию для $host",
-                                shape = RufoxShapes.segmented(rowIdx++, totalMainRows),
+                                shape = RufoxShapes.segmented(1, 3),
                                 showChevron = true,
                                 hapticsEnabled = hapticsEnabled,
                                 onClick = {
@@ -994,7 +975,7 @@ fun RufoxSiteInfoSheet(
                                     isCustomMinistryHost -> "Активно (добавлен домен)"
                                     else -> MinistryCertPolicy.summary(ministryConfig)
                                 },
-                                shape = RufoxShapes.segmented(rowIdx, totalMainRows),
+                                shape = RufoxShapes.segmented(2, 3),
                                 showChevron = true,
                                 hapticsEnabled = hapticsEnabled,
                                 onClick = {

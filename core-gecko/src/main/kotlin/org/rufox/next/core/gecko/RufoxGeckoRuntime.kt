@@ -11,7 +11,6 @@ import org.rufox.next.core.model.CustomTrackingConfig
 import org.rufox.next.core.model.DnsMode
 import org.rufox.next.core.model.MinistryCertPolicy
 import org.rufox.next.core.model.PermissionPolicy
-import org.rufox.next.core.model.ThemeMode
 import org.rufox.next.core.model.TrackingProtectionLevel
 
 object RufoxGeckoRuntime {
@@ -27,8 +26,8 @@ object RufoxGeckoRuntime {
 
     fun applyRuntimeSettings(runtime: GeckoRuntime, settings: BrowserSettings) {
         val rs = runtime.settings
-        val wantDark = settings.darkSitesEnabled || settings.themeMode != ThemeMode.LIGHT
-        rs.setPreferredColorScheme(toGeckoColorScheme(settings.themeMode, settings.darkSitesEnabled))
+        val wantDark = settings.darkSitesEnabled
+        rs.setPreferredColorScheme(toGeckoColorScheme(settings.darkSitesEnabled))
         val fppOverrides = if (wantDark) "-CSSPrefersColorScheme" else ""
         rs.setFingerprintingProtectionOverrides(fppOverrides)
         rs.setBaselineFingerprintingProtectionOverrides(fppOverrides)
@@ -180,9 +179,8 @@ object RufoxGeckoRuntime {
             .extensionsProcessEnabled(true)
             .extensionsWebAPIEnabled(true)
             .enterpriseRootsEnabled(true)
-            .translationsOfferPopup(false)
             .crashPullNeverShowAgain(true)
-            .preferredColorScheme(toGeckoColorScheme(settings.themeMode, settings.darkSitesEnabled))
+            .preferredColorScheme(toGeckoColorScheme(settings.darkSitesEnabled))
             .allowInsecureConnections(
                 if (settings.httpsOnly) GeckoRuntimeSettings.HTTPS_ONLY
                 else GeckoRuntimeSettings.HTTPS_ONLY_PRIVATE
@@ -214,8 +212,8 @@ object RufoxGeckoRuntime {
         }
     }
 
-    private fun toGeckoColorScheme(mode: ThemeMode, darkSitesEnabled: Boolean): Int {
-        return if (darkSitesEnabled || mode != ThemeMode.LIGHT) {
+    private fun toGeckoColorScheme(darkSitesEnabled: Boolean): Int {
+        return if (darkSitesEnabled) {
             GeckoRuntimeSettings.COLOR_SCHEME_DARK
         } else {
             GeckoRuntimeSettings.COLOR_SCHEME_LIGHT

@@ -16,7 +16,6 @@ import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.MediaSession
-import org.mozilla.geckoview.TranslationsController
 import org.mozilla.geckoview.WebRequestError
 import org.mozilla.geckoview.WebResponse
 import org.rufox.next.core.model.AutoplayPolicy
@@ -26,14 +25,12 @@ import org.rufox.next.core.model.ClosedTabSnapshot
 import org.rufox.next.core.model.ContextMenuData
 import org.rufox.next.core.model.MediaPlaybackState
 import org.rufox.next.core.model.MinistryCertPolicy
-import org.rufox.next.core.model.PageTranslationState
 import org.rufox.next.core.model.PermissionPolicy
 import org.rufox.next.core.model.PersistedSessionState
 import org.rufox.next.core.model.RufoxDefaults
 import org.rufox.next.core.model.RufoxTab
 import org.rufox.next.core.model.RufoxTabGroup
 import org.rufox.next.core.model.RufoxTabGroupName
-import org.rufox.next.core.model.RufoxTranslationLanguages
 import org.rufox.next.core.model.RufoxUrlResolver
 import org.rufox.next.core.model.SearchEngineConfig
 import org.rufox.next.core.model.TabHistoryEntry
@@ -44,7 +41,6 @@ import org.rufox.next.core.model.ThemeMode
 import org.rufox.next.core.model.TrackingProtectionLevel
 import org.rufox.next.core.model.TranslationPhase
 import org.rufox.next.core.model.TranslatorConfig
-import org.rufox.next.core.model.TranslatorProvider
 import org.rufox.next.core.model.WebChoiceOption
 import org.rufox.next.core.model.WebPromptRequest
 import java.io.InputStream
@@ -67,8 +63,6 @@ data class BrowserEngineState(
     val activeTabId: String? = null,
     val fullscreenTabId: String? = null,
     val tabHistory: Map<String, List<TabHistoryEntry>> = emptyMap(),
-    val localTranslations: Map<String, PageTranslationState> = emptyMap(),
-    val localDetectedLanguages: Map<String, String> = emptyMap(),
     val awaitingFirstPaintTabIds: Set<String> = emptySet(),
     val closedTabsQueue: List<ClosedTabSnapshot> = emptyList(),
     val sessionRevision: Int = 0
@@ -94,12 +88,6 @@ data class BrowserEngineState(
 
     val activeTabHistory: List<TabHistoryEntry>
         get() = activeTabId?.let { tabHistory[it] }.orEmpty()
-
-    val activeLocalTranslation: PageTranslationState?
-        get() {
-            val tab = activeTab ?: return null
-            return localTranslations[tab.id]?.takeIf { it.url == tab.url }
-        }
 
     val isInFullscreen: Boolean
         get() = fullscreenTabId != null && fullscreenTabId == activeTabId
@@ -696,11 +684,7 @@ class RufoxTabController(
     fun toggleOrTranslateActiveTab(config: TranslatorConfig) {
         val active = _state.value.activeTab ?: return
         if (!RufoxPageTranslator.isWebPage(active.url)) return
-        val localActive = _state.value.localTranslations[active.id]?.let {
-            it.url == active.url && (it.phase == TranslationPhase.TRANSLATING || it.phase == TranslationPhase.TRANSLATED)
-        } == true
-        val externalActive = RufoxPageTranslator.isExternalActiveFor(active.url)
-        if (localActive || externalActive) {
+        if (RufoxPageTranslator.isExternalActiveFor(active.url)) {
             restoreActiveTabTranslation()
         } else {
             translateActiveTabWith(config)
@@ -709,137 +693,16 @@ class RufoxTabController(
 
     fun translateActiveTabWith(config: TranslatorConfig) {
         val active = _state.value.activeTab ?: return
-        val session = getSession(active.id) ?: return
+        getSession(active.id) ?: return
         if (!RufoxPageTranslator.isWebPage(active.url)) return
         ensureActiveWebTabMarked()
-
-        val hadLocal = _state.value.localTranslations[active.id]?.let {
-            it.url == active.url && (it.phase == TranslationPhase.TRANSLATING || it.phase == TranslationPhase.TRANSLATED)
-        } == true
-        val hadExternal = RufoxPageTranslator.isExternalActiveFor(active.url)
-
-        if (config.provider == TranslatorProvider.LOCAL_GECKO) {
-            if (hadExternal) {
-                RufoxPageTranslator.restore(active.url)
-                mainHandler.postDelayed({
-                    runLocalTranslation(active.id, active.url, session, config)
-                }, 200L)
-            } else {
-                runLocalTranslation(active.id, active.url, session, config)
-            }
-        } else {
-            if (hadLocal) {
-                runCatching { session.sessionTranslation?.restoreOriginalPage() }
-                _state.update { cur -> cur.copy(localTranslations = cur.localTranslations - active.id) }
-                mainHandler.postDelayed({
-                    RufoxPageTranslator.translate(runtime, config, active.url) {
-                        ensureActiveWebTabMarked()
-                    }
-                }, 360L)
-            } else {
-                RufoxPageTranslator.translate(runtime, config, active.url) {
-                    ensureActiveWebTabMarked()
-                }
-            }
+        RufoxPageTranslator.translate(runtime, config, active.url) {
+            ensureActiveWebTabMarked()
         }
-    }
-
-    private fun runLocalTranslation(
-        tabId: String,
-        url: String,
-        session: GeckoSession,
-        config: TranslatorConfig
-    ) {
-        RufoxPageTranslator.fetchSupportedLocalLanguagesIfNeeded()
-        val targetCode = RufoxTranslationLanguages.effectiveTargetCode(config.targetLanguage)
-        val supportedFrom = RufoxPageTranslator.supportedLocalFromCodes.value
-        val detectedLocal = _state.value.localDetectedLanguages[tabId]
-        val detectedExt = RufoxPageTranslator.detectedLanguageFor(url)
-        val candidateFrom = listOfNotNull(detectedLocal, detectedExt)
-            .mapNotNull { RufoxTranslationLanguages.normalizeCode(it) }
-            .firstOrNull { code -> code != targetCode && (supportedFrom.isEmpty() || code in supportedFrom) }
-        val fromCode = candidateFrom
-            ?: supportedFrom.firstOrNull { it == "en" && it != targetCode }
-            ?: supportedFrom.firstOrNull { it != targetCode }
-            ?: if (targetCode == "en") "ru" else "en"
-
-        val translation = session.sessionTranslation
-        if (translation == null) {
-            _state.update { cur ->
-                cur.copy(
-                    localTranslations = cur.localTranslations + (
-                        tabId to PageTranslationState(
-                            url = url,
-                            phase = TranslationPhase.ERROR,
-                            provider = TranslatorProvider.LOCAL_GECKO,
-                            sourceLanguage = fromCode,
-                            targetLanguage = targetCode,
-                            error = "Локальный переводчик недоступен"
-                        )
-                    )
-                )
-            }
-            return
-        }
-
-        _state.update { cur ->
-            cur.copy(
-                localTranslations = cur.localTranslations + (
-                    tabId to PageTranslationState(
-                        url = url,
-                        phase = TranslationPhase.TRANSLATING,
-                        provider = TranslatorProvider.LOCAL_GECKO,
-                        sourceLanguage = fromCode,
-                        targetLanguage = targetCode
-                    )
-                )
-            )
-        }
-        val options = TranslationsController.SessionTranslation.TranslationOptions.Builder()
-            .downloadModel(true)
-            .build()
-        translation.translate(fromCode, targetCode, options).accept(
-            {
-                _state.update { cur ->
-                    val existing = cur.localTranslations[tabId]
-                    if (existing != null && existing.url == url && existing.phase == TranslationPhase.TRANSLATING) {
-                        cur.copy(
-                            localTranslations = cur.localTranslations + (
-                                tabId to existing.copy(phase = TranslationPhase.TRANSLATED, error = null)
-                            )
-                        )
-                    } else {
-                        cur
-                    }
-                }
-            },
-            {
-                _state.update { cur ->
-                    cur.copy(
-                        localTranslations = cur.localTranslations + (
-                            tabId to PageTranslationState(
-                                url = url,
-                                phase = TranslationPhase.ERROR,
-                                provider = TranslatorProvider.LOCAL_GECKO,
-                                sourceLanguage = fromCode,
-                                targetLanguage = targetCode,
-                                error = "Локальный перевод недоступен для этой пары языков"
-                            )
-                        )
-                    )
-                }
-            }
-        )
     }
 
     fun restoreActiveTabTranslation() {
         val active = _state.value.activeTab ?: return
-        val session = sessions[active.id]
-        val hadLocal = _state.value.localTranslations[active.id] != null
-        if (hadLocal) {
-            runCatching { session?.sessionTranslation?.restoreOriginalPage() }
-            _state.update { cur -> cur.copy(localTranslations = cur.localTranslations - active.id) }
-        }
         if (RufoxPageTranslator.externalStatusFor(active.url) != null || RufoxPageTranslator.isExternalActiveFor(active.url)) {
             RufoxPageTranslator.restore(active.url)
         }
@@ -847,10 +710,6 @@ class RufoxTabController(
 
     fun clearActiveTranslationError() {
         val active = _state.value.activeTab ?: return
-        val local = _state.value.localTranslations[active.id]
-        if (local?.phase == TranslationPhase.ERROR) {
-            _state.update { cur -> cur.copy(localTranslations = cur.localTranslations - active.id) }
-        }
         if (RufoxPageTranslator.externalStatusFor(active.url)?.phase == TranslationPhase.ERROR) {
             RufoxPageTranslator.clearStatus()
         }
@@ -928,9 +787,7 @@ class RufoxTabController(
             tabs = remaining,
             groups = TabPartitionLogic.pruneEmptyGroups(remaining, cur.groups),
             activeTabId = nextActive,
-            tabHistory = cur.tabHistory - toRemove,
-            localTranslations = cur.localTranslations - toRemove,
-            localDetectedLanguages = cur.localDetectedLanguages - toRemove
+            tabHistory = cur.tabHistory - toRemove
         )
         updateSessionActivity(nextActive)
         persistCurrent()
@@ -980,8 +837,6 @@ class RufoxTabController(
             activeTabId = nextActiveId,
             fullscreenTabId = if (cur.fullscreenTabId == tabId) null else cur.fullscreenTabId,
             tabHistory = cur.tabHistory - tabId,
-            localTranslations = cur.localTranslations - tabId,
-            localDetectedLanguages = cur.localDetectedLanguages - tabId,
             closedTabsQueue = nextClosedQueue
         )
         updateSessionActivity(nextActiveId)
@@ -1197,6 +1052,28 @@ class RufoxTabController(
             cur.copy(tabs = updatedTabs, groups = TabPartitionLogic.pruneEmptyGroups(updatedTabs, cur.groups))
         }
         persistCurrent()
+    }
+
+    fun removeTabsFromGroup(tabIds: Set<String>) {
+        if (tabIds.isEmpty()) return
+        _state.update { cur ->
+            val updatedTabs = cur.tabs.map { tab ->
+                if (tab.id in tabIds) tab.copy(groupId = null) else tab
+            }
+            cur.copy(tabs = updatedTabs, groups = TabPartitionLogic.pruneEmptyGroups(updatedTabs, cur.groups))
+        }
+        persistCurrent()
+    }
+
+    fun closeTabs(tabIds: Set<String>): Boolean {
+        if (tabIds.isEmpty()) return false
+        var emptied = false
+        tabIds.forEach { id ->
+            if (closeTab(id)) {
+                emptied = true
+            }
+        }
+        return emptied
     }
 
     fun renameGroup(groupId: String, newTitle: String) {
@@ -2229,74 +2106,6 @@ class RufoxTabController(
             }
         }
 
-        session.setTranslationsSessionDelegate(object : TranslationsController.SessionTranslation.Delegate {
-            override fun onTranslationStateChange(
-                session: GeckoSession,
-                translationState: TranslationsController.SessionTranslation.TranslationState?
-            ) {
-                val stateObj = translationState ?: return
-                val tabUrl = _state.value.tabs.firstOrNull { it.id == tabId }?.url.orEmpty()
-                val detected = stateObj.detectedLanguages?.docLangTag?.let {
-                    RufoxTranslationLanguages.normalizeCode(it)
-                }
-                if (detected != null) {
-                    _state.update { cur ->
-                        cur.copy(localDetectedLanguages = cur.localDetectedLanguages + (tabId to detected))
-                    }
-                }
-                val pair = stateObj.requestedTranslationPair
-                val err = stateObj.error
-                val hasVisible = stateObj.hasVisibleChange
-                if (pair != null) {
-                    val toCode = RufoxTranslationLanguages.normalizeCode(pair.toLanguage)
-                        ?: RufoxTranslationLanguages.effectiveTargetCode(settingsProvider().translator.targetLanguage)
-                    val fromCode = RufoxTranslationLanguages.normalizeCode(pair.fromLanguage) ?: detected
-                    val phase = when {
-                        !err.isNullOrBlank() -> TranslationPhase.ERROR
-                        hasVisible -> TranslationPhase.TRANSLATED
-                        else -> TranslationPhase.TRANSLATING
-                    }
-                    _state.update { cur ->
-                        cur.copy(
-                            localTranslations = cur.localTranslations + (
-                                tabId to PageTranslationState(
-                                    url = tabUrl,
-                                    phase = phase,
-                                    provider = TranslatorProvider.LOCAL_GECKO,
-                                    sourceLanguage = fromCode,
-                                    targetLanguage = toCode,
-                                    error = err?.takeIf { it.isNotBlank() }
-                                )
-                            )
-                        )
-                    }
-                } else if (!err.isNullOrBlank()) {
-                    _state.update { cur ->
-                        cur.copy(
-                            localTranslations = cur.localTranslations + (
-                                tabId to PageTranslationState(
-                                    url = tabUrl,
-                                    phase = TranslationPhase.ERROR,
-                                    provider = TranslatorProvider.LOCAL_GECKO,
-                                    sourceLanguage = detected,
-                                    targetLanguage = RufoxTranslationLanguages.effectiveTargetCode(settingsProvider().translator.targetLanguage),
-                                    error = err
-                                )
-                            )
-                        )
-                    }
-                } else {
-                    _state.update { cur ->
-                        if (cur.localTranslations.containsKey(tabId)) {
-                            cur.copy(localTranslations = cur.localTranslations - tabId)
-                        } else {
-                            cur
-                        }
-                    }
-                }
-            }
-        })
-
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLocationChange(
                 session: GeckoSession,
@@ -2310,14 +2119,6 @@ class RufoxTabController(
                         return
                     }
                     committedUrls[tabId] = url
-                    if (prevCommitted != null && prevCommitted != url) {
-                        _state.update { cur ->
-                            cur.copy(
-                                localTranslations = cur.localTranslations - tabId,
-                                localDetectedLanguages = cur.localDetectedLanguages - tabId
-                            )
-                        }
-                    }
                     updateTab(tabId) { current ->
                         val fallbackTitle = RufoxUrlResolver.extractHost(url).ifEmpty { current.title }
                         current.copy(

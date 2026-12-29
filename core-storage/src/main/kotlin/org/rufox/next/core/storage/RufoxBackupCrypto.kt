@@ -271,11 +271,6 @@ object RufoxBackupCrypto {
                     ?: readLegacyBool(prefsObj, "pref_key_rufox_dark_mode")
                         ?.let { mapped = mapped.copy(darkSitesEnabled = it); anyMapped = true }
 
-                readLegacyStringSet(prefsObj, "pref_key_rufox_dark_mode_exceptions")?.let { list ->
-                    mapped = mapped.copy(darkSitesExceptions = list.distinct())
-                    anyMapped = true
-                }
-
                 readLegacyBool(prefsObj, "pref_key_dark_theme")?.let { isDark ->
                     if (isDark) {
                         mapped = mapped.copy(themeMode = ThemeMode.DARK)
@@ -296,7 +291,6 @@ object RufoxBackupCrypto {
                 if (legacyProvider != null || legacyTargetLang != null || legacyNeverHosts != null || legacyNeverLangs != null) {
                     val prov = when (legacyProvider?.lowercase()) {
                         "yandex" -> TranslatorProvider.YANDEX
-                        "firefox" -> TranslatorProvider.LOCAL_GECKO
                         "google" -> TranslatorProvider.GOOGLE
                         else -> mapped.translator.provider
                     }

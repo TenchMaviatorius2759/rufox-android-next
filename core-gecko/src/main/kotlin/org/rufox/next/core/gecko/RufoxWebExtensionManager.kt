@@ -50,14 +50,6 @@ interface RufoxExtensionTabBridge {
 }
 
 object RufoxWebExtensionManager {
-    private val builtInExtensionIds: Set<String> = setOf(
-        "ultimadark@rufox",
-        "darkreader@rufox",
-        "chromedark@rufox",
-        "bgmedia@rufox",
-        "cookies@rufox",
-        "translate@rufox"
-    )
     private val extensions = ConcurrentHashMap<String, WebExtension>()
     private val defaultBrowserActions = ConcurrentHashMap<String, WebExtension.Action>()
     private val defaultPageActions = ConcurrentHashMap<String, WebExtension.Action>()
@@ -469,7 +461,7 @@ object RufoxWebExtensionManager {
     }
 
     private fun isUserExtension(ext: WebExtension): Boolean {
-        return !ext.isBuiltIn && ext.id !in builtInExtensionIds
+        return !ext.isBuiltIn && !ext.id.endsWith("@rufox")
     }
 
     private fun decodeExtensionImage(key: String, image: GeckoImage?) {

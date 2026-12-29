@@ -363,10 +363,6 @@ class MainActivity : ComponentActivity() {
             val extensionsRevision by RufoxWebExtensionManager.revision.collectAsStateWithLifecycle()
             val activeExtensionPopup by RufoxWebExtensionManager.activePopup.collectAsStateWithLifecycle()
             val externalTranslation by RufoxPageTranslator.externalStatus.collectAsStateWithLifecycle()
-            val supportedLocalLanguages by RufoxPageTranslator.supportedLocalToCodes.collectAsStateWithLifecycle()
-            val localTranslationModels by RufoxPageTranslator.localModels.collectAsStateWithLifecycle()
-            val localModelsLoading by RufoxPageTranslator.localModelsLoading.collectAsStateWithLifecycle()
-            val localModelsError by RufoxPageTranslator.localModelsError.collectAsStateWithLifecycle()
             val privateTabCount = engineState.tabs.count { it.isPrivate }
 
             LaunchedEffect(Unit) {
@@ -415,12 +411,6 @@ class MainActivity : ComponentActivity() {
                 tabController.applyTrackingForActiveTab(reload = false)
             }
 
-            val activeTabUrl = engineState.tabs.firstOrNull { it.id == engineState.activeTabId }?.url
-            LaunchedEffect(stored.isLoaded, activeTabUrl, stored.settings) {
-                if (!stored.isLoaded) return@LaunchedEffect
-                RufoxDarkModeBridge.onActiveUrlChanged(runtime, activeTabUrl, stored.settings)
-            }
-
             LaunchedEffect(
                 engineState.isInFullscreen,
                 latestMediaState.isPlaying,
@@ -452,10 +442,6 @@ class MainActivity : ComponentActivity() {
                 siteCleaner = siteCleaner,
                 activeExtensionPopup = activeExtensionPopup,
                 externalTranslation = externalTranslation,
-                supportedLocalLanguages = supportedLocalLanguages,
-                localTranslationModels = localTranslationModels,
-                localModelsLoading = localModelsLoading,
-                localModelsError = localModelsError,
                 activeScrollY = activeScrollY,
                 settledImeBottomPx = settledImeBottomPx,
                 surfaceColorArgb = currentSurfaceColorArgb,

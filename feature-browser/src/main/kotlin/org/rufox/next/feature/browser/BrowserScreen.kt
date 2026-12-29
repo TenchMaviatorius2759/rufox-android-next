@@ -4,7 +4,6 @@ import android.graphics.PathMeasure
 import android.graphics.RectF
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -18,6 +17,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -40,7 +40,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -139,8 +138,6 @@ fun BrowserScreen(
     hapticsEnabled: Boolean,
     isFullscreen: Boolean = false,
     isInPipMode: Boolean = false,
-    darkSitesActive: Boolean = false,
-    awaitingFirstPaint: Boolean = false,
     captureHandle: RufoxGeckoCaptureHandle? = null,
     translationState: PageTranslationState? = null,
     findBarOpen: Boolean,
@@ -373,19 +370,6 @@ fun BrowserScreen(
                 modifier = Modifier.fillMaxSize()
             )
 
-            androidx.compose.animation.AnimatedVisibility(
-                visible = darkSitesActive && awaitingFirstPaint && !hideChrome && !isExtensionOrInternalPage,
-                enter = EnterTransition.None,
-                exit = fadeOut(RufoxMotion.effectsSpec(140)),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(surfaceColorArgb))
-                )
-            }
-
             if (dynamicOverlayMode) {
                 Column(
                     modifier = Modifier
@@ -609,7 +593,6 @@ private fun BrowserTabGroupStrip(
     onAddTabInGroup: () -> Unit
 ) {
     val view = LocalView.current
-    val ext = LocalRufoxColors.current
     val visible = group != null && groupTabs.isNotEmpty()
     AnimatedVisibility(
         visible = visible,
@@ -617,42 +600,33 @@ private fun BrowserTabGroupStrip(
         exit = shrinkVertically(RufoxMotion.effectsSpec(130)) + fadeOut(RufoxMotion.effectsSpec(100))
     ) {
         val currentGroup = group ?: return@AnimatedVisibility
-        val groupColor = Color(currentGroup.colorArgb)
+        val groupRingColor = MaterialTheme.colorScheme.primary
+        val activeBadgeBg = MaterialTheme.colorScheme.primary
+        val activeBadgeFg = MaterialTheme.colorScheme.onPrimary
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(36.dp),
+                .height(44.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val groupChipInteraction = remember { MutableInteractionSource() }
-            Row(
+            val openFolderInt = remember { MutableInteractionSource() }
+            Box(
                 modifier = Modifier
-                    .height(32.dp)
-                    .rufoxPressScale(groupChipInteraction, pressedScale = 0.94f)
+                    .size(38.dp)
+                    .rufoxPressScale(openFolderInt, pressedScale = 0.9f)
                     .clip(CircleShape)
-                    .background(groupColor.copy(alpha = 0.18f))
-                    .clickable(interactionSource = groupChipInteraction, indication = null) {
+                    .clickable(interactionSource = openFolderInt, indication = null) {
                         RufoxHaptics.tap(view, hapticsEnabled)
                         onOpenGroupMenu()
-                    }
-                    .padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    },
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(groupColor)
-                )
-                Text(
-                    text = currentGroup.title,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 96.dp)
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                    contentDescription = currentGroup.title,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(22.dp)
                 )
             }
 
@@ -661,55 +635,59 @@ private fun BrowserTabGroupStrip(
                     .weight(1f)
                     .horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 groupTabs.forEach { tab ->
                     val isSelected = tab.id == activeTabId
                     val pillInteraction = remember { MutableInteractionSource() }
-                    val hostLabel = remember(tab.url, tab.title) {
-                        tab.title.takeIf { it.isNotBlank() && it != "Новая вкладка" }
-                            ?: RufoxUrlResolver.extractHost(tab.url).removePrefix("www.").ifBlank { "Вкладка" }
+                    val fallbackChars = remember(tab.url, tab.title) {
+                        val host = RufoxUrlResolver.extractHost(tab.url).removePrefix("www.")
+                        (host.ifBlank { tab.title }).take(2)
                     }
-                    Row(
+                    Box(
                         modifier = Modifier
-                            .height(32.dp)
-                            .rufoxPressScale(pillInteraction, pressedScale = 0.94f)
+                            .size(42.dp)
+                            .rufoxPressScale(pillInteraction, pressedScale = 0.92f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val baseCircle = Modifier
+                            .size(38.dp)
                             .clip(CircleShape)
-                            .background(
-                                if (isSelected) ext.primarySoft else MaterialTheme.colorScheme.surfaceContainer
-                            )
-                            .clickable(interactionSource = pillInteraction, indication = null) {
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        val circleMod = if (isSelected) {
+                            baseCircle.border(2.dp, groupRingColor, CircleShape)
+                        } else {
+                            baseCircle
+                        }
+                        Box(
+                            modifier = circleMod.clickable(
+                                interactionSource = pillInteraction,
+                                indication = null
+                            ) {
                                 RufoxHaptics.tap(view, hapticsEnabled)
                                 if (!isSelected) {
                                     onSelectTab(tab.id)
                                 }
-                            }
-                            .padding(horizontal = if (isSelected) 8.dp else 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        RufoxFaviconIcon(
-                            url = tab.url,
-                            fallbackText = hostLabel.take(2),
-                            fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            size = 20.dp,
-                            cornerRadius = 6.dp
-                        )
-                        if (isSelected) {
-                            Text(
-                                text = hostLabel,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 88.dp)
+                            },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            RufoxFaviconIcon(
+                                url = tab.url,
+                                fallbackText = fallbackChars,
+                                fallbackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                size = 22.dp,
+                                cornerRadius = 11.dp
                             )
+                        }
+                        if (isSelected) {
                             Box(
                                 modifier = Modifier
-                                    .size(20.dp)
+                                    .align(Alignment.TopEnd)
+                                    .size(18.dp)
                                     .clip(CircleShape)
+                                    .background(activeBadgeBg)
                                     .clickable {
-                                        RufoxHaptics.tap(view, hapticsEnabled)
+                                        RufoxHaptics.confirm(view, hapticsEnabled)
                                         onCloseTab(tab.id)
                                     },
                                 contentAlignment = Alignment.Center
@@ -717,8 +695,8 @@ private fun BrowserTabGroupStrip(
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
                                     contentDescription = "Закрыть вкладку",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(13.dp)
+                                    tint = activeBadgeFg,
+                                    modifier = Modifier.size(12.dp)
                                 )
                             }
                         }
@@ -729,10 +707,10 @@ private fun BrowserTabGroupStrip(
             val addInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
-                    .size(32.dp)
+                    .size(38.dp)
                     .rufoxPressScale(addInteraction, pressedScale = 0.92f)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                     .clickable(interactionSource = addInteraction, indication = null) {
                         RufoxHaptics.confirm(view, hapticsEnabled)
                         onAddTabInGroup()
@@ -743,7 +721,7 @@ private fun BrowserTabGroupStrip(
                     imageVector = Icons.Rounded.Add,
                     contentDescription = "Новая вкладка в группе",
                     tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(17.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
         }

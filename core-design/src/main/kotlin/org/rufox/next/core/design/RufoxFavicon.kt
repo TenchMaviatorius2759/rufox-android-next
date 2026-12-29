@@ -50,6 +50,41 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
+object RufoxTabThumbnailCache {
+    private const val MAX_THUMB_WIDTH = 360
+    private val cache = object : LruCache<String, ImageBitmap>(32) {}
+    private val _revision = MutableStateFlow(0)
+    val revision: StateFlow<Int> = _revision.asStateFlow()
+
+    fun put(tabId: String, raw: Bitmap) {
+        if (tabId.isBlank() || raw.isRecycled || raw.width <= 0 || raw.height <= 0) return
+        val software = if (raw.config == Bitmap.Config.HARDWARE) {
+            runCatching { raw.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: return
+        } else {
+            raw
+        }
+        val scaled = if (software.width > MAX_THUMB_WIDTH) {
+            val ratio = MAX_THUMB_WIDTH.toFloat() / software.width.toFloat()
+            val targetH = (software.height * ratio).toInt().coerceAtLeast(1)
+            runCatching { Bitmap.createScaledBitmap(software, MAX_THUMB_WIDTH, targetH, true) }.getOrDefault(software)
+        } else {
+            software
+        }
+        cache.put(tabId, scaled.asImageBitmap())
+        _revision.update { it + 1 }
+    }
+
+    fun get(tabId: String): ImageBitmap? {
+        return cache.get(tabId)
+    }
+
+    fun remove(tabId: String) {
+        if (cache.remove(tabId) != null) {
+            _revision.update { it + 1 }
+        }
+    }
+}
+
 object RufoxFaviconLoader {
     private const val MAX_ICON_BYTES = 256 * 1024
     private const val TIMEOUT_MS = 3500

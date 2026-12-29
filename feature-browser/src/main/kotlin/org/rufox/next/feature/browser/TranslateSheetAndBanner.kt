@@ -27,7 +27,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -234,8 +233,6 @@ fun RufoxTranslateSheet(
     pageUrl: String?,
     config: TranslatorConfig,
     activeTranslation: PageTranslationState?,
-    supportedLocalCodes: List<String>,
-    downloadedModelsCount: Int = 0,
     hapticsEnabled: Boolean,
     onApplyAndTranslate: (provider: TranslatorProvider, targetLanguagePref: String) -> Unit,
     onRestoreOriginal: () -> Unit,
@@ -299,13 +296,7 @@ fun RufoxTranslateSheet(
             label = "rufoxTranslateSheetMode"
         ) { showLangPicker ->
             if (showLangPicker) {
-                val allCodes = remember(selectedProvider, supportedLocalCodes) {
-                    if (selectedProvider == TranslatorProvider.LOCAL_GECKO) {
-                        RufoxTranslationLanguages.allAvailableCodes(supportedLocalCodes)
-                    } else {
-                        RufoxTranslationLanguages.allAvailableCodes()
-                    }
-                }
+                val allCodes = remember { RufoxTranslationLanguages.allAvailableCodes() }
                 val q = languageQuery.trim().lowercase()
                 val filteredCodes = remember(allCodes, q) {
                     if (q.isEmpty()) {
@@ -624,22 +615,6 @@ fun RufoxTranslateSheet(
                                 )
                             }
                         }
-                    }
-
-                    if (selectedProvider == TranslatorProvider.LOCAL_GECKO) {
-                        RufoxSegmentedRow(
-                            title = "Языковые модели Firefox",
-                            subtitle = if (downloadedModelsCount > 0) "Скачано моделей: $downloadedModelsCount" else "Скачать языки для офлайн-перевода",
-                            shape = RufoxShapes.Card,
-                            icon = Icons.Rounded.Download,
-                            showChevron = true,
-                            hapticsEnabled = hapticsEnabled,
-                            onClick = {
-                                onSavePreferencesOnly(selectedProvider, selectedLangPref)
-                                onDismiss()
-                                onOpenSettings()
-                            }
-                        )
                     }
 
                     RufoxSegmentedGroup {

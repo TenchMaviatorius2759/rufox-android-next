@@ -6,6 +6,7 @@ import android.app.NotificationChannelGroup
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -22,6 +23,7 @@ import org.mozilla.geckoview.WebNotificationDelegate
 import org.rufox.next.core.model.DownloadStatus
 import org.rufox.next.core.model.MediaPlaybackState
 import org.rufox.next.core.model.RufoxDownloadItem
+import org.rufox.next.core.storage.RufoxDownloadManager
 import org.rufox.next.core.model.RufoxUrlResolver
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -423,8 +425,11 @@ object RufoxNotificationHub {
             DownloadStatus.COMPLETED -> {
                 val contentUriStr = item.contentUri
                 val tapPi = if (!contentUriStr.isNullOrBlank()) {
+                    val uri = Uri.parse(contentUriStr)
+                    val effectiveMime = RufoxDownloadManager.resolveEffectiveMimeType(item.fileName, item.mimeType)
                     val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(Uri.parse(contentUriStr), item.mimeType.ifBlank { "*/*" })
+                        setDataAndType(uri, effectiveMime)
+                        clipData = ClipData.newRawUri(item.fileName, uri)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                     PendingIntent.getActivity(

@@ -352,4 +352,49 @@ class DomainLogicTest {
         assertEquals("online.sberbank.ru", bank?.sites?.firstOrNull()?.host)
         assertEquals(2, bank?.sites?.firstOrNull()?.tabCount)
     }
+
+    @Test
+    fun downloadClassifierResolvesApkPdfMimeAndCategories() {
+        assertEquals(
+            "application/vnd.android.package-archive",
+            RufoxDownloadClassifier.resolveMimeType("rufox-next-arm64-v8a.apk", "application/octet-stream")
+        )
+        assertEquals(
+            "application/pdf",
+            RufoxDownloadClassifier.resolveMimeType("statement.PDF", "application/octet-stream")
+        )
+        assertEquals(
+            "image/png",
+            RufoxDownloadClassifier.resolveMimeType("shot.png", "")
+        )
+        assertEquals(
+            DownloadFileCategory.APK,
+            RufoxDownloadClassifier.classify("app.apk", "application/octet-stream")
+        )
+        assertEquals(
+            DownloadFileCategory.DOCUMENTS,
+            RufoxDownloadClassifier.classify("manual.pdf", "application/octet-stream")
+        )
+        assertEquals(
+            DownloadFileCategory.IMAGES,
+            RufoxDownloadClassifier.classify("photo.webp", "application/octet-stream")
+        )
+        assertEquals(
+            DownloadFileCategory.VIDEO,
+            RufoxDownloadClassifier.classify("clip.mp4", "application/octet-stream")
+        )
+        assertEquals(
+            DownloadFileCategory.AUDIO,
+            RufoxDownloadClassifier.classify("track.flac", "application/octet-stream")
+        )
+        assertEquals(
+            DownloadFileCategory.ARCHIVES,
+            RufoxDownloadClassifier.classify("backup.tar.gz", "application/octet-stream")
+        )
+        assertEquals(
+            DownloadFileCategory.OTHER,
+            RufoxDownloadClassifier.classify("firmware.bin", "application/octet-stream")
+        )
+        assertEquals(listOf(TranslatorProvider.GOOGLE, TranslatorProvider.YANDEX), TranslatorProvider.entries)
+    }
 }

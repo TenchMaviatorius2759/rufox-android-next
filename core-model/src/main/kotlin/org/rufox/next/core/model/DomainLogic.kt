@@ -965,3 +965,99 @@ object RufoxGeckoPrefsCatalog {
         )
     )
 }
+
+object RufoxDownloadClassifier {
+    private val imageExts = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "svg", "heic", "heif", "avif", "ico")
+    private val videoExts = setOf("mp4", "mkv", "webm", "mov", "avi", "m4v", "3gp", "ts", "flv", "wmv")
+    private val audioExts = setOf("mp3", "ogg", "oga", "opus", "flac", "wav", "m4a", "aac", "wma", "mid")
+    private val apkExts = setOf("apk", "apks", "apkm", "xapk")
+    private val archiveExts = setOf("zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "zst", "cab", "iso")
+    private val documentExts = setOf(
+        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp",
+        "rtf", "txt", "md", "csv", "json", "xml", "html", "htm", "epub", "fb2", "djvu", "log"
+    )
+
+    private val extensionToMime: Map<String, String> = mapOf(
+        "apk" to "application/vnd.android.package-archive",
+        "pdf" to "application/pdf",
+        "zip" to "application/zip",
+        "rar" to "application/vnd.rar",
+        "7z" to "application/x-7z-compressed",
+        "tar" to "application/x-tar",
+        "gz" to "application/gzip",
+        "tgz" to "application/gzip",
+        "jpg" to "image/jpeg",
+        "jpeg" to "image/jpeg",
+        "png" to "image/png",
+        "webp" to "image/webp",
+        "gif" to "image/gif",
+        "bmp" to "image/bmp",
+        "svg" to "image/svg+xml",
+        "heic" to "image/heic",
+        "avif" to "image/avif",
+        "mp4" to "video/mp4",
+        "mkv" to "video/x-matroska",
+        "webm" to "video/webm",
+        "mov" to "video/quicktime",
+        "avi" to "video/x-msvideo",
+        "mp3" to "audio/mpeg",
+        "ogg" to "audio/ogg",
+        "opus" to "audio/opus",
+        "flac" to "audio/flac",
+        "wav" to "audio/wav",
+        "m4a" to "audio/mp4",
+        "aac" to "audio/aac",
+        "txt" to "text/plain",
+        "log" to "text/plain",
+        "md" to "text/markdown",
+        "csv" to "text/csv",
+        "json" to "application/json",
+        "xml" to "application/xml",
+        "html" to "text/html",
+        "htm" to "text/html",
+        "doc" to "application/msword",
+        "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" to "application/vnd.ms-excel",
+        "xlsx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" to "application/vnd.ms-powerpoint",
+        "pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "epub" to "application/epub+zip",
+        "fb2" to "application/x-fictionbook+xml"
+    )
+
+    fun extensionOf(fileName: String): String {
+        val clean = fileName.substringBefore('?').substringBefore('#').trim()
+        val dot = clean.lastIndexOf('.')
+        if (dot <= 0 || dot >= clean.lastIndex) return ""
+        return clean.substring(dot + 1).lowercase(Locale.ROOT)
+    }
+
+    fun resolveMimeType(fileName: String, rawMime: String?): String {
+        val ext = extensionOf(fileName)
+        if (ext == "apk") return "application/vnd.android.package-archive"
+        if (ext == "pdf") return "application/pdf"
+        val cleanRaw = rawMime?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val generic = cleanRaw.isEmpty() ||
+            cleanRaw == "*/*" ||
+            cleanRaw == "application/octet-stream" ||
+            cleanRaw == "binary/octet-stream" ||
+            cleanRaw == "application/force-download" ||
+            cleanRaw == "application/x-download"
+        if (!generic) return cleanRaw
+        return extensionToMime[ext] ?: "application/octet-stream"
+    }
+
+    fun classify(fileName: String, mimeType: String?): DownloadFileCategory {
+        val ext = extensionOf(fileName)
+        val mime = resolveMimeType(fileName, mimeType).lowercase(Locale.ROOT)
+        return when {
+            ext in apkExts || mime == "application/vnd.android.package-archive" -> DownloadFileCategory.APK
+            ext in imageExts || mime.startsWith("image/") -> DownloadFileCategory.IMAGES
+            ext in videoExts || mime.startsWith("video/") -> DownloadFileCategory.VIDEO
+            ext in audioExts || mime.startsWith("audio/") -> DownloadFileCategory.AUDIO
+            ext in archiveExts || mime in setOf("application/zip", "application/x-7z-compressed", "application/vnd.rar", "application/gzip", "application/x-tar") -> DownloadFileCategory.ARCHIVES
+            ext in documentExts || mime == "application/pdf" || mime.startsWith("text/") -> DownloadFileCategory.DOCUMENTS
+            else -> DownloadFileCategory.OTHER
+        }
+    }
+}

@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -100,10 +102,12 @@ import org.rufox.next.core.design.rufoxPressScale
 import org.rufox.next.core.design.rufoxTopScrollFade
 import org.rufox.next.core.model.DomainCookieGroup
 import org.rufox.next.core.model.DownloadDeletePolicy
+import org.rufox.next.core.model.DownloadFileCategory
 import org.rufox.next.core.model.DownloadStatus
 import org.rufox.next.core.model.HistoryClearRange
 import org.rufox.next.core.model.RufoxContainer
 import org.rufox.next.core.model.RufoxCookieItem
+import org.rufox.next.core.model.RufoxDownloadClassifier
 import org.rufox.next.core.model.RufoxDownloadItem
 import org.rufox.next.core.model.RufoxHistoryItem
 import org.rufox.next.core.model.RufoxUrlResolver
@@ -121,20 +125,51 @@ private fun libraryDayKey(epochMs: Long): Long {
 }
 
 private fun formatLibraryDayHeader(epochMs: Long): String {
-    val now = Calendar.getInstance()
-    val target = Calendar.getInstance().apply { timeInMillis = epochMs }
-    val sameYear = now.get(Calendar.YEAR) == target.get(Calendar.YEAR)
-    if (sameYear && now.get(Calendar.DAY_OF_YEAR) == target.get(Calendar.DAY_OF_YEAR)) {
-        return "Сегодня"
-    }
-    val yesterday = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
-    if (yesterday.get(Calendar.YEAR) == target.get(Calendar.YEAR) &&
-        yesterday.get(Calendar.DAY_OF_YEAR) == target.get(Calendar.DAY_OF_YEAR)
+    return SimpleDateFormat("d MMMM yyyy", Locale.forLanguageTag("ru")).format(Date(epochMs))
+}
+
+private fun formatLibraryDateChip(epochMs: Long): String {
+    return SimpleDateFormat("d MMM", Locale.forLanguageTag("ru")).format(Date(epochMs))
+}
+
+@Composable
+private fun LibraryFilterChip(
+    label: String,
+    selected: Boolean,
+    hapticsEnabled: Boolean,
+    onClick: () -> Unit
+) {
+    val view = LocalView.current
+    val bg by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
+        animationSpec = RufoxMotion.effectsSpec(140),
+        label = "libChipBg"
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = RufoxMotion.effectsSpec(140),
+        label = "libChipFg"
+    )
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(bg)
+            .clickable {
+                RufoxHaptics.tap(view, hapticsEnabled)
+                onClick()
+            }
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center
     ) {
-        return "Вчера"
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+            ),
+            color = fg,
+            maxLines = 1
+        )
     }
-    val pattern = if (sameYear) "d MMMM" else "d MMMM yyyy"
-    return SimpleDateFormat(pattern, Locale.forLanguageTag("ru")).format(Date(epochMs))
 }
 
 private fun formatLibraryTime(epochMs: Long): String {
@@ -162,13 +197,30 @@ fun HistoryScreen(
     var query by remember { mutableStateOf("") }
     var showClearDialog by remember { mutableStateOf(false) }
     var selectedRange by remember { mutableStateOf(HistoryClearRange.ALL_TIME) }
+    var selectedDayKey by remember { mutableStateOf<Long?>(null) }
     var selectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingDeleteBatch by remember { mutableStateOf<List<RufoxHistoryItem>?>(null) }
 
-    val filtered = remember(history, query) {
+    val availableDays = remember(history) {
+        val seen = LinkedHashMap<Long, String>()
+        history.forEach { item ->
+            val key = libraryDayKey(item.visitedAt)
+            if (!seen.containsKey(key)) {
+                seen[key] = formatLibraryDateChip(item.visitedAt)
+            }
+        }
+        seen.entries.map { it.key to it.value }
+    }
+    if (selectedDayKey != null && availableDays.none { it.first == selectedDayKey }) {
+        selectedDayKey = null
+    }
+
+    val filtered = remember(history, query, selectedDayKey) {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) history else history.filter {
-            it.title.lowercase().contains(q) || it.url.lowercase().contains(q)
+        history.filter { item ->
+            val matchesDay = selectedDayKey == null || libraryDayKey(item.visitedAt) == selectedDayKey
+            val matchesQuery = q.isEmpty() || item.title.lowercase().contains(q) || item.url.lowercase().contains(q)
+            matchesDay && matchesQuery
         }
     }
     val groupedHistory = remember(filtered) {
@@ -232,6 +284,31 @@ fun HistoryScreen(
             }
         }
 
+        if (availableDays.size > 1 && !inSelectionMode) {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                item(key = "hist_day_all") {
+                    LibraryFilterChip(
+                        label = "Все даты",
+                        selected = selectedDayKey == null,
+                        hapticsEnabled = hapticsEnabled,
+                        onClick = { selectedDayKey = null }
+                    )
+                }
+                items(availableDays, key = { "hist_day_${it.first}" }) { (dayKey, label) ->
+                    LibraryFilterChip(
+                        label = label,
+                        selected = selectedDayKey == dayKey,
+                        hapticsEnabled = hapticsEnabled,
+                        onClick = { selectedDayKey = if (selectedDayKey == dayKey) null else dayKey }
+                    )
+                }
+            }
+        }
+
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -243,7 +320,7 @@ fun HistoryScreen(
             if (filtered.isEmpty()) {
                 item(key = "history_empty") {
                     RufoxSegmentedRow(
-                        title = if (query.isNotBlank()) "Ничего не найдено" else "История пуста"
+                        title = if (query.isNotBlank() || selectedDayKey != null) "Ничего не найдено" else "История пуста"
                     )
                 }
             } else {
@@ -635,13 +712,37 @@ fun DownloadsScreen(
     var searchExpanded by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var showClearDialog by remember { mutableStateOf(false) }
+    var selectedCategory by remember { mutableStateOf(DownloadFileCategory.ALL) }
+    var selectedDayKey by remember { mutableStateOf<Long?>(null) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingDeleteBatch by remember { mutableStateOf<List<RufoxDownloadItem>?>(null) }
 
-    val filtered = remember(downloads, query) {
+    val availableDays = remember(downloads) {
+        val seen = LinkedHashMap<Long, String>()
+        downloads.forEach { item ->
+            val key = libraryDayKey(item.createdAt)
+            if (!seen.containsKey(key)) {
+                seen[key] = formatLibraryDateChip(item.createdAt)
+            }
+        }
+        seen.entries.map { it.key to it.value }
+    }
+    if (selectedDayKey != null && availableDays.none { it.first == selectedDayKey }) {
+        selectedDayKey = null
+    }
+
+    val categoryCounts = remember(downloads) {
+        downloads.groupingBy { RufoxDownloadClassifier.classify(it.fileName, it.mimeType) }.eachCount()
+    }
+
+    val filtered = remember(downloads, query, selectedCategory, selectedDayKey) {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) downloads else downloads.filter {
-            it.fileName.lowercase().contains(q) || it.url.lowercase().contains(q)
+        downloads.filter { item ->
+            val matchesCat = selectedCategory == DownloadFileCategory.ALL ||
+                RufoxDownloadClassifier.classify(item.fileName, item.mimeType) == selectedCategory
+            val matchesDay = selectedDayKey == null || libraryDayKey(item.createdAt) == selectedDayKey
+            val matchesQuery = q.isEmpty() || item.fileName.lowercase().contains(q) || item.url.lowercase().contains(q)
+            matchesCat && matchesDay && matchesQuery
         }
     }
     val groupedDownloads = remember(filtered) {
@@ -705,6 +806,49 @@ fun DownloadsScreen(
             }
         }
 
+        if (downloads.isNotEmpty() && !inSelectionMode) {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(DownloadFileCategory.entries, key = { "dl_cat_${it.name}" }) { cat ->
+                    val count = if (cat == DownloadFileCategory.ALL) downloads.size else (categoryCounts[cat] ?: 0)
+                    val label = if (cat == DownloadFileCategory.ALL || count == 0) cat.label else "${cat.label} · $count"
+                    LibraryFilterChip(
+                        label = label,
+                        selected = selectedCategory == cat,
+                        hapticsEnabled = hapticsEnabled,
+                        onClick = { selectedCategory = cat }
+                    )
+                }
+            }
+            if (availableDays.size > 1) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    item(key = "dl_day_all") {
+                        LibraryFilterChip(
+                            label = "Все даты",
+                            selected = selectedDayKey == null,
+                            hapticsEnabled = hapticsEnabled,
+                            onClick = { selectedDayKey = null }
+                        )
+                    }
+                    items(availableDays, key = { "dl_day_${it.first}" }) { (dayKey, label) ->
+                        LibraryFilterChip(
+                            label = label,
+                            selected = selectedDayKey == dayKey,
+                            hapticsEnabled = hapticsEnabled,
+                            onClick = { selectedDayKey = if (selectedDayKey == dayKey) null else dayKey }
+                        )
+                    }
+                }
+            }
+        }
+
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -715,9 +859,10 @@ fun DownloadsScreen(
         ) {
             if (filtered.isEmpty()) {
                 item(key = "downloads_empty") {
+                    val hasFilter = query.isNotBlank() || selectedCategory != DownloadFileCategory.ALL || selectedDayKey != null
                     RufoxSegmentedRow(
-                        title = if (query.isNotBlank()) "Ничего не найдено" else "Загрузок пока нет",
-                        subtitle = if (query.isNotBlank()) "Попробуйте другой запрос" else "Папка сохранения: $downloadFolderPath"
+                        title = if (hasFilter) "Ничего не найдено" else "Загрузок пока нет",
+                        subtitle = if (hasFilter) "Попробуйте изменить фильтр или запрос" else "Папка сохранения: $downloadFolderPath"
                     )
                 }
             } else {

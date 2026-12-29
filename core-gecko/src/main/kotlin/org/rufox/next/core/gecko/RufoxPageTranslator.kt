@@ -1,7 +1,5 @@
 package org.rufox.next.core.gecko
 
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -15,13 +13,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoRuntime
-import org.mozilla.geckoview.TranslationsController
 import org.mozilla.geckoview.WebExtension
 import org.rufox.next.core.model.PageTranslationState
 import org.rufox.next.core.model.RufoxTranslationLanguages
-import org.rufox.next.core.model.TranslationModelInfo
 import org.rufox.next.core.model.TranslationPhase
 import org.rufox.next.core.model.TranslatorConfig
 import org.rufox.next.core.model.TranslatorProvider
@@ -40,7 +35,6 @@ object RufoxPageTranslator {
     private const val MAX_URL_LENGTH = 4096
     private const val MAX_REMEMBERED_PAGES = 64
     private const val PENDING_COMMAND_TTL_MS = 6000L
-    private const val UNINSTALL_DELAY_MS = 180L
     private const val HTTP_OK = 200
     private const val HTTP_FORBIDDEN = 403
     private const val HTTP_TOO_MANY_REQUESTS = 429
@@ -66,7 +60,6 @@ object RufoxPageTranslator {
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
     private var installed: Boolean = false
@@ -89,31 +82,11 @@ object RufoxPageTranslator {
     @Volatile
     private var googleApiKeyTime: Long = 0L
 
-    @Volatile
-    private var localLanguagesRequested: Boolean = false
-
     private val _externalStatus = MutableStateFlow<PageTranslationState?>(null)
     val externalStatus: StateFlow<PageTranslationState?> = _externalStatus.asStateFlow()
 
     private val _detectedLanguages = MutableStateFlow<Map<String, String>>(emptyMap())
     val detectedLanguages: StateFlow<Map<String, String>> = _detectedLanguages.asStateFlow()
-
-    private val _supportedLocalToCodes = MutableStateFlow<List<String>>(emptyList())
-    val supportedLocalToCodes: StateFlow<List<String>> = _supportedLocalToCodes.asStateFlow()
-
-    private val _supportedLocalFromCodes = MutableStateFlow<List<String>>(emptyList())
-    val supportedLocalFromCodes: StateFlow<List<String>> = _supportedLocalFromCodes.asStateFlow()
-
-    private val _localModels = MutableStateFlow<List<TranslationModelInfo>>(emptyList())
-    val localModels: StateFlow<List<TranslationModelInfo>> = _localModels.asStateFlow()
-
-    private val _localModelsLoading = MutableStateFlow(false)
-    val localModelsLoading: StateFlow<Boolean> = _localModelsLoading.asStateFlow()
-
-    private val _localModelsError = MutableStateFlow<String?>(null)
-    val localModelsError: StateFlow<String?> = _localModelsError.asStateFlow()
-
-    private val _busyModelCodes = MutableStateFlow<Set<String>>(emptySet())
 
     fun isWebPage(url: String?): Boolean {
         return !url.isNullOrBlank() &&
@@ -136,200 +109,8 @@ object RufoxPageTranslator {
     }
 
     fun syncRuntime(runtime: GeckoRuntime, config: TranslatorConfig) {
-        val prevProvider = currentConfig.provider
         currentConfig = config
-        if (config.provider == TranslatorProvider.LOCAL_GECKO) {
-            fetchSupportedLocalLanguagesIfNeeded()
-            if (prevProvider != TranslatorProvider.LOCAL_GECKO && installed) {
-                pendingCommand = null
-                val hadExternal = _externalStatus.value != null
-                _externalStatus.value = null
-                val port = activePort
-                if (hadExternal && port != null) {
-                    runCatching { port.postMessage(JSONObject().put("cmd", "restore")) }
-                    mainHandler.postDelayed({
-                        if (currentConfig.provider == TranslatorProvider.LOCAL_GECKO) {
-                            uninstallBuiltIn(runtime)
-                        }
-                    }, UNINSTALL_DELAY_MS)
-                } else {
-                    uninstallBuiltIn(runtime)
-                }
-            }
-        } else {
-            ensureBuiltIn(runtime)
-        }
-    }
-
-    fun fetchSupportedLocalLanguagesIfNeeded() {
-        if (localLanguagesRequested && _supportedLocalToCodes.value.isNotEmpty()) return
-        localLanguagesRequested = true
-        mainHandler.post {
-            runCatching {
-                GeckoPreferenceController.setGeckoPref(
-                    "browser.translations.enable",
-                    true,
-                    GeckoPreferenceController.PREF_BRANCH_USER
-                )
-            }
-            runCatching {
-                TranslationsController.RuntimeTranslation.listSupportedLanguages().accept(
-                    { support ->
-                        val from = support?.fromLanguages
-                            ?.mapNotNull { RufoxTranslationLanguages.normalizeCode(it.code) }
-                            ?.distinct()
-                            .orEmpty()
-                        val to = support?.toLanguages
-                            ?.mapNotNull { RufoxTranslationLanguages.normalizeCode(it.code) }
-                            ?.distinct()
-                            .orEmpty()
-                        if (from.isNotEmpty()) _supportedLocalFromCodes.value = from
-                        if (to.isNotEmpty()) _supportedLocalToCodes.value = to
-                    },
-                    { localLanguagesRequested = false }
-                )
-            }.onFailure {
-                localLanguagesRequested = false
-            }
-        }
-    }
-
-    fun refreshLocalModels() {
-        _localModelsLoading.value = true
-        _localModelsError.value = null
-        mainHandler.post {
-            runCatching {
-                GeckoPreferenceController.setGeckoPref(
-                    "browser.translations.enable",
-                    true,
-                    GeckoPreferenceController.PREF_BRANCH_USER
-                )
-            }
-            runCatching {
-                TranslationsController.RuntimeTranslation.listModelDownloadStates().accept(
-                    { rawModels ->
-                        val busy = _busyModelCodes.value
-                        val popularOrder = RufoxTranslationLanguages.popularCodes.withIndex().associate { it.value to it.index }
-                        val mapped = rawModels.orEmpty().mapNotNull { model ->
-                            val lang = model?.language ?: return@mapNotNull null
-                            val code = RufoxTranslationLanguages.normalizeCode(lang.code) ?: return@mapNotNull null
-                            val disp = RufoxTranslationLanguages.displayName(code)
-                            val nat = RufoxTranslationLanguages.nativeName(code)
-                            TranslationModelInfo(
-                                languageCode = code,
-                                displayName = disp,
-                                nativeName = nat,
-                                isDownloaded = model.isDownloaded,
-                                sizeBytes = model.size.coerceAtLeast(0L),
-                                isBusy = code in busy
-                            )
-                        }.distinctBy { it.languageCode }.sortedWith(
-                            compareByDescending<TranslationModelInfo> { it.isDownloaded }
-                                .thenBy { popularOrder[it.languageCode] ?: Int.MAX_VALUE }
-                                .thenBy { it.displayName.lowercase() }
-                        )
-                        _localModels.value = mapped
-                        _localModelsLoading.value = false
-                        if (mapped.isEmpty()) {
-                            _localModelsError.value = "Не удалось загрузить каталог моделей. Проверьте подключение к сети."
-                        }
-                    },
-                    {
-                        _localModelsLoading.value = false
-                        _localModelsError.value = "Список моделей Firefox временно недоступен"
-                    }
-                )
-            }.onFailure {
-                _localModelsLoading.value = false
-                _localModelsError.value = "Не удалось запросить модели Firefox"
-            }
-        }
-    }
-
-    fun downloadLocalModel(languageCode: String) {
-        val code = RufoxTranslationLanguages.normalizeCode(languageCode) ?: return
-        setModelBusy(code, busy = true)
-        _localModelsError.value = null
-        mainHandler.post {
-            runCatching {
-                val options = TranslationsController.RuntimeTranslation.ModelManagementOptions.Builder()
-                    .languageToManage(code)
-                    .operation(TranslationsController.RuntimeTranslation.DOWNLOAD)
-                    .operationLevel(TranslationsController.RuntimeTranslation.LANGUAGE)
-                    .build()
-                TranslationsController.RuntimeTranslation.manageLanguageModel(options).accept(
-                    {
-                        setModelBusy(code, busy = false)
-                        refreshLocalModels()
-                    },
-                    {
-                        setModelBusy(code, busy = false)
-                        _localModelsError.value = "Не удалось скачать модель (${RufoxTranslationLanguages.displayName(code)})"
-                        refreshLocalModels()
-                    }
-                )
-            }.onFailure {
-                setModelBusy(code, busy = false)
-                _localModelsError.value = "Ошибка скачивания модели"
-            }
-        }
-    }
-
-    fun deleteLocalModel(languageCode: String) {
-        val code = RufoxTranslationLanguages.normalizeCode(languageCode) ?: return
-        setModelBusy(code, busy = true)
-        _localModelsError.value = null
-        mainHandler.post {
-            runCatching {
-                val options = TranslationsController.RuntimeTranslation.ModelManagementOptions.Builder()
-                    .languageToManage(code)
-                    .operation(TranslationsController.RuntimeTranslation.DELETE)
-                    .operationLevel(TranslationsController.RuntimeTranslation.LANGUAGE)
-                    .build()
-                TranslationsController.RuntimeTranslation.manageLanguageModel(options).accept(
-                    {
-                        setModelBusy(code, busy = false)
-                        refreshLocalModels()
-                    },
-                    {
-                        setModelBusy(code, busy = false)
-                        _localModelsError.value = "Не удалось удалить модель"
-                        refreshLocalModels()
-                    }
-                )
-            }.onFailure {
-                setModelBusy(code, busy = false)
-            }
-        }
-    }
-
-    fun deleteAllLocalModels() {
-        _localModelsLoading.value = true
-        _localModelsError.value = null
-        mainHandler.post {
-            runCatching {
-                val options = TranslationsController.RuntimeTranslation.ModelManagementOptions.Builder()
-                    .operation(TranslationsController.RuntimeTranslation.DELETE)
-                    .operationLevel(TranslationsController.RuntimeTranslation.ALL)
-                    .build()
-                TranslationsController.RuntimeTranslation.manageLanguageModel(options).accept(
-                    { refreshLocalModels() },
-                    {
-                        _localModelsLoading.value = false
-                        _localModelsError.value = "Не удалось удалить модели"
-                    }
-                )
-            }.onFailure {
-                _localModelsLoading.value = false
-            }
-        }
-    }
-
-    private fun setModelBusy(code: String, busy: Boolean) {
-        _busyModelCodes.update { cur -> if (busy) cur + code else cur - code }
-        _localModels.update { list ->
-            list.map { if (it.languageCode == code) it.copy(isBusy = busy) else it }
-        }
+        ensureBuiltIn(runtime)
     }
 
     fun translate(
@@ -338,7 +119,7 @@ object RufoxPageTranslator {
         url: String,
         markActiveTab: () -> Unit
     ) {
-        if (config.provider == TranslatorProvider.LOCAL_GECKO || !isWebPage(url)) return
+        if (!isWebPage(url)) return
         currentConfig = config
         markActiveTab()
         val payload = buildCommandPayload("translate", config.provider, url)
@@ -358,7 +139,7 @@ object RufoxPageTranslator {
         url: String,
         markActiveTab: () -> Unit
     ) {
-        if (config.provider == TranslatorProvider.LOCAL_GECKO || !isWebPage(url)) return
+        if (!isWebPage(url)) return
         currentConfig = config
         markActiveTab()
         if (isExternalActiveFor(url)) {
@@ -432,20 +213,6 @@ object RufoxPageTranslator {
                 }
             },
             { installed = false }
-        )
-    }
-
-    private fun uninstallBuiltIn(runtime: GeckoRuntime) {
-        installed = false
-        activePort = null
-        runtime.webExtensionController.list().accept(
-            { list ->
-                val target = list.orEmpty().firstOrNull { it.id == EXT_ID }
-                if (target != null) {
-                    runCatching { runtime.webExtensionController.uninstall(target) }
-                }
-            },
-            {}
         )
     }
 
@@ -556,7 +323,6 @@ object RufoxPageTranslator {
             when (cfg.provider) {
                 TranslatorProvider.GOOGLE -> translateGoogle(texts, target)
                 TranslatorProvider.YANDEX -> translateYandex(texts, target)
-                TranslatorProvider.LOCAL_GECKO -> error("Локальный перевод выполняется на устройстве")
             }
         }.fold(
             onSuccess = { translated ->

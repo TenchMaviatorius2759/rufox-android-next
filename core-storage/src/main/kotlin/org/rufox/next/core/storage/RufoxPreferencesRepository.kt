@@ -13,7 +13,6 @@ import org.rufox.next.core.model.BackupExportSelection
 import org.rufox.next.core.model.BookmarkFolder
 import org.rufox.next.core.model.BookmarkSortOrder
 import org.rufox.next.core.model.BrowserSettings
-import org.rufox.next.core.model.DarkSitesMode
 import org.rufox.next.core.model.DnsMode
 import org.rufox.next.core.model.DownloadStatus
 import org.rufox.next.core.model.ExtensionMetaRecord
@@ -64,7 +63,7 @@ class RufoxPreferencesRepository(private val context: Context) {
     private val keySession = stringPreferencesKey("session_json")
 
     val data: Flow<StoredBrowserData> = context.rufoxDataStore.data.map { prefs ->
-        val rawSettings = decodeOrDefault<BrowserSettings>(prefs, keySettings, BrowserSettings())
+        val rawSettings = decodeSettingsOrDefault(prefs)
         val migrated = migrateSettings(rawSettings)
         StoredBrowserData(
             settings = migrated,
@@ -84,15 +83,26 @@ class RufoxPreferencesRepository(private val context: Context) {
     suspend fun ensureSchemaMigrated() {
         context.rufoxDataStore.edit { prefs ->
             val raw = prefs[keySettings] ?: return@edit
-            val decoded = runCatching { json.decodeFromString<BrowserSettings>(raw) }.getOrNull() ?: return@edit
-            if (decoded.settingsSchemaVersion < 4) {
+            val sanitized = sanitizeLegacySettingsJson(raw)
+            val decoded = runCatching { json.decodeFromString<BrowserSettings>(sanitized) }.getOrNull() ?: return@edit
+            if (decoded.settingsSchemaVersion < 5 || sanitized != raw) {
                 prefs[keySettings] = json.encodeToString(migrateSettings(decoded))
             }
         }
     }
 
+    private fun sanitizeLegacySettingsJson(raw: String): String {
+        return raw.replace("\"LOCAL_GECKO\"", "\"GOOGLE\"")
+    }
+
+    private fun decodeSettingsOrDefault(prefs: Preferences): BrowserSettings {
+        val raw = prefs[keySettings] ?: return BrowserSettings()
+        val sanitized = sanitizeLegacySettingsJson(raw)
+        return runCatching { json.decodeFromString<BrowserSettings>(sanitized) }.getOrDefault(BrowserSettings())
+    }
+
     private fun migrateSettings(settings: BrowserSettings): BrowserSettings {
-        if (settings.settingsSchemaVersion >= 4) return settings
+        if (settings.settingsSchemaVersion >= 5) return settings
         var current = settings
         if (current.settingsSchemaVersion < 2) {
             val fixedDns = if (current.dns.mode == DnsMode.AUTO) {
@@ -110,17 +120,7 @@ class RufoxPreferencesRepository(private val context: Context) {
                 trackingLevel = fixedTracking
             )
         }
-        val nextExceptions = if (current.darkSitesExceptions.none { it.equals("ozon.ru", ignoreCase = true) }) {
-            current.darkSitesExceptions + "ozon.ru"
-        } else {
-            current.darkSitesExceptions
-        }
-        return current.copy(
-            settingsSchemaVersion = 4,
-            darkSitesMode = DarkSitesMode.ULTIMA_DARK,
-            darkSitesAutoDetect = true,
-            darkSitesExceptions = nextExceptions
-        )
+        return current.copy(settingsSchemaVersion = 5)
     }
 
     suspend fun saveSession(session: PersistedSessionState) {
@@ -141,8 +141,8 @@ class RufoxPreferencesRepository(private val context: Context) {
 
     suspend fun updateSettings(transform: (BrowserSettings) -> BrowserSettings) {
         context.rufoxDataStore.edit { prefs ->
-            val current = migrateSettings(decodeOrDefault<BrowserSettings>(prefs, keySettings, BrowserSettings()))
-            prefs[keySettings] = json.encodeToString(transform(current).copy(settingsSchemaVersion = 4))
+            val current = migrateSettings(decodeSettingsOrDefault(prefs))
+            prefs[keySettings] = json.encodeToString(transform(current).copy(settingsSchemaVersion = 5))
         }
     }
 
