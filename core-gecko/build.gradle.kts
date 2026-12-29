@@ -29,9 +29,11 @@ dependencies {
     api(project(":core-model"))
     val customGeckoProps = rootProject.file("local-gecko-maven/rufox-gecko.properties")
     val customGeckoCoord = if (customGeckoProps.isFile) {
-        val props = java.util.Properties()
-        customGeckoProps.inputStream().use { props.load(it) }
-        props.getProperty("coordinate")?.trim().orEmpty()
+        customGeckoProps.readLines()
+            .firstOrNull { it.startsWith("coordinate=") }
+            ?.substringAfter("=")
+            ?.trim()
+            .orEmpty()
     } else {
         ""
     }
