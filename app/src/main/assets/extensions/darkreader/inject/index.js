@@ -1393,16 +1393,8 @@
     }
 
     const COLOR_SCHEME_META_SELECTOR = 'meta[name="color-scheme"]';
-    function hasBuiltInDarkTheme() {
+    function sampleViewportTheme() {
         const rootStyle = getComputedStyle(document.documentElement);
-        const rootScheme = (rootStyle.colorScheme || "").trim().toLowerCase().replace(/\s+/g, " ");
-        if (
-            rootStyle.filter.includes("invert(1)") ||
-            rootScheme === "dark" ||
-            rootScheme === "only dark"
-        ) {
-            return true;
-        }
         const rootColor = parseColorWithCache(rootStyle.backgroundColor);
         const bodyColor = document.body
             ? parseColorWithCache(
@@ -1415,25 +1407,6 @@
             (isDrActive &&
                 ((c.r === 0 && c.g === 0 && c.b === 0) ||
                     (c.r === 18 && c.g === 18 && c.b === 20)));
-        if (rootColor && bodyColor) {
-            if (
-                (rootColor.a >= 0.8 && !isDrBg(rootColor)) ||
-                (bodyColor.a >= 0.8 && !isDrBg(bodyColor))
-            ) {
-                const rootL =
-                    1 -
-                    rootColor.a +
-                    rootColor.a *
-                        getSRGBLightness(rootColor.r, rootColor.g, rootColor.b);
-                const combinedL =
-                    (1 - bodyColor.a) * rootL +
-                    bodyColor.a *
-                        getSRGBLightness(bodyColor.r, bodyColor.g, bodyColor.b);
-                if (combinedL < 0.35) {
-                    return true;
-                }
-            }
-        }
         const CELL_SIZE = 256;
         const MAX_ROW_COUNT = 4;
         const winWidth = innerWidth;
@@ -1471,53 +1444,87 @@
         let darkSamples = 0;
         let lightSamples = 0;
         let opaqueDarkSamples = 0;
-        for (let y = Math.floor(stepY / 2); y < winHeight; y += stepY) {
-            for (let x = Math.floor(stepX / 2); x < winWidth; x += stepX) {
-                const element = document.elementFromPoint(x, y);
-                if (
-                    !element ||
-                    element.tagName.toLocaleLowerCase() === "img" ||
-                    element.tagName.toLocaleLowerCase() === "video"
-                ) {
-                    continue;
-                }
-                const bgColor = findEffectiveBg(element);
-                if (bgColor) {
-                    const bgLightness = getSRGBLightness(
-                        bgColor.r,
-                        bgColor.g,
-                        bgColor.b
-                    );
-                    if (bgLightness > 0.55) {
-                        lightSamples++;
-                    } else if (bgLightness < 0.35) {
-                        darkSamples++;
-                        opaqueDarkSamples++;
-                    }
-                } else if (element !== document.documentElement && element !== document.body) {
-                    const style = getComputedStyle(element);
-                    const textColor = parseColorWithCache(style.color);
-                    if (!textColor) {
+        if (winWidth >= 32 && winHeight >= 32 && typeof document.elementFromPoint === "function") {
+            for (let y = Math.floor(stepY / 2); y < winHeight; y += stepY) {
+                for (let x = Math.floor(stepX / 2); x < winWidth; x += stepX) {
+                    const element = document.elementFromPoint(x, y);
+                    if (
+                        !element ||
+                        element.tagName.toLocaleLowerCase() === "img" ||
+                        element.tagName.toLocaleLowerCase() === "video"
+                    ) {
                         continue;
                     }
-                    const textLightness = getSRGBLightness(
-                        textColor.r,
-                        textColor.g,
-                        textColor.b
-                    );
-                    if (textLightness < 0.4) {
-                        lightSamples++;
-                    } else if (textLightness > 0.65) {
-                        darkSamples++;
+                    const bgColor = findEffectiveBg(element);
+                    if (bgColor) {
+                        const bgLightness = getSRGBLightness(
+                            bgColor.r,
+                            bgColor.g,
+                            bgColor.b
+                        );
+                        if (bgLightness > 0.55) {
+                            lightSamples++;
+                        } else if (bgLightness < 0.35) {
+                            darkSamples++;
+                            opaqueDarkSamples++;
+                        }
+                    } else if (element !== document.documentElement && element !== document.body) {
+                        const style = getComputedStyle(element);
+                        const textColor = parseColorWithCache(style.color);
+                        if (!textColor) {
+                            continue;
+                        }
+                        const textLightness = getSRGBLightness(
+                            textColor.r,
+                            textColor.g,
+                            textColor.b
+                        );
+                        if (textLightness < 0.4) {
+                            lightSamples++;
+                        } else if (textLightness > 0.65) {
+                            darkSamples++;
+                        }
                     }
                 }
             }
         }
+        return {rootStyle, rootColor, bodyColor, isDrBg, darkSamples, lightSamples, opaqueDarkSamples};
+    }
+    function hasBuiltInDarkTheme() {
+        const {rootStyle, rootColor, bodyColor, isDrBg, darkSamples, lightSamples, opaqueDarkSamples} =
+            sampleViewportTheme();
+        if (lightSamples > 0 && lightSamples >= darkSamples) {
+            return false;
+        }
         if (opaqueDarkSamples > 0 && darkSamples >= lightSamples * 2) {
             return true;
         }
-        if (lightSamples > 0 && lightSamples >= darkSamples) {
-            return false;
+        const rootScheme = (rootStyle.colorScheme || "").trim().toLowerCase().replace(/\s+/g, " ");
+        if (
+            rootStyle.filter.includes("invert(1)") ||
+            rootScheme === "dark" ||
+            rootScheme === "only dark"
+        ) {
+            return true;
+        }
+        if (rootColor && bodyColor) {
+            if (
+                (rootColor.a >= 0.8 && !isDrBg(rootColor)) ||
+                (bodyColor.a >= 0.8 && !isDrBg(bodyColor))
+            ) {
+                const rootL =
+                    1 -
+                    rootColor.a +
+                    rootColor.a *
+                        getSRGBLightness(rootColor.r, rootColor.g, rootColor.b);
+                const combinedL =
+                    (1 - bodyColor.a) * rootL +
+                    bodyColor.a *
+                        getSRGBLightness(bodyColor.r, bodyColor.g, bodyColor.b);
+                if (combinedL < 0.35) {
+                    return true;
+                }
+            }
         }
         if (!rootColor || !bodyColor) {
             return false;
@@ -1535,6 +1542,13 @@
             bodyColor.a *
                 getSRGBLightness(bodyColor.r, bodyColor.g, bodyColor.b);
         return finalLightness < 0.4;
+    }
+    function isStrictDarkToken(val) {
+        const clean = (val || "").trim().toLowerCase();
+        if (!clean || clean.includes("light")) {
+            return false;
+        }
+        return /(?:^|[-_\s])dark(?:$|[-_\s])/.test(clean);
     }
     function hasDarkRootAttributes() {
         const root = document.documentElement;
@@ -1561,9 +1575,7 @@
         if (root.hasAttribute("dark") || body?.hasAttribute("dark")) {
             return true;
         }
-        const rootTheme = (root.dataset.theme || "").toLowerCase();
-        const bodyTheme = (body?.dataset.theme || "").toLowerCase();
-        if (rootTheme.includes("dark") || bodyTheme.includes("dark")) {
+        if (isStrictDarkToken(root.dataset.theme) || isStrictDarkToken(body?.dataset.theme)) {
             return true;
         }
         const colorMode = (root.dataset.colorMode || "").toLowerCase();
@@ -1606,62 +1618,56 @@
             callback(false);
             return;
         }
-        const colorSchemeMeta = document.querySelector(
-            COLOR_SCHEME_META_SELECTOR
-        );
-        if (colorSchemeMeta) {
-            const content = colorSchemeMeta.content.toLocaleLowerCase().trim().replace(/\s+/g, " ");
-            const isStrictlyDark =
-                content === "dark" || content === "only dark";
-            if (isStrictlyDark) {
-                callback(true);
-                return;
+        const drStyleEls = [];
+        const drSheets = [];
+        const collectDrRoot = (rootNode) => {
+            if (!rootNode) return;
+            for (const el of rootNode.querySelectorAll("style.darkreader")) {
+                drStyleEls.push({
+                    el,
+                    prevMedia: el.getAttribute("media"),
+                    prevDisabled: el.disabled
+                });
+            }
+            const rawAdopted = rootNode.adoptedStyleSheets
+                ? (rootNode.adoptedStyleSheets.wrappedJSObject || rootNode.adoptedStyleSheets)
+                : null;
+            if (rawAdopted && typeof rawAdopted.length === "number") {
+                for (const s of Array.from(rawAdopted)) {
+                    try {
+                        const firstSel = s?.cssRules?.[0]?.selectorText;
+                        if (typeof firstSel === "string" && firstSel.startsWith("#__darkreader")) {
+                            drSheets.push(s);
+                        }
+                    } catch {}
+                }
+            }
+        };
+        collectDrRoot(document);
+        for (const s of Array.from(document.styleSheets)) {
+            if (s?.ownerNode?.classList?.contains("darkreader")) {
+                drSheets.push(s);
             }
         }
-        if (hasDarkRootAttributes()) {
-            callback(true);
-            return;
+        if (document.body) {
+            const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
+            let scanned = 0;
+            let node;
+            while ((node = walker.nextNode()) && scanned < 600) {
+                scanned += 1;
+                if (node.shadowRoot) {
+                    collectDrRoot(node.shadowRoot);
+                }
+            }
         }
-        const drStyleEls = Array.from(document.querySelectorAll("style.darkreader")).map((el) => ({
-            el,
-            prevMedia: el.getAttribute("media"),
-            prevDisabled: el.disabled
-        }));
-        const rawAdopted = document.adoptedStyleSheets
-            ? (document.adoptedStyleSheets.wrappedJSObject || document.adoptedStyleSheets)
-            : null;
-        const drSheets = Array.from(document.styleSheets)
-            .filter((s) => {
-                var _a;
-                return (_a = s.ownerNode) === null || _a === void 0
-                    ? void 0
-                    : _a.classList.contains("darkreader");
-            })
-            .concat(
-                rawAdopted && typeof rawAdopted.length === "number"
-                    ? Array.from(rawAdopted).filter((s) => {
-                          try {
-                              var _a, _b, _c;
-                              return (_c =
-                                  (_b =
-                                      (_a = s.cssRules) === null || _a === void 0
-                                          ? void 0
-                                          : _a[0]) === null || _b === void 0
-                                      ? void 0
-                                      : _b.selectorText) === null || _c === void 0
-                                  ? void 0
-                                  : _c.startsWith("#__darkreader");
-                          } catch {
-                              return false;
-                          }
-                      })
-                    : []
-            );
         const inlineOverridden = Array.from(
-            document.querySelectorAll("[data-darkreader-inline-bgcolor],[data-darkreader-inline-color]")
+            document.querySelectorAll(
+                "[data-darkreader-inline-bgcolor],[data-darkreader-inline-bg],[data-darkreader-inline-color]"
+            )
         ).map((el) => ({
             el,
             prevBg: el.getAttribute("data-darkreader-inline-bgcolor"),
+            prevBgShort: el.getAttribute("data-darkreader-inline-bg"),
             prevColor: el.getAttribute("data-darkreader-inline-color")
         }));
         drStyleEls.forEach(({el}) => {
@@ -1673,16 +1679,33 @@
                 sheet.disabled = true;
             } catch {}
         });
-        inlineOverridden.forEach(({el, prevBg, prevColor}) => {
+        inlineOverridden.forEach(({el, prevBg, prevBgShort, prevColor}) => {
             if (prevBg !== null) el.removeAttribute("data-darkreader-inline-bgcolor");
+            if (prevBgShort !== null) el.removeAttribute("data-darkreader-inline-bg");
             if (prevColor !== null) el.removeAttribute("data-darkreader-inline-color");
         });
         let darkThemeDetected = false;
         try {
-            darkThemeDetected = hasBuiltInDarkTheme();
+            const vp = sampleViewportTheme();
+            if (vp.lightSamples > 0 && vp.lightSamples >= vp.darkSamples) {
+                darkThemeDetected = false;
+            } else if (vp.opaqueDarkSamples > 0 && vp.darkSamples >= vp.lightSamples * 2) {
+                darkThemeDetected = true;
+            } else {
+                const colorSchemeMeta = document.querySelector(COLOR_SCHEME_META_SELECTOR);
+                const metaContent = colorSchemeMeta
+                    ? colorSchemeMeta.content.toLocaleLowerCase().trim().replace(/\s+/g, " ")
+                    : "";
+                if (metaContent === "dark" || metaContent === "only dark" || hasDarkRootAttributes()) {
+                    darkThemeDetected = true;
+                } else {
+                    darkThemeDetected = hasBuiltInDarkTheme();
+                }
+            }
         } finally {
-            inlineOverridden.forEach(({el, prevBg, prevColor}) => {
+            inlineOverridden.forEach(({el, prevBg, prevBgShort, prevColor}) => {
                 if (prevBg !== null) el.setAttribute("data-darkreader-inline-bgcolor", prevBg);
+                if (prevBgShort !== null) el.setAttribute("data-darkreader-inline-bg", prevBgShort);
                 if (prevColor !== null) el.setAttribute("data-darkreader-inline-color", prevColor);
             });
             drSheets.forEach((sheet) => {
@@ -10584,8 +10607,8 @@ _______|_______/__/ ____ \\__\\__|___\\__\\__|___\\__\\____
         removeNode(document.getElementById("dark-reader-svg"));
     }
 
-    const POST_DOM_STYLESHEET_TIMEOUT_MS = 1500;
-    const SPA_STYLE_TIMEOUT_MS = 1500;
+    const POST_DOM_STYLESHEET_TIMEOUT_MS = 650;
+    const SPA_STYLE_TIMEOUT_MS = 650;
     let cancelNativeThemeCheck;
 
     function stopNativeThemeCheck() {

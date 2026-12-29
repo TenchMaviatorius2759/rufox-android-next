@@ -304,7 +304,8 @@
         }
         const rTheme = (root.dataset.theme || "").toLowerCase();
         const bTheme = (body && body.dataset.theme ? body.dataset.theme : "").toLowerCase();
-        if (rTheme.includes("dark") || bTheme.includes("dark")) return true;
+        const strictDark = (v) => Boolean(v) && !v.includes("light") && /(?:^|[-_\s])dark(?:$|[-_\s])/.test(v);
+        if (strictDark(rTheme) || strictDark(bTheme)) return true;
         if (
             root.dataset.colorMode === "dark" ||
             root.dataset.colorScheme === "dark" ||

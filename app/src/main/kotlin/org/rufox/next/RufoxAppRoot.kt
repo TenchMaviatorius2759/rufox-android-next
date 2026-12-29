@@ -308,6 +308,7 @@ fun RufoxAppRoot(
     var renamingBrowserGroup by remember { mutableStateOf<RufoxTabGroup?>(null) }
     var addressEditorOpen by remember { mutableStateOf(false) }
     var addressEditorInitialText by remember { mutableStateOf("") }
+    var pendingAddressGroupId by remember { mutableStateOf<String?>(null) }
     var siteInfoOpen by remember { mutableStateOf(false) }
     var findBarOpen by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
@@ -679,6 +680,7 @@ fun RufoxAppRoot(
                 homeIsPrivate = false
                 homeContainerId = null
                 resetToHome()
+                pendingAddressGroupId = null
                 addressEditorInitialText = ""
                 addressEditorOpen = true
                 onClearLaunchAction()
@@ -688,6 +690,7 @@ fun RufoxAppRoot(
                 homeIsPrivate = true
                 homeContainerId = null
                 resetToHome()
+                pendingAddressGroupId = null
                 addressEditorInitialText = ""
                 addressEditorOpen = true
                 onClearLaunchAction()
@@ -1096,6 +1099,7 @@ fun RufoxAppRoot(
             activeGroupMenuOpen = false
             siteInfoOpen = false
             addressEditorOpen = false
+            pendingAddressGroupId = null
             translateSheetOpen = false
             historySheetForward = null
             addressMenuFromBrowser = null
@@ -1176,7 +1180,10 @@ fun RufoxAppRoot(
         when {
             engineState.isInFullscreen -> tabController.exitFullScreen()
             activeExtensionPopup != null -> RufoxWebExtensionManager.closePopup()
-            addressEditorOpen -> addressEditorOpen = false
+            addressEditorOpen -> {
+                pendingAddressGroupId = null
+                addressEditorOpen = false
+            }
             translateSheetOpen -> translateSheetOpen = false
             historySheetForward != null -> historySheetForward = null
             addressMenuFromBrowser != null -> addressMenuFromBrowser = null
@@ -1221,6 +1228,7 @@ fun RufoxAppRoot(
                 translateSheetOpen = false
                 activeGroupMenuOpen = false
                 addressEditorOpen = false
+                pendingAddressGroupId = null
                 onClearContextMenu()
             }
         }
@@ -1364,14 +1372,15 @@ fun RufoxAppRoot(
                     onAddTabToActiveGroup = {
                         val grp = engineState.activeTabGroup
                         if (grp != null) {
-                            tabController.openNewTabInGroup(grp.id)
+                            pendingAddressGroupId = grp.id
                             addressEditorInitialText = ""
                             addressEditorOpen = true
                         }
                     },
                     onOpenActiveGroupMenu = { activeGroupMenuOpen = true },
                     onOpenAddressEdit = {
-                        addressEditorInitialText = activeTab.url
+                        pendingAddressGroupId = null
+                        addressEditorInitialText = activeTab.url.takeUnless { it == "about:blank" }.orEmpty()
                         addressEditorOpen = true
                     },
                     onLongPressAddressBar = {
@@ -1430,6 +1439,7 @@ fun RufoxAppRoot(
                                         }
                                     },
                                     onOpenAddressInput = {
+                                        pendingAddressGroupId = null
                                         addressEditorInitialText = ""
                                         addressEditorOpen = true
                                     },
@@ -1653,8 +1663,7 @@ fun RufoxAppRoot(
                                         navigate(AppRoute.Home)
                                     },
                                     onCreateTabInGroup = { gid ->
-                                        tabController.openNewTabInGroup(gid)
-                                        navigate(AppRoute.Browser)
+                                        pendingAddressGroupId = gid
                                         addressEditorInitialText = ""
                                         addressEditorOpen = true
                                     },
@@ -2423,7 +2432,7 @@ fun RufoxAppRoot(
                         hapticsEnabled = stored.settings.hapticsEnabled,
                         onClick = {
                             activeGroupMenuOpen = false
-                            tabController.openNewTabInGroup(activeStripGroup.id)
+                            pendingAddressGroupId = activeStripGroup.id
                             addressEditorInitialText = ""
                             addressEditorOpen = true
                         }
@@ -2507,7 +2516,20 @@ fun RufoxAppRoot(
                         }
                     },
                     onSubmit = { raw ->
+                        val targetGroupId = pendingAddressGroupId
+                        pendingAddressGroupId = null
                         addressEditorOpen = false
+                        if (raw.isBlank()) return@AddressInputOverlay
+                        if (targetGroupId != null) {
+                            val resolved = RufoxUrlResolver.resolveInput(raw, activeEngine)
+                            val opened = tabController.openNewTabInGroup(targetGroupId, resolved)
+                            if (opened != null) {
+                                navigate(AppRoute.Browser)
+                            } else {
+                                openUrlInContext(raw, homeIsPrivate, homeContainerId)
+                            }
+                            return@AddressInputOverlay
+                        }
                         val isPriv = if (currentRoute == AppRoute.Browser) activeTab?.isPrivate ?: homeIsPrivate else homeIsPrivate
                         val ctxId = if (currentRoute == AppRoute.Browser) activeTab?.contextId else homeContainerId
                         if (currentRoute == AppRoute.Browser && activeTab != null) {
@@ -2522,7 +2544,10 @@ fun RufoxAppRoot(
                             openUrlInContext(raw, isPriv, ctxId)
                         }
                     },
-                    onDismiss = { addressEditorOpen = false }
+                    onDismiss = {
+                        pendingAddressGroupId = null
+                        addressEditorOpen = false
+                    }
                 )
             }
 
@@ -3344,6 +3369,7 @@ fun RufoxAppRoot(
             },
             onPaste = { pasted ->
                 addressMenuFromBrowser = null
+                pendingAddressGroupId = null
                 addressEditorInitialText = pasted
                 addressEditorOpen = true
             },

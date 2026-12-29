@@ -1,16 +1,20 @@
 package org.rufox.next.feature.browser
 
 import android.graphics.PathMeasure
+import android.graphics.RectF
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -36,6 +40,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -90,6 +95,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import org.mozilla.geckoview.GeckoSession
@@ -767,56 +773,65 @@ private fun BrowserSingleRowRibbon(
 ) {
     val view = LocalView.current
     val ext = LocalRufoxColors.current
-    val leftInt = remember { MutableInteractionSource() }
+    val backInt = remember { MutableInteractionSource() }
+    val addInt = remember { MutableInteractionSource() }
     val tabsInt = remember { MutableInteractionSource() }
     val menuInt = remember { MutableInteractionSource() }
     val leftShape = RoundedCornerShape(topStart = 23.dp, bottomStart = 23.dp, topEnd = 12.dp, bottomEnd = 12.dp)
     val rightShape = RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp, topEnd = 23.dp, bottomEnd = 23.dp)
+    val urlLeadingRadius by animateDpAsState(
+        targetValue = if (canGoBack) 12.dp else 23.dp,
+        animationSpec = tween(durationMillis = 220, easing = RufoxMotion.emphasizedDecelerate),
+        label = "urlLeadingRadius"
+    )
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(46.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier
-                .size(width = 44.dp, height = 46.dp)
-                .rufoxPressScale(leftInt, pressedScale = 0.94f)
-                .clip(leftShape)
-                .background(if (canGoBack) MaterialTheme.colorScheme.surfaceContainer else ext.primarySoft)
-                .combinedClickable(
-                    interactionSource = leftInt,
-                    indication = null,
-                    onClick = {
-                        RufoxHaptics.tap(view, hapticsEnabled)
-                        if (canGoBack) onGoBack() else onOpenNewTab()
-                    },
-                    onLongClick = {
-                        RufoxHaptics.longPress(view, hapticsEnabled)
-                        if (canGoBack) onLongPressBack() else onLongPressNewTab()
-                    }
-                ),
-            contentAlignment = Alignment.Center
+        androidx.compose.animation.AnimatedVisibility(
+            visible = canGoBack,
+            enter = expandHorizontally(RufoxMotion.fastSpatialSpec()) + fadeIn(RufoxMotion.effectsSpec(160)),
+            exit = shrinkHorizontally(RufoxMotion.effectsSpec(160)) + fadeOut(RufoxMotion.effectsSpec(120))
         ) {
-            AnimatedContent(
-                targetState = canGoBack,
-                transitionSpec = { RufoxMotion.fadeThrough(180) },
-                label = "rufoxLeftSegmentIcon"
-            ) { showBack ->
-                Icon(
-                    imageVector = if (showBack) Icons.AutoMirrored.Rounded.ArrowBack else Icons.Rounded.Add,
-                    contentDescription = if (showBack) "Назад" else "Новая вкладка",
-                    tint = if (showBack) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 40.dp, height = 46.dp)
+                        .rufoxPressScale(backInt, pressedScale = 0.94f)
+                        .clip(leftShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                        .combinedClickable(
+                            interactionSource = backInt,
+                            indication = null,
+                            onClick = {
+                                RufoxHaptics.tap(view, hapticsEnabled)
+                                onGoBack()
+                            },
+                            onLongClick = {
+                                RufoxHaptics.longPress(view, hapticsEnabled)
+                                onLongPressBack()
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Назад",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(4.dp))
             }
         }
 
         UrlCapsuleWithOutlineProgress(
             tab = activeTab,
             container = activeContainer,
+            leadingCornerRadius = urlLeadingRadius,
             swipeEnabled = swipeEnabled,
             canSwipePrevTab = canSwipePrevTab,
             canSwipeNextTab = canSwipeNextTab,
@@ -832,6 +847,38 @@ private fun BrowserSingleRowRibbon(
             modifier = Modifier.weight(1f)
         )
 
+        Spacer(modifier = Modifier.width(4.dp))
+
+        Box(
+            modifier = Modifier
+                .size(width = 40.dp, height = 46.dp)
+                .rufoxPressScale(addInt, pressedScale = 0.94f)
+                .clip(RoundedCornerShape(12.dp))
+                .background(ext.primarySoft)
+                .combinedClickable(
+                    interactionSource = addInt,
+                    indication = null,
+                    onClick = {
+                        RufoxHaptics.tap(view, hapticsEnabled)
+                        onOpenNewTab()
+                    },
+                    onLongClick = {
+                        RufoxHaptics.longPress(view, hapticsEnabled)
+                        onLongPressNewTab()
+                    }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = "Новая вкладка",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.width(4.dp))
+
         Row(
             modifier = Modifier
                 .height(46.dp)
@@ -842,7 +889,7 @@ private fun BrowserSingleRowRibbon(
         ) {
             Box(
                 modifier = Modifier
-                    .size(width = 42.dp, height = 46.dp)
+                    .size(width = 40.dp, height = 46.dp)
                     .rufoxPressScale(tabsInt, pressedScale = 0.93f)
                     .clip(RoundedCornerShape(12.dp))
                     .combinedClickable(
@@ -881,7 +928,7 @@ private fun BrowserSingleRowRibbon(
 
             Box(
                 modifier = Modifier
-                    .size(width = 42.dp, height = 46.dp)
+                    .size(width = 40.dp, height = 46.dp)
                     .rufoxPressScale(menuInt, pressedScale = 0.93f)
                     .clip(RoundedCornerShape(12.dp))
                     .clickable(interactionSource = menuInt, indication = null) {
@@ -905,6 +952,7 @@ private fun BrowserSingleRowRibbon(
 private fun UrlCapsuleWithOutlineProgress(
     tab: RufoxTab?,
     container: RufoxContainer?,
+    leadingCornerRadius: Dp = 12.dp,
     swipeEnabled: Boolean,
     canSwipePrevTab: Boolean,
     canSwipeNextTab: Boolean,
@@ -1048,7 +1096,12 @@ private fun UrlCapsuleWithOutlineProgress(
         0f
     }
 
-    val capsuleShape = RoundedCornerShape(12.dp)
+    val capsuleShape = RoundedCornerShape(
+        topStart = leadingCornerRadius,
+        bottomStart = leadingCornerRadius,
+        topEnd = 12.dp,
+        bottomEnd = 12.dp
+    )
     Box(
         modifier = modifier
             .height(46.dp)
@@ -1061,18 +1114,13 @@ private fun UrlCapsuleWithOutlineProgress(
                 drawContent()
                 val strokePx = 2.dp.toPx()
                 val half = strokePx / 2f
-                val radius = (12.dp.toPx() - half).coerceAtLeast(2f)
+                val leftR = (leadingCornerRadius.toPx() - half).coerceAtLeast(2f)
+                val rightR = (12.dp.toPx() - half).coerceAtLeast(2f)
+                val radii = floatArrayOf(leftR, leftR, rightR, rightR, rightR, rightR, leftR, leftR)
+                val rect = RectF(half, half, size.width - half, size.height - half)
                 if (containerColor != null && progressAlpha < 0.05f) {
                     val staticPath = android.graphics.Path().apply {
-                        addRoundRect(
-                            half,
-                            half,
-                            size.width - half,
-                            size.height - half,
-                            radius,
-                            radius,
-                            android.graphics.Path.Direction.CW
-                        )
+                        addRoundRect(rect, radii, android.graphics.Path.Direction.CW)
                     }
                     drawPath(
                         path = staticPath.asComposePath(),
@@ -1082,15 +1130,7 @@ private fun UrlCapsuleWithOutlineProgress(
                 }
                 if (progressAlpha > 0.01f && smoothFraction > 0.01f) {
                     val fullPath = android.graphics.Path().apply {
-                        addRoundRect(
-                            half,
-                            half,
-                            size.width - half,
-                            size.height - half,
-                            radius,
-                            radius,
-                            android.graphics.Path.Direction.CW
-                        )
+                        addRoundRect(rect, radii, android.graphics.Path.Direction.CW)
                     }
                     val measure = PathMeasure(fullPath, false)
                     val segment = android.graphics.Path()
@@ -1103,19 +1143,19 @@ private fun UrlCapsuleWithOutlineProgress(
                 }
             }
             .then(swipeModifier)
-            .padding(horizontal = 5.dp)
+            .padding(start = if (leadingCornerRadius > 16.dp) 7.dp else 5.dp, end = 5.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxSize(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             val shieldInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
-                    .size(32.dp)
+                    .size(30.dp)
                     .rufoxPressScale(shieldInteraction, pressedScale = 0.94f)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(if (leadingCornerRadius > 16.dp) CircleShape else RoundedCornerShape(10.dp))
                     .background(
                         containerColor?.copy(alpha = 0.22f)
                             ?: MaterialTheme.colorScheme.surfaceContainerHigh
@@ -1205,7 +1245,7 @@ private fun UrlCapsuleWithOutlineProgress(
                 val dlInteraction = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
+                        .size(30.dp)
                         .rufoxPressScale(dlInteraction, pressedScale = 0.94f)
                         .clip(RoundedCornerShape(10.dp))
                         .background(ext.primarySoft)
@@ -1218,14 +1258,14 @@ private fun UrlCapsuleWithOutlineProgress(
                     RufoxAnimatedDownloadIcon(
                         progress = activeDownloadProgress,
                         tint = MaterialTheme.colorScheme.primary,
-                        size = 19.dp
+                        size = 18.dp
                     )
                 }
             } else {
                 val reloadInteraction = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
+                        .size(30.dp)
                         .rufoxPressScale(reloadInteraction, pressedScale = 0.94f)
                         .clip(RoundedCornerShape(10.dp))
                         .clickable(interactionSource = reloadInteraction, indication = null) {

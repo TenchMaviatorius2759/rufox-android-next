@@ -194,7 +194,7 @@ class RufoxTabController(
         if (restored) return
         restored = true
         if (saved.tabs.isEmpty() || _state.value.tabs.isNotEmpty()) return
-        val safeTabs = saved.tabs.filter { RufoxUrlResolver.isSafeNavigableUrl(it.url) }
+        val safeTabs = saved.tabs.filter { it.url != "about:blank" && RufoxUrlResolver.isSafeNavigableUrl(it.url) }
         if (safeTabs.isEmpty()) return
         val prunedGroups = TabPartitionLogic.pruneEmptyGroups(safeTabs, saved.groups)
         val activeId = saved.activeTabId?.takeIf { id -> safeTabs.any { it.id == id } } ?: safeTabs.lastOrNull()?.id
@@ -1209,7 +1209,7 @@ class RufoxTabController(
         val cur = _state.value
         onPersistSession(
             PersistedSessionState(
-                tabs = cur.tabs.filter { !it.isPrivate && RufoxUrlResolver.isSafeNavigableUrl(it.url) },
+                tabs = cur.tabs.filter { !it.isPrivate && it.url != "about:blank" && RufoxUrlResolver.isSafeNavigableUrl(it.url) },
                 groups = cur.groups.filterNot { it.isPrivate },
                 activeTabId = cur.activeTabId
             )

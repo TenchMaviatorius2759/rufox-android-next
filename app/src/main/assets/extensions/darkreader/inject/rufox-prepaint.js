@@ -2,7 +2,7 @@
     "use strict";
 
     const readyAttribute = "data-rufox-dark-reader-ready";
-    const timeoutMs = 1800;
+    const timeoutMs = 2000;
     let timer;
     let rootWatcher;
     let headWatcher;
@@ -55,7 +55,7 @@
                 root.dataset.colorMode === "dark" ||
                 root.dataset.colorScheme === "dark" ||
                 root.dataset.bsTheme === "dark" ||
-                (root.dataset.theme && root.dataset.theme.toLowerCase().includes("dark"))
+                (root.dataset.theme && !root.dataset.theme.toLowerCase().includes("light") && /(?:^|[-_\s])dark(?:$|[-_\s])/.test(root.dataset.theme.toLowerCase()))
             ) {
                 return true;
             }

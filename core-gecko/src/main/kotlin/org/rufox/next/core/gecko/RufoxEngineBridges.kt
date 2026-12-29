@@ -127,10 +127,9 @@ object RufoxDarkModeBridge {
                 { prefs ->
                     val byKey = prefs.orEmpty().associateBy { it.pref }
                     val legacyRfp = (byKey["privacy.resistFingerprinting"]?.getValue() as? Boolean) == true
-                    val modernFpp = (byKey["privacy.fingerprintingProtection"]?.getValue() as? Boolean) == true
-                    if (legacyRfp) {
-                        val fppAllExceptColorScheme = "+AllTargets,-CSSPrefersColorScheme"
-                        runCatching {
+                    val overrideValue = "-CSSPrefersColorScheme"
+                    runCatching {
+                        if (legacyRfp) {
                             GeckoPreferenceController.setGeckoPref(
                                 "privacy.resistFingerprinting",
                                 false,
@@ -146,37 +145,21 @@ object RufoxDarkModeBridge {
                                 true,
                                 GeckoPreferenceController.PREF_BRANCH_USER
                             )
-                            GeckoPreferenceController.setGeckoPref(
-                                "privacy.fingerprintingProtection.overrides",
-                                fppAllExceptColorScheme,
-                                GeckoPreferenceController.PREF_BRANCH_USER
-                            )
-                            GeckoPreferenceController.setGeckoPref(
-                                "privacy.baselineFingerprintingProtection.overrides",
-                                "-CSSPrefersColorScheme",
-                                GeckoPreferenceController.PREF_BRANCH_USER
-                            )
                             runtime.settings.setFingerprintingProtection(true)
                             runtime.settings.setFingerprintingProtectionPrivateBrowsing(true)
-                            runtime.settings.setFingerprintingProtectionOverrides(fppAllExceptColorScheme)
-                            runtime.settings.setBaselineFingerprintingProtectionOverrides("-CSSPrefersColorScheme")
                         }
-                    } else {
-                        val overrideValue = if (modernFpp) "+AllTargets,-CSSPrefersColorScheme" else "-CSSPrefersColorScheme"
-                        runCatching {
-                            GeckoPreferenceController.setGeckoPref(
-                                "privacy.fingerprintingProtection.overrides",
-                                overrideValue,
-                                GeckoPreferenceController.PREF_BRANCH_USER
-                            )
-                            GeckoPreferenceController.setGeckoPref(
-                                "privacy.baselineFingerprintingProtection.overrides",
-                                "-CSSPrefersColorScheme",
-                                GeckoPreferenceController.PREF_BRANCH_USER
-                            )
-                            runtime.settings.setFingerprintingProtectionOverrides(overrideValue)
-                            runtime.settings.setBaselineFingerprintingProtectionOverrides("-CSSPrefersColorScheme")
-                        }
+                        GeckoPreferenceController.setGeckoPref(
+                            "privacy.fingerprintingProtection.overrides",
+                            overrideValue,
+                            GeckoPreferenceController.PREF_BRANCH_USER
+                        )
+                        GeckoPreferenceController.setGeckoPref(
+                            "privacy.baselineFingerprintingProtection.overrides",
+                            overrideValue,
+                            GeckoPreferenceController.PREF_BRANCH_USER
+                        )
+                        runtime.settings.setFingerprintingProtectionOverrides(overrideValue)
+                        runtime.settings.setBaselineFingerprintingProtectionOverrides(overrideValue)
                     }
                     rfpAuditDone = true
                 },
@@ -264,25 +247,17 @@ object RufoxDarkModeBridge {
 
         if (useDarkReader) {
             chromePort?.let { sendChromeSnapshot(it) }
-            ensureDarkReader(runtime, gen)
+            ensureDarkReader(runtime)
             uninstallBuiltInIfPresent(runtime, CHROME_EXT_ID, gen)
-            chromeBinding = false
-            chromePort = null
         } else if (useChromeLab) {
             activePort?.let { sendSnapshot(it) }
-            ensureChromeDark(runtime, gen)
+            ensureChromeDark(runtime)
             uninstallBuiltInIfPresent(runtime, EXT_ID, gen)
-            darkReaderBinding = false
-            activePort = null
         } else {
             activePort?.let { sendSnapshot(it) }
             chromePort?.let { sendChromeSnapshot(it) }
             uninstallBuiltInIfPresent(runtime, EXT_ID, gen)
             uninstallBuiltInIfPresent(runtime, CHROME_EXT_ID, gen)
-            darkReaderBinding = false
-            activePort = null
-            chromeBinding = false
-            chromePort = null
         }
         ensureBgMedia(runtime)
     }
@@ -295,14 +270,40 @@ object RufoxDarkModeBridge {
                 if (extId == CHROME_EXT_ID && chromeDarkEnabled) return@accept
                 val target = list.orEmpty().firstOrNull { it.id == extId }
                 if (target != null) {
-                    runCatching { runtime.webExtensionController.uninstall(target) }
+                    if (extId == EXT_ID) {
+                        activePort?.let { runCatching { it.disconnect() } }
+                        activePort = null
+                        darkReaderBinding = false
+                    } else if (extId == CHROME_EXT_ID) {
+                        chromePort?.let { runCatching { it.disconnect() } }
+                        chromePort = null
+                        chromeBinding = false
+                    }
+                    runCatching {
+                        runtime.webExtensionController.uninstall(target).accept(
+                            {
+                                if (extId == EXT_ID && recolorEnabled) {
+                                    ensureDarkReader(runtime)
+                                } else if (extId == CHROME_EXT_ID && chromeDarkEnabled) {
+                                    ensureChromeDark(runtime)
+                                }
+                            },
+                            {
+                                if (extId == EXT_ID && recolorEnabled) {
+                                    ensureDarkReader(runtime)
+                                } else if (extId == CHROME_EXT_ID && chromeDarkEnabled) {
+                                    ensureChromeDark(runtime)
+                                }
+                            }
+                        )
+                    }
                 }
             },
             {}
         )
     }
 
-    private fun ensureDarkReader(runtime: GeckoRuntime, expectedGen: Long) {
+    private fun ensureDarkReader(runtime: GeckoRuntime) {
         val currentPort = activePort
         if (currentPort != null) {
             sendSnapshot(currentPort)
@@ -313,7 +314,7 @@ object RufoxDarkModeBridge {
         runtime.webExtensionController.ensureBuiltIn(EXT_URI, EXT_ID).accept(
             { ext ->
                 darkReaderBinding = false
-                if (syncGeneration.get() != expectedGen || !recolorEnabled) return@accept
+                if (!recolorEnabled) return@accept
                 if (ext != null) {
                     ext.setMessageDelegate(
                         object : WebExtension.MessageDelegate {
@@ -350,7 +351,7 @@ object RufoxDarkModeBridge {
         )
     }
 
-    private fun ensureChromeDark(runtime: GeckoRuntime, expectedGen: Long) {
+    private fun ensureChromeDark(runtime: GeckoRuntime) {
         val currentPort = chromePort
         if (currentPort != null) {
             sendChromeSnapshot(currentPort)
@@ -361,7 +362,7 @@ object RufoxDarkModeBridge {
         runtime.webExtensionController.ensureBuiltIn(CHROME_EXT_URI, CHROME_EXT_ID).accept(
             { ext ->
                 chromeBinding = false
-                if (syncGeneration.get() != expectedGen || !chromeDarkEnabled) return@accept
+                if (!chromeDarkEnabled) return@accept
                 if (ext != null) {
                     ext.setMessageDelegate(
                         object : WebExtension.MessageDelegate {

@@ -5126,7 +5126,7 @@
                                     sendResponse({data: response.data});
                                 }
                             });
-                        return true;
+                        return false;
                     }
                     case MessageTypeUItoBG.COLOR_SCHEME_CHANGE:
                     case MessageTypeCStoBG.COLOR_SCHEME_CHANGE:
@@ -7029,7 +7029,6 @@
         }
         if (
             rufoxAllowsRecoloring(tabURL) &&
-            _a.isExtensionSwitchedOn() &&
             isURLEnabled(tabURL, {...settings, disabledFor: [], enabledByDefault: true}, tabInfo) &&
             !topFrameHasDarkTheme
         ) {
@@ -7044,13 +7043,8 @@
                 : preset
                   ? preset.theme
                   : settings.theme;
-            if (
-                _a.autoState === "scheme-dark" ||
-                _a.autoState === "scheme-light"
-            ) {
-                const mode = _a.autoState === "scheme-dark" ? 1 : 0;
-                theme = {...theme, mode};
-            }
+            const rufoxBg = rufoxAmoled ? "#000000" : DEFAULT_COLORS.darkScheme.background;
+            theme = {...theme, mode: 1, darkSchemeBackgroundColor: rufoxBg};
             const detectorHints = settings.detectDarkTheme
                 ? getDetectorHintsFor(
                       url,
@@ -7313,11 +7307,15 @@
 
     function applyRufoxAmoledTheme(amoled) {
         const nextBg = amoled ? "#000000" : DEFAULT_COLORS.darkScheme.background;
-        const currentBg = UserStorage.settings?.theme?.darkSchemeBackgroundColor;
-        if (currentBg !== nextBg) {
-            try {
-                Extension.setTheme({darkSchemeBackgroundColor: nextBg});
-            } catch {}
+        if (UserStorage.settings) {
+            UserStorage.settings.enabled = true;
+            if (UserStorage.settings.theme) {
+                UserStorage.settings.theme = {
+                    ...UserStorage.settings.theme,
+                    mode: 1,
+                    darkSchemeBackgroundColor: nextBg
+                };
+            }
         }
     }
 
@@ -7333,11 +7331,16 @@
             current === hosts ||
             (current && hosts && current.size === hosts.size &&
                 [...current].every((host) => hosts.has(host)));
+        rufoxExcludedHosts = hosts;
         if (hostsUnchanged && !amoledChanged && !prepaintChanged) {
             return;
         }
-        rufoxExcludedHosts = hosts;
-        TabManager.sendMessage().catch((error) =>
+        const refreshPromise = rufoxPrepaintEnabled
+            ? TabManager.updateContentScript({runOnProtectedPages: false})
+                  .catch(() => {})
+                  .then(() => TabManager.sendMessage())
+            : TabManager.sendMessage();
+        refreshPromise.catch((error) =>
             logWarn("Could not refresh Rufox site themes", error)
         );
     }

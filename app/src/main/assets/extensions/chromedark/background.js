@@ -104,13 +104,24 @@
 
     function connectNative() {
         let port;
+        let answered = false;
+        let closed = false;
+        const reconnect = () => {
+            if (closed) return;
+            closed = true;
+            try { port?.disconnect(); } catch {}
+            setTimeout(connectNative, 1500);
+        };
         try {
             port = browser.runtime.connectNative("rufox");
         } catch {
+            closed = true;
+            setTimeout(connectNative, 1500);
             return;
         }
         port.onMessage.addListener((msg) => {
-            if (!msg || typeof msg !== "object") return;
+            if (closed || !msg || typeof msg !== "object") return;
+            answered = true;
             currentConfig = {
                 enabled: Boolean(msg.enabled),
                 amoled: Boolean(msg.amoled),
@@ -118,12 +129,16 @@
             };
             broadcastConfig();
         });
-        port.onDisconnect.addListener(() => {
-            setTimeout(connectNative, 1500);
-        });
+        port.onDisconnect.addListener(reconnect);
         try {
             port.postMessage({ type: "getChromeDarkConfig" });
-        } catch {}
+        } catch {
+            reconnect();
+            return;
+        }
+        setTimeout(() => {
+            if (!answered) reconnect();
+        }, 5000);
     }
 
     browser.storage.local.get(NATIVE_DARK_KEY).then((res) => {
