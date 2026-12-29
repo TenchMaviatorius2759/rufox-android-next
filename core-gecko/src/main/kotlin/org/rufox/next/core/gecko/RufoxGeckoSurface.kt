@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.RectF
 import android.os.SystemClock
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.ViewConfiguration
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -209,6 +210,56 @@ class RufoxGeckoCaptureHandle {
     }
 }
 
+class RufoxToolbarClipController {
+    @Volatile
+    private var attachedView: GeckoView? = null
+    private var lastMaxHeight: Int = -1
+    private var lastClipping: Int = Int.MIN_VALUE
+
+    internal fun attach(view: GeckoView?) {
+        attachedView = view
+        lastMaxHeight = -1
+        lastClipping = Int.MIN_VALUE
+    }
+
+    fun updateDynamicMaxHeight(maxHeightPx: Int) {
+        val view = attachedView ?: return
+        val clamped = maxHeightPx.coerceAtLeast(0)
+        if (lastMaxHeight != clamped) {
+            lastMaxHeight = clamped
+            lastClipping = Int.MIN_VALUE
+            view.setDynamicToolbarMaxHeight(clamped)
+        }
+    }
+
+    fun updateVerticalClipping(clippingPx: Int, maxHeightPx: Int) {
+        val view = attachedView ?: return
+        val clampedMax = maxHeightPx.coerceAtLeast(0)
+        if (lastMaxHeight != clampedMax) {
+            lastMaxHeight = clampedMax
+            lastClipping = Int.MIN_VALUE
+            view.setDynamicToolbarMaxHeight(clampedMax)
+        }
+        val snapped = if (clampedMax > 0 && abs(clampedMax + clippingPx) in 0..2) {
+            -clampedMax
+        } else {
+            clippingPx
+        }
+        if (lastClipping != snapped) {
+            lastClipping = snapped
+            view.setVerticalClipping(snapped)
+        }
+    }
+
+    internal fun syncOnSessionAttach(view: GeckoView, maxHeightPx: Int, clippingPx: Int) {
+        val clampedMax = maxHeightPx.coerceAtLeast(0)
+        lastMaxHeight = clampedMax
+        lastClipping = clippingPx
+        view.setDynamicToolbarMaxHeight(clampedMax)
+        view.setVerticalClipping(clippingPx)
+    }
+}
+
 @Composable
 fun RufoxGeckoSurface(
     session: GeckoSession?,
@@ -218,6 +269,7 @@ fun RufoxGeckoSurface(
     verticalClippingPx: Int = 0,
     collapseOnScroll: Boolean = false,
     captureHandle: RufoxGeckoCaptureHandle? = null,
+    toolbarClipController: RufoxToolbarClipController? = null,
     onVerticalDragDelta: (Float) -> Unit = {},
     onVerticalDragEnd: (Float) -> Unit = {},
     modifier: Modifier = Modifier
@@ -239,19 +291,20 @@ fun RufoxGeckoSurface(
         hostActivity?.let { RufoxEdgeAwareSelectionDelegate(it) }
     }
 
-    var lastMaxToolbarHeight by remember { mutableIntStateOf(-1) }
-    var lastVerticalClipping by remember { mutableIntStateOf(Int.MIN_VALUE) }
     var lastCoverColor by remember { mutableIntStateOf(0) }
     var lastClearSession by remember { mutableStateOf<GeckoSession?>(null) }
     var lastClearColor by remember { mutableIntStateOf(0) }
     var lastSeenRevision by remember { mutableIntStateOf(sessionRevision) }
+    val internalClipController = remember { RufoxToolbarClipController() }
+    val clipController = toolbarClipController ?: internalClipController
+
+    var velocityTrackerRef by remember { mutableStateOf<VelocityTracker?>(null) }
 
     val geckoView = remember(context) {
         val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
         var downX = 0f
         var downY = 0f
         var lastY = 0f
-        var lastDeltaY = 0f
         var draggingVertical = false
         var startedInEdge = false
 
@@ -261,6 +314,7 @@ fun RufoxGeckoSurface(
             setBackgroundColor(surfaceColorArgb)
             coverUntilFirstPaint(surfaceColorArgb)
             setOnTouchListener { v, event ->
+                val gv = v as? GeckoView
                 val w = v.width
                 val leftEdge = currentLeftEdge
                 val rightEdge = currentRightEdge
@@ -271,34 +325,59 @@ fun RufoxGeckoSurface(
                         downX = event.rawX
                         downY = event.rawY
                         lastY = event.rawY
-                        lastDeltaY = 0f
                         draggingVertical = false
                         startedInEdge = w > 0 && (downX <= leftEdge || downX >= w - rightEdge)
+                        velocityTrackerRef?.recycle()
+                        velocityTrackerRef = VelocityTracker.obtain().apply { addMovement(event) }
                     }
                     MotionEvent.ACTION_MOVE -> {
+                        velocityTrackerRef?.addMovement(event)
                         if (currentCollapse && !startedInEdge && event.pointerCount == 1) {
+                            val pinned = gv?.shouldPinOnScreen() == true
                             val totalDx = event.rawX - downX
                             val totalDy = event.rawY - downY
-                            if (!draggingVertical && abs(totalDy) > touchSlop * 1.35f && abs(totalDy) > abs(totalDx) * 1.4f) {
+                            if (!draggingVertical && !pinned && abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx) * 1.3f) {
                                 draggingVertical = true
                                 lastY = event.rawY
                             }
                             if (draggingVertical) {
-                                val deltaY = lastY - event.rawY
-                                if (abs(deltaY) > 1.0f) {
-                                    lastDeltaY = deltaY
-                                    currentOnDelta(deltaY)
+                                if (pinned) {
+                                    draggingVertical = false
+                                    currentOnEnd(0f)
+                                } else {
+                                    val deltaY = lastY - event.rawY
+                                    lastY = event.rawY
+                                    if (deltaY != 0f) {
+                                        currentOnDelta(deltaY)
+                                    }
                                 }
+                            } else {
+                                lastY = event.rawY
                             }
+                        } else {
                             lastY = event.rawY
                         }
                     }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    MotionEvent.ACTION_POINTER_DOWN -> {
                         if (draggingVertical) {
                             draggingVertical = false
-                            currentOnEnd(lastDeltaY)
+                            currentOnEnd(0f)
                         }
-                        lastDeltaY = 0f
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        val tracker = velocityTrackerRef
+                        var scrollVelocity = 0f
+                        if (tracker != null) {
+                            tracker.addMovement(event)
+                            tracker.computeCurrentVelocity(1000, 6000f)
+                            scrollVelocity = -tracker.yVelocity
+                            tracker.recycle()
+                            velocityTrackerRef = null
+                        }
+                        if (draggingVertical) {
+                            draggingVertical = false
+                            currentOnEnd(if (event.actionMasked == MotionEvent.ACTION_UP) scrollVelocity else 0f)
+                        }
                         startedInEdge = false
                     }
                 }
@@ -307,10 +386,14 @@ fun RufoxGeckoSurface(
         }
     }
 
-    DisposableEffect(geckoView, selectionDelegate, captureHandle) {
+    DisposableEffect(geckoView, selectionDelegate, captureHandle, clipController) {
         captureHandle?.attach(geckoView)
+        clipController.attach(geckoView)
         onDispose {
+            velocityTrackerRef?.recycle()
+            velocityTrackerRef = null
             captureHandle?.attach(null)
+            clipController.attach(null)
             val current = geckoView.session
             if (current != null && selectionDelegate != null && current.selectionActionDelegate === selectionDelegate) {
                 current.selectionActionDelegate = null
@@ -348,16 +431,12 @@ fun RufoxGeckoSurface(
                     view.coverUntilFirstPaint(surfaceColorArgb)
                     view.setSession(liveSession)
                     liveSession.setActive(true)
-                    lastMaxToolbarHeight = dynamicToolbarMaxHeightPx
-                    lastVerticalClipping = 0
-                    view.setDynamicToolbarMaxHeight(dynamicToolbarMaxHeightPx)
-                    view.setVerticalClipping(0)
+                    clipController.syncOnSessionAttach(view, dynamicToolbarMaxHeightPx, 0)
                     view.post {
                         if (view.isAttachedToWindow && view.session === liveSession && liveSession.isOpen) {
                             liveSession.compositorController.setClearColor(surfaceColorArgb)
                             liveSession.setActive(true)
-                            view.setDynamicToolbarMaxHeight(lastMaxToolbarHeight)
-                            view.setVerticalClipping(lastVerticalClipping)
+                            clipController.updateVerticalClipping(0, dynamicToolbarMaxHeightPx)
                             view.invalidate()
                         }
                     }
@@ -377,22 +456,10 @@ fun RufoxGeckoSurface(
                     view.requestNewSurface()
                 }
             }
-            if (lastMaxToolbarHeight != dynamicToolbarMaxHeightPx) {
-                lastMaxToolbarHeight = dynamicToolbarMaxHeightPx
-                view.setDynamicToolbarMaxHeight(dynamicToolbarMaxHeightPx)
-                lastVerticalClipping = Int.MIN_VALUE
-            }
-            val snappedClip = if (
-                dynamicToolbarMaxHeightPx > 0 &&
-                abs(dynamicToolbarMaxHeightPx + verticalClippingPx) in 0..2
-            ) {
-                -dynamicToolbarMaxHeightPx
+            if (toolbarClipController == null) {
+                clipController.updateVerticalClipping(verticalClippingPx, dynamicToolbarMaxHeightPx)
             } else {
-                verticalClippingPx
-            }
-            if (lastVerticalClipping != snappedClip) {
-                lastVerticalClipping = snappedClip
-                view.setVerticalClipping(snappedClip)
+                clipController.updateDynamicMaxHeight(dynamicToolbarMaxHeightPx)
             }
         },
         modifier = modifier.fillMaxSize()

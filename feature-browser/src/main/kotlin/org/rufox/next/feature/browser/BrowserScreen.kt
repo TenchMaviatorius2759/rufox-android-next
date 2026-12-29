@@ -7,14 +7,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -56,7 +55,6 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -95,8 +93,8 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.mozilla.geckoview.GeckoSession
 import org.rufox.next.core.design.LocalRufoxColors
@@ -109,6 +107,7 @@ import org.rufox.next.core.design.RufoxTabCountIcon
 import org.rufox.next.core.design.rufoxPressScale
 import org.rufox.next.core.gecko.RufoxGeckoCaptureHandle
 import org.rufox.next.core.gecko.RufoxGeckoSurface
+import org.rufox.next.core.gecko.RufoxToolbarClipController
 import org.rufox.next.core.model.PageTranslationState
 import org.rufox.next.core.model.RufoxContainer
 import org.rufox.next.core.model.RufoxTab
@@ -155,11 +154,6 @@ fun BrowserScreen(
     onRetryTranslation: () -> Unit = {},
     onOpenTranslateSheet: () -> Unit = {},
     onDismissTranslationBanner: () -> Unit = {},
-    onGoBack: () -> Unit,
-    onLongPressBack: () -> Unit = {},
-    onGoForward: () -> Unit,
-    onLongPressForward: () -> Unit = {},
-    onReloadOrStop: () -> Unit,
     onOpenNewTab: () -> Unit,
     onLongPressNewTab: () -> Unit = {},
     onOpenTabs: () -> Unit,
@@ -194,65 +188,88 @@ fun BrowserScreen(
     val hideBottomToolbarForIme = effectiveImeBottomPx > 0
     val dynamicOverlayMode = !hideChrome && collapseToolbarOnScroll && !isExtensionOrInternalPage && !hideBottomToolbarForIme && !findBarOpen
     var toolbarHeightPx by remember { mutableIntStateOf(0) }
-    val hiddenAnim = remember { Animatable(0f) }
+    val hiddenOffsetState = remember { mutableFloatStateOf(0f) }
+    val toolbarClipController = remember { RufoxToolbarClipController() }
+    var toolbarSnapJob by remember { mutableStateOf<Job?>(null) }
     var isDraggingToolbar by remember { mutableStateOf(false) }
     var prevScrollY by remember { mutableIntStateOf(0) }
 
     val canCollapse = dynamicOverlayMode && !findBarOpen && toolbarHeightPx > 0
+    val geckoDynamicMaxHeight = if (dynamicOverlayMode && toolbarHeightPx > 0) toolbarHeightPx else 0
+
+    fun applyToolbarOffset(rawPx: Float) {
+        val maxH = if (canCollapse) toolbarHeightPx.toFloat().coerceAtLeast(0f) else 0f
+        val clamped = rawPx.coerceIn(0f, maxH)
+        hiddenOffsetState.floatValue = clamped
+        val clip = if (canCollapse && toolbarHeightPx > 0) -clamped.roundToInt().coerceIn(0, toolbarHeightPx) else 0
+        toolbarClipController.updateVerticalClipping(clip, geckoDynamicMaxHeight)
+    }
+
+    fun animateToolbarTo(targetPx: Float, initialVelocityPx: Float = 0f) {
+        val maxH = if (canCollapse) toolbarHeightPx.toFloat().coerceAtLeast(0f) else 0f
+        val clampedTarget = targetPx.coerceIn(0f, maxH)
+        toolbarSnapJob?.cancel()
+        val start = hiddenOffsetState.floatValue.coerceIn(0f, maxH)
+        if (abs(start - clampedTarget) < 0.5f) {
+            applyToolbarOffset(clampedTarget)
+            return
+        }
+        toolbarSnapJob = scope.launch {
+            val anim = Animatable(start)
+            anim.animateTo(
+                targetValue = clampedTarget,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                ),
+                initialVelocity = initialVelocityPx.coerceIn(-4500f, 4500f)
+            ) {
+                applyToolbarOffset(value)
+            }
+            applyToolbarOffset(clampedTarget)
+        }
+    }
 
     LaunchedEffect(activeTab?.id, activeTab?.isPrivate, dynamicOverlayMode) {
+        toolbarSnapJob?.cancel()
+        toolbarSnapJob = null
         isDraggingToolbar = false
         prevScrollY = 0
-        if (hiddenAnim.value != 0f) {
-            hiddenAnim.snapTo(0f)
-        }
+        applyToolbarOffset(0f)
     }
 
     LaunchedEffect(activeTab?.url, findBarOpen, collapseToolbarOnScroll, hideChrome, isExtensionOrInternalPage, hideBottomToolbarForIme) {
         isDraggingToolbar = false
         prevScrollY = activeScrollY
-        if (hiddenAnim.value != 0f) {
-            hiddenAnim.animateTo(0f, tween(durationMillis = 280, easing = RufoxMotion.emphasizedDecelerate))
+        if (hiddenOffsetState.floatValue > 0.5f) {
+            animateToolbarTo(0f)
+        } else {
+            applyToolbarOffset(0f)
         }
     }
 
-    LaunchedEffect(toolbarHeightPx) {
-        if (!isDraggingToolbar && toolbarHeightPx > 0 && hiddenAnim.value > toolbarHeightPx.toFloat()) {
-            hiddenAnim.snapTo(0f)
+    LaunchedEffect(toolbarHeightPx, geckoDynamicMaxHeight) {
+        toolbarClipController.updateDynamicMaxHeight(geckoDynamicMaxHeight)
+        if (!isDraggingToolbar && toolbarHeightPx > 0 && hiddenOffsetState.floatValue > toolbarHeightPx.toFloat()) {
+            applyToolbarOffset(0f)
         }
     }
 
     LaunchedEffect(activeScrollY, canCollapse, isDraggingToolbar) {
         if (!canCollapse) {
             prevScrollY = activeScrollY
-            if (hiddenAnim.value != 0f) {
-                hiddenAnim.snapTo(0f)
+            if (hiddenOffsetState.floatValue > 0f) {
+                toolbarSnapJob?.cancel()
+                applyToolbarOffset(0f)
             }
             return@LaunchedEffect
         }
-        if (!isDraggingToolbar && prevScrollY > 24 && activeScrollY <= 4 && hiddenAnim.targetValue != 0f) {
-            hiddenAnim.animateTo(0f, tween(durationMillis = 300, easing = RufoxMotion.emphasizedDecelerate))
+        if (!isDraggingToolbar && prevScrollY > 24 && activeScrollY <= 4 && hiddenOffsetState.floatValue > 1f) {
+            animateToolbarTo(0f)
         }
         prevScrollY = activeScrollY
     }
 
-    val effectiveHiddenPx = if (canCollapse) {
-        hiddenAnim.value.coerceIn(0f, toolbarHeightPx.toFloat().coerceAtLeast(0f))
-    } else {
-        0f
-    }
-
-    val visibleFraction = if (canCollapse && toolbarHeightPx > 0) {
-        (1f - effectiveHiddenPx / toolbarHeightPx.toFloat()).coerceIn(0f, 1f)
-    } else {
-        1f
-    }
-    val geckoDynamicMaxHeight = if (dynamicOverlayMode && toolbarHeightPx > 0) toolbarHeightPx else 0
-    val geckoVerticalClipping = if (dynamicOverlayMode && toolbarHeightPx > 0) {
-        -effectiveHiddenPx.roundToInt().coerceIn(0, toolbarHeightPx)
-    } else {
-        0
-    }
     val toolbarSurfaceColor = MaterialTheme.colorScheme.surfaceContainerLowest
 
     val renderToolbarContent: @Composable () -> Unit = {
@@ -276,7 +293,6 @@ fun BrowserScreen(
             BrowserSingleRowRibbon(
                 activeTab = activeTab,
                 activeContainer = activeContainer,
-                canGoBack = activeTab?.canGoBack ?: false,
                 tabCount = tabCount,
                 swipeEnabled = swipeEnabled,
                 canSwipePrevTab = canSwipePrevTab,
@@ -284,15 +300,12 @@ fun BrowserScreen(
                 activeDownloadCount = activeDownloadCount,
                 activeDownloadProgress = activeDownloadProgress,
                 hapticsEnabled = hapticsEnabled,
-                onGoBack = onGoBack,
-                onLongPressBack = onLongPressBack,
                 onOpenNewTab = onOpenNewTab,
                 onLongPressNewTab = onLongPressNewTab,
                 onOpenSiteInfo = onOpenSiteInfo,
                 onOpenAddressEdit = onOpenAddressEdit,
                 onLongPressAddressBar = onLongPressAddressBar,
                 onOpenDownloads = onOpenDownloads,
-                onReloadOrStop = onReloadOrStop,
                 onSwipeTab = onSwipeTab,
                 onOpenTabs = onOpenTabs,
                 onLongPressTabs = onLongPressTabs,
@@ -329,39 +342,32 @@ fun BrowserScreen(
                 sessionRevision = sessionRevision,
                 surfaceColorArgb = if (hideChrome) 0xFF000000.toInt() else surfaceColorArgb,
                 dynamicToolbarMaxHeightPx = geckoDynamicMaxHeight,
-                verticalClippingPx = geckoVerticalClipping,
                 collapseOnScroll = canCollapse,
                 captureHandle = captureHandle,
+                toolbarClipController = toolbarClipController,
                 onVerticalDragDelta = { deltaPx ->
                     if (canCollapse) {
-                        val maxH = toolbarHeightPx.toFloat()
+                        toolbarSnapJob?.cancel()
+                        toolbarSnapJob = null
                         isDraggingToolbar = true
-                        val next = (hiddenAnim.value + deltaPx).coerceIn(0f, maxH)
-                        scope.launch { hiddenAnim.snapTo(next) }
+                        applyToolbarOffset(hiddenOffsetState.floatValue + deltaPx)
                     }
                 },
-                onVerticalDragEnd = { lastDeltaY ->
+                onVerticalDragEnd = { velocityPxPerSec ->
                     if (canCollapse) {
                         isDraggingToolbar = false
                         val maxH = toolbarHeightPx.toFloat()
-                        val cur = hiddenAnim.value
+                        val cur = hiddenOffsetState.floatValue
                         val snapTarget = when {
-                            lastDeltaY > 2.5f && cur > maxH * 0.22f -> maxH
-                            lastDeltaY < -2.5f && cur < maxH * 0.78f -> 0f
-                            cur >= maxH * 0.5f -> maxH
+                            velocityPxPerSec >= 320f && cur > maxH * 0.08f -> maxH
+                            velocityPxPerSec <= -320f && cur < maxH * 0.92f -> 0f
+                            cur >= maxH * 0.45f -> maxH
                             else -> 0f
                         }
-                        scope.launch {
-                            hiddenAnim.animateTo(
-                                snapTarget,
-                                tween(durationMillis = 300, easing = RufoxMotion.emphasizedDecelerate)
-                            )
-                        }
+                        animateToolbarTo(snapTarget, initialVelocityPx = velocityPxPerSec)
                     } else {
                         isDraggingToolbar = false
-                        scope.launch {
-                            hiddenAnim.animateTo(0f, tween(durationMillis = 280, easing = RufoxMotion.emphasizedDecelerate))
-                        }
+                        animateToolbarTo(0f)
                     }
                 },
                 modifier = Modifier.fillMaxSize()
@@ -386,8 +392,10 @@ fun BrowserScreen(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .graphicsLayer {
-                            translationY = effectiveHiddenPx
-                            alpha = if (visibleFraction > 0.005f) 1f else 0f
+                            val maxH = toolbarHeightPx.toFloat().coerceAtLeast(0f)
+                            val offset = if (canCollapse) hiddenOffsetState.floatValue.coerceIn(0f, maxH) else 0f
+                            translationY = offset
+                            alpha = if (canCollapse && maxH > 0f && offset >= maxH - 1f) 0f else 1f
                         }
                 ) {
                     RufoxTranslationBanner(
@@ -746,7 +754,6 @@ private fun BrowserTabGroupStrip(
 private fun BrowserSingleRowRibbon(
     activeTab: RufoxTab?,
     activeContainer: RufoxContainer?,
-    canGoBack: Boolean,
     tabCount: Int,
     swipeEnabled: Boolean,
     canSwipePrevTab: Boolean,
@@ -754,15 +761,12 @@ private fun BrowserSingleRowRibbon(
     activeDownloadCount: Int,
     activeDownloadProgress: Float?,
     hapticsEnabled: Boolean,
-    onGoBack: () -> Unit,
-    onLongPressBack: () -> Unit,
     onOpenNewTab: () -> Unit,
     onLongPressNewTab: () -> Unit,
     onOpenSiteInfo: () -> Unit,
     onOpenAddressEdit: () -> Unit,
     onLongPressAddressBar: () -> Unit,
     onOpenDownloads: () -> Unit,
-    onReloadOrStop: () -> Unit,
     onSwipeTab: (Int) -> TabSwipeOutcome,
     onOpenTabs: () -> Unit,
     onLongPressTabs: () -> Unit,
@@ -770,17 +774,10 @@ private fun BrowserSingleRowRibbon(
 ) {
     val view = LocalView.current
     val ext = LocalRufoxColors.current
-    val backInt = remember { MutableInteractionSource() }
     val addInt = remember { MutableInteractionSource() }
     val tabsInt = remember { MutableInteractionSource() }
     val menuInt = remember { MutableInteractionSource() }
-    val leftShape = RoundedCornerShape(topStart = 23.dp, bottomStart = 23.dp, topEnd = 12.dp, bottomEnd = 12.dp)
     val rightShape = RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp, topEnd = 23.dp, bottomEnd = 23.dp)
-    val urlLeadingRadius by animateDpAsState(
-        targetValue = if (canGoBack) 12.dp else 23.dp,
-        animationSpec = tween(durationMillis = 220, easing = RufoxMotion.emphasizedDecelerate),
-        label = "urlLeadingRadius"
-    )
 
     Row(
         modifier = Modifier
@@ -788,47 +785,9 @@ private fun BrowserSingleRowRibbon(
             .height(46.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        androidx.compose.animation.AnimatedVisibility(
-            visible = canGoBack,
-            enter = expandHorizontally(RufoxMotion.fastSpatialSpec()) + fadeIn(RufoxMotion.effectsSpec(160)),
-            exit = shrinkHorizontally(RufoxMotion.effectsSpec(160)) + fadeOut(RufoxMotion.effectsSpec(120))
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(width = 40.dp, height = 46.dp)
-                        .rufoxPressScale(backInt, pressedScale = 0.94f)
-                        .clip(leftShape)
-                        .background(MaterialTheme.colorScheme.surfaceContainer)
-                        .combinedClickable(
-                            interactionSource = backInt,
-                            indication = null,
-                            onClick = {
-                                RufoxHaptics.tap(view, hapticsEnabled)
-                                onGoBack()
-                            },
-                            onLongClick = {
-                                RufoxHaptics.longPress(view, hapticsEnabled)
-                                onLongPressBack()
-                            }
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Назад",
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(4.dp))
-            }
-        }
-
         UrlCapsuleWithOutlineProgress(
             tab = activeTab,
             container = activeContainer,
-            leadingCornerRadius = urlLeadingRadius,
             swipeEnabled = swipeEnabled,
             canSwipePrevTab = canSwipePrevTab,
             canSwipeNextTab = canSwipeNextTab,
@@ -839,7 +798,6 @@ private fun BrowserSingleRowRibbon(
             onOpenAddressEdit = onOpenAddressEdit,
             onLongPressAddressBar = onLongPressAddressBar,
             onOpenDownloads = onOpenDownloads,
-            onReloadOrStop = onReloadOrStop,
             onSwipeTab = onSwipeTab,
             modifier = Modifier.weight(1f)
         )
@@ -949,7 +907,6 @@ private fun BrowserSingleRowRibbon(
 private fun UrlCapsuleWithOutlineProgress(
     tab: RufoxTab?,
     container: RufoxContainer?,
-    leadingCornerRadius: Dp = 12.dp,
     swipeEnabled: Boolean,
     canSwipePrevTab: Boolean,
     canSwipeNextTab: Boolean,
@@ -960,7 +917,6 @@ private fun UrlCapsuleWithOutlineProgress(
     onOpenAddressEdit: () -> Unit,
     onLongPressAddressBar: () -> Unit,
     onOpenDownloads: () -> Unit,
-    onReloadOrStop: () -> Unit,
     onSwipeTab: (Int) -> TabSwipeOutcome,
     modifier: Modifier = Modifier
 ) {
@@ -1094,8 +1050,8 @@ private fun UrlCapsuleWithOutlineProgress(
     }
 
     val capsuleShape = RoundedCornerShape(
-        topStart = leadingCornerRadius,
-        bottomStart = leadingCornerRadius,
+        topStart = 23.dp,
+        bottomStart = 23.dp,
         topEnd = 12.dp,
         bottomEnd = 12.dp
     )
@@ -1111,7 +1067,7 @@ private fun UrlCapsuleWithOutlineProgress(
                 drawContent()
                 val strokePx = 2.dp.toPx()
                 val half = strokePx / 2f
-                val leftR = (leadingCornerRadius.toPx() - half).coerceAtLeast(2f)
+                val leftR = (23.dp.toPx() - half).coerceAtLeast(2f)
                 val rightR = (12.dp.toPx() - half).coerceAtLeast(2f)
                 val radii = floatArrayOf(leftR, leftR, rightR, rightR, rightR, rightR, leftR, leftR)
                 val rect = RectF(half, half, size.width - half, size.height - half)
@@ -1140,19 +1096,19 @@ private fun UrlCapsuleWithOutlineProgress(
                 }
             }
             .then(swipeModifier)
-            .padding(start = if (leadingCornerRadius > 16.dp) 7.dp else 5.dp, end = 5.dp)
+            .padding(start = 7.dp, end = 8.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxSize(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             val shieldInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .size(30.dp)
                     .rufoxPressScale(shieldInteraction, pressedScale = 0.94f)
-                    .clip(if (leadingCornerRadius > 16.dp) CircleShape else RoundedCornerShape(10.dp))
+                    .clip(CircleShape)
                     .background(
                         containerColor?.copy(alpha = 0.22f)
                             ?: MaterialTheme.colorScheme.surfaceContainerHigh
@@ -1256,26 +1212,6 @@ private fun UrlCapsuleWithOutlineProgress(
                         progress = activeDownloadProgress,
                         tint = MaterialTheme.colorScheme.primary,
                         size = 18.dp
-                    )
-                }
-            } else {
-                val reloadInteraction = remember { MutableInteractionSource() }
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .rufoxPressScale(reloadInteraction, pressedScale = 0.94f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(interactionSource = reloadInteraction, indication = null) {
-                            RufoxHaptics.tap(view, hapticsEnabled)
-                            onReloadOrStop()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (tab?.isLoading == true) Icons.Rounded.Close else Icons.Rounded.Refresh,
-                        contentDescription = if (tab?.isLoading == true) "Остановить" else "Обновить",
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(18.dp)
                     )
                 }
             }

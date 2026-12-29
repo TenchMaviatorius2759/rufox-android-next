@@ -45,6 +45,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DesktopWindows
@@ -55,6 +56,7 @@ import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
@@ -132,8 +134,11 @@ fun RufoxMenuBottomSheet(
     activeDownloadProgress: Float? = null,
     hapticsEnabled: Boolean,
     onDismiss: () -> Unit,
+    onGoBack: () -> Unit = {},
+    onLongPressBack: () -> Unit = {},
     onGoForward: () -> Unit = {},
     onLongPressForward: () -> Unit = {},
+    onReloadOrStop: () -> Unit = {},
     onCopyUrl: (String) -> Unit,
     onShareUrl: (String) -> Unit,
     onToggleBookmark: () -> Unit,
@@ -234,24 +239,57 @@ fun RufoxMenuBottomSheet(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (activeTab.canGoForward) {
-                            SiteInlineIconChip(
-                                icon = Icons.AutoMirrored.Rounded.ArrowForward,
-                                contentDescription = "Вперёд",
-                                active = false,
-                                onClick = {
-                                    RufoxHaptics.tap(view, hapticsEnabled)
-                                    onDismiss()
-                                    onGoForward()
-                                },
-                                onLongClick = {
-                                    RufoxHaptics.longPress(view, hapticsEnabled)
-                                    onDismiss()
-                                    onLongPressForward()
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
+                        SiteInlineIconChip(
+                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Назад",
+                            active = false,
+                            enabled = activeTab.canGoBack,
+                            onClick = {
+                                RufoxHaptics.tap(view, hapticsEnabled)
+                                onDismiss()
+                                onGoBack()
+                            },
+                            onLongClick = {
+                                RufoxHaptics.longPress(view, hapticsEnabled)
+                                onDismiss()
+                                onLongPressBack()
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        SiteInlineIconChip(
+                            icon = Icons.AutoMirrored.Rounded.ArrowForward,
+                            contentDescription = "Вперёд",
+                            active = false,
+                            enabled = activeTab.canGoForward,
+                            onClick = {
+                                RufoxHaptics.tap(view, hapticsEnabled)
+                                onDismiss()
+                                onGoForward()
+                            },
+                            onLongClick = {
+                                RufoxHaptics.longPress(view, hapticsEnabled)
+                                onDismiss()
+                                onLongPressForward()
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        SiteInlineIconChip(
+                            icon = if (activeTab.isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                            contentDescription = if (activeTab.isLoading) "Остановить" else "Обновить",
+                            active = activeTab.isLoading,
+                            onClick = {
+                                RufoxHaptics.tap(view, hapticsEnabled)
+                                onDismiss()
+                                onReloadOrStop()
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         SiteInlineIconChip(
                             icon = Icons.Rounded.ContentCopy,
                             contentDescription = if (urlCopied) "Скопировано" else "Копировать",
@@ -750,11 +788,14 @@ fun RufoxSiteInfoSheet(
     tab: RufoxTab,
     trackingLabel: String,
     trackingEnabledOnSite: Boolean,
+    darkSitesGlobalEnabled: Boolean = false,
+    darkModeEnabledOnSite: Boolean = true,
     sitePermissions: SitePermissionsConfig,
     ministryConfig: MinistryCertConfig,
     hapticsEnabled: Boolean,
     onDismiss: () -> Unit,
     onToggleTrackingForSite: (Boolean) -> Unit,
+    onToggleDarkModeForSite: (host: String, enable: Boolean) -> Unit = { _, _ -> },
     onUpdateHostPermissions: (host: String, updated: SiteHostPermissions?) -> Unit,
     onToggleMinistryHost: (host: String, enable: Boolean) -> Unit,
     onOpenGlobalPermissions: () -> Unit,
@@ -903,22 +944,38 @@ fun RufoxSiteInfoSheet(
                             )
                         }
 
+                        val showDarkToggle = darkSitesGlobalEnabled && validHost
+                        val totalMainRows = if (showDarkToggle) 4 else 3
+                        var rowIdx = 0
                         RufoxSegmentedGroup {
                             RufoxSwitchRow(
                                 title = "Защита от отслеживания на сайте",
                                 subtitle = if (trackingEnabledOnSite) trackingLabel else "Отключена для $host",
                                 checked = trackingEnabledOnSite,
-                                shape = RufoxShapes.segmented(0, 3),
+                                shape = RufoxShapes.segmented(rowIdx++, totalMainRows),
                                 hapticsEnabled = hapticsEnabled,
                                 onCheckedChange = { enabled ->
                                     onToggleTrackingForSite(enabled)
                                     onDismiss()
                                 }
                             )
+                            if (showDarkToggle) {
+                                RufoxSwitchRow(
+                                    title = "Тёмный режим на этом сайте",
+                                    subtitle = if (darkModeEnabledOnSite) "Включён для $host" else "В списке исключений",
+                                    checked = darkModeEnabledOnSite,
+                                    shape = RufoxShapes.segmented(rowIdx++, totalMainRows),
+                                    hapticsEnabled = hapticsEnabled,
+                                    onCheckedChange = { enabled ->
+                                        onToggleDarkModeForSite(host, enabled)
+                                        onDismiss()
+                                    }
+                                )
+                            }
                             RufoxSegmentedRow(
                                 title = "Разрешения для сайта",
                                 subtitle = if (overrideCount > 0) "Изменено правил: $overrideCount" else "По умолчанию для $host",
-                                shape = RufoxShapes.segmented(1, 3),
+                                shape = RufoxShapes.segmented(rowIdx++, totalMainRows),
                                 showChevron = true,
                                 hapticsEnabled = hapticsEnabled,
                                 onClick = {
@@ -937,7 +994,7 @@ fun RufoxSiteInfoSheet(
                                     isCustomMinistryHost -> "Активно (добавлен домен)"
                                     else -> MinistryCertPolicy.summary(ministryConfig)
                                 },
-                                shape = RufoxShapes.segmented(2, 3),
+                                shape = RufoxShapes.segmented(rowIdx, totalMainRows),
                                 showChevron = true,
                                 hapticsEnabled = hapticsEnabled,
                                 onClick = {
@@ -1222,6 +1279,7 @@ private fun SiteInlineIconChip(
     icon: ImageVector,
     contentDescription: String,
     active: Boolean,
+    enabled: Boolean = true,
     confirmed: Boolean = false,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
@@ -1232,7 +1290,7 @@ private fun SiteInlineIconChip(
     val bgColor by animateColorAsState(
         targetValue = when {
             confirmed -> ext.okSoft
-            active -> ext.primarySoft
+            active && enabled -> ext.primarySoft
             else -> MaterialTheme.colorScheme.surfaceContainerLow
         },
         animationSpec = tween(durationMillis = 220, easing = RufoxMotion.emphasizedDecelerate),
@@ -1240,6 +1298,7 @@ private fun SiteInlineIconChip(
     )
     val iconTint by animateColorAsState(
         targetValue = when {
+            !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.34f)
             confirmed -> ext.ok
             active -> MaterialTheme.colorScheme.primary
             else -> MaterialTheme.colorScheme.onSurface
@@ -1252,15 +1311,15 @@ private fun SiteInlineIconChip(
         animationSpec = RufoxMotion.expressiveSpatialSpec(),
         label = "siteChipConfirmScale"
     )
-    val clickMod = if (onLongClick != null) {
-        Modifier.combinedClickable(
+    val clickMod = when {
+        !enabled -> Modifier
+        onLongClick != null -> Modifier.combinedClickable(
             interactionSource = interactionSource,
             indication = null,
             onClick = onClick,
             onLongClick = onLongClick
         )
-    } else {
-        Modifier.clickable(
+        else -> Modifier.clickable(
             interactionSource = interactionSource,
             indication = null,
             onClick = onClick
@@ -1273,7 +1332,7 @@ private fun SiteInlineIconChip(
                 scaleX = confirmScale
                 scaleY = confirmScale
             }
-            .rufoxPressScale(interactionSource, pressedScale = 0.95f)
+            .then(if (enabled) Modifier.rufoxPressScale(interactionSource, pressedScale = 0.95f) else Modifier)
             .clip(RoundedCornerShape(14.dp))
             .background(bgColor)
             .then(clickMod),

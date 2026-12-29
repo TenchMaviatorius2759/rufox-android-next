@@ -136,6 +136,7 @@ import org.rufox.next.core.gecko.ActiveExtensionPopup
 import org.rufox.next.core.gecko.BrowserEngineState
 import org.rufox.next.core.gecko.PendingDownloadRequest
 import org.rufox.next.core.gecko.RufoxCookieBridge
+import org.rufox.next.core.gecko.RufoxDarkModeBridge
 import org.rufox.next.core.gecko.RufoxEdgeGestureGuard
 import org.rufox.next.core.gecko.RufoxGeckoCaptureHandle
 import org.rufox.next.core.gecko.RufoxGeckoPrefsBridge
@@ -146,6 +147,7 @@ import org.rufox.next.core.gecko.RufoxTabController
 import org.rufox.next.core.gecko.RufoxWebExtensionManager
 import org.rufox.next.core.model.BackupExportSelection
 import org.rufox.next.core.model.ContextMenuData
+import org.rufox.next.core.model.DarkSitesMode
 import org.rufox.next.core.model.DomainCookieGroup
 import org.rufox.next.core.model.DownloadStatus
 import org.rufox.next.core.model.ExportedGeckoPref
@@ -1079,10 +1081,14 @@ fun RufoxAppRoot(
         }
     }
 
-    LaunchedEffect(engineState.lastClosedTab?.closedAtMillis) {
-        if (engineState.lastClosedTab != null) {
-            delay(3500L)
-            tabController.clearLastClosedTab()
+    val activeUndoClosed = engineState.lastClosedTab
+    LaunchedEffect(activeUndoClosed?.tab?.id, activeUndoClosed?.closedAtMillis, activeUndoClosed?.expiresAtMillis) {
+        if (activeUndoClosed != null) {
+            val remainingMs = (activeUndoClosed.expiresAtMillis - System.currentTimeMillis()).coerceAtLeast(0L)
+            if (remainingMs > 0L) {
+                delay(remainingMs)
+            }
+            tabController.pruneExpiredClosedTabs()
         }
     }
 
@@ -1279,6 +1285,7 @@ fun RufoxAppRoot(
                     isFullscreen = engineState.isInFullscreen,
                     isInPipMode = isInPipMode,
                     darkSitesActive = stored.settings.darkSitesEnabled &&
+                        stored.settings.darkSitesMode != DarkSitesMode.ULTIMA_DARK &&
                         RufoxUrlResolver.extractHost(activeTab.url).let { host ->
                             host.isNotEmpty() && stored.settings.darkSitesExceptions.none { rule ->
                                 val clean = rule.trim().lowercase().removePrefix("www.")
@@ -1327,23 +1334,6 @@ fun RufoxAppRoot(
                             else -> dismissedTranslationBannerKey = "${activeTab.id}:${activeTab.url}"
                         }
                     },
-                    onGoBack = {
-                        if (!tabController.goBack()) {
-                            navigateBack()
-                        }
-                    },
-                    onLongPressBack = {
-                        if (activeTab.canGoBack) {
-                            historySheetForward = false
-                        }
-                    },
-                    onGoForward = { tabController.goForward() },
-                    onLongPressForward = {
-                        if (activeTab.canGoForward) {
-                            historySheetForward = true
-                        }
-                    },
-                    onReloadOrStop = { tabController.reloadOrStop() },
                     onOpenNewTab = {
                         homeIsPrivate = activeTab.isPrivate
                         homeContainerId = if (activeTab.isPrivate) null else activeTab.contextId
@@ -1727,6 +1717,7 @@ fun RufoxAppRoot(
                                         settings = stored.settings,
                                         listState = listState,
                                         onUpdateSettings = { transform -> scope.launch { repository.updateSettings(transform) } },
+                                        onClearAutoDarkCache = { RufoxDarkModeBridge.clearAutoDarkCache() },
                                         onBack = { navigateBack() }
                                     )
                                     SettingsDestination.SEARCH -> SearchSettingsScreen(
@@ -2586,12 +2577,23 @@ fun RufoxAppRoot(
                 activeDownloadProgress = activeDownloadProgress,
                 hapticsEnabled = stored.settings.hapticsEnabled,
                 onDismiss = { menuOpen = false },
+                onGoBack = {
+                    if (!tabController.goBack()) {
+                        navigateBack()
+                    }
+                },
+                onLongPressBack = {
+                    if (activeTab?.canGoBack == true) {
+                        historySheetForward = false
+                    }
+                },
                 onGoForward = { tabController.goForward() },
                 onLongPressForward = {
                     if (activeTab?.canGoForward == true) {
                         historySheetForward = true
                     }
                 },
+                onReloadOrStop = { tabController.reloadOrStop() },
                 onCopyUrl = { copyToClipboard(it) },
                 onShareUrl = { shareText(it) },
                 onToggleBookmark = {
@@ -2678,10 +2680,16 @@ fun RufoxAppRoot(
                 MinistryCertPolicy.normalizeInput(it) == currentHost
             }
             val trackingOnSite = stored.settings.trackingLevel != TrackingProtectionLevel.OFF && !isException
+            val isDarkException = currentHost.isNotEmpty() && stored.settings.darkSitesExceptions.any { rule ->
+                val clean = MinistryCertPolicy.normalizeInput(rule).removePrefix("www.")
+                clean.isNotEmpty() && (currentHost == clean || currentHost.endsWith(".$clean"))
+            }
             RufoxSiteInfoSheet(
                 tab = activeTab,
                 trackingLabel = trackingLabel,
                 trackingEnabledOnSite = trackingOnSite,
+                darkSitesGlobalEnabled = stored.settings.darkSitesEnabled,
+                darkModeEnabledOnSite = !isDarkException,
                 sitePermissions = stored.settings.sitePermissions,
                 ministryConfig = stored.settings.ministryCert,
                 hapticsEnabled = stored.settings.hapticsEnabled,
@@ -2708,6 +2716,29 @@ fun RufoxAppRoot(
                                 )
                             }
                             tabController.applyTrackingForActiveTab(reload = true, overrideEnabled = enable)
+                        }
+                    }
+                },
+                onToggleDarkModeForSite = { targetHost, enable ->
+                    val normHost = MinistryCertPolicy.normalizeInput(targetHost).removePrefix("www.")
+                    if (normHost.isNotEmpty()) {
+                        scope.launch {
+                            repository.updateSettings { cur ->
+                                val nextExceptions = if (enable) {
+                                    cur.darkSitesExceptions.filterNot { rule ->
+                                        val clean = MinistryCertPolicy.normalizeInput(rule).removePrefix("www.")
+                                        clean.isNotEmpty() && (normHost == clean || normHost.endsWith(".$clean"))
+                                    }
+                                } else {
+                                    (cur.darkSitesExceptions + normHost).distinct()
+                                }
+                                cur.copy(darkSitesExceptions = nextExceptions)
+                            }
+                            if (enable) {
+                                RufoxDarkModeBridge.forceIncludeDarkHost(normHost)
+                            }
+                            delay(380L)
+                            tabController.reloadOrStop()
                         }
                     }
                 },
@@ -3466,7 +3497,7 @@ fun RufoxAppRoot(
                 onUndo = {
                     tabController.undoLastClosedTab(select = currentRoute == AppRoute.Browser)
                 },
-                onDismiss = { tabController.clearLastClosedTab() },
+                onDismiss = { tabController.dismissLastClosedTab() },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()

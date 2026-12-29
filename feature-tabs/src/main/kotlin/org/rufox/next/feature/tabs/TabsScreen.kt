@@ -13,6 +13,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -665,18 +666,24 @@ fun RufoxUndoClosedTabBanner(
     val density = LocalDensity.current
     val dismissThresholdXPx = with(density) { 68.dp.toPx() }
     val dismissThresholdYPx = with(density) { 42.dp.toPx() }
-    val swipeOffsetX = remember(snapshot?.closedAtMillis) { Animatable(0f) }
-    val swipeOffsetY = remember(snapshot?.closedAtMillis) { Animatable(0f) }
-    val countdownProgress = remember(snapshot?.closedAtMillis) { Animatable(1f) }
-    var crossedDetent by remember(snapshot?.closedAtMillis) { mutableStateOf(false) }
+    val snapshotKey = snapshot?.let { "${it.tab.id}:${it.closedAtMillis}" }
+    val swipeOffsetX = remember(snapshotKey) { Animatable(0f) }
+    val swipeOffsetY = remember(snapshotKey) { Animatable(0f) }
+    val countdownProgress = remember { Animatable(1f) }
+    var crossedDetent by remember(snapshotKey) { mutableStateOf(false) }
 
-    LaunchedEffect(snapshot?.closedAtMillis) {
+    LaunchedEffect(snapshotKey, snapshot?.expiresAtMillis) {
         if (snapshot != null) {
-            countdownProgress.snapTo(1f)
-            countdownProgress.animateTo(
-                targetValue = 0f,
-                animationSpec = tween(durationMillis = timeoutMillis, easing = LinearEasing)
-            )
+            val remainingMs = (snapshot.expiresAtMillis - System.currentTimeMillis()).coerceAtLeast(0L)
+            val totalMs = timeoutMillis.coerceAtLeast(1).toFloat()
+            val startFraction = (remainingMs.toFloat() / totalMs).coerceIn(0f, 1f)
+            countdownProgress.snapTo(startFraction)
+            if (remainingMs > 0L) {
+                countdownProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = remainingMs.toInt(), easing = LinearEasing)
+                )
+            }
         }
     }
 
@@ -703,7 +710,7 @@ fun RufoxUndoClosedTabBanner(
                     val alphaY = (1f - sy.coerceAtLeast(0f) / (dismissThresholdYPx * 2.1f)).coerceIn(0.22f, 1f)
                     alpha = minOf(alphaX, alphaY)
                 }
-                .pointerInput(current.closedAtMillis, dismissThresholdXPx, dismissThresholdYPx, hapticsEnabled) {
+                .pointerInput(snapshotKey, dismissThresholdXPx, dismissThresholdYPx, hapticsEnabled) {
                     var dragAxis = 0
                     detectDragGestures(
                         onDragStart = {
@@ -786,14 +793,22 @@ fun RufoxUndoClosedTabBanner(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = current.tab.title.ifBlank { "Вкладка закрыта" },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                AnimatedContent(
+                    targetState = current.tab.title.ifBlank { "Вкладка закрыта" },
+                    transitionSpec = {
+                        fadeIn(tween(180)) togetherWith fadeOut(tween(120))
+                    },
+                    label = "undoTabTitleCrossfade",
                     modifier = Modifier.weight(1f)
-                )
+                ) { titleText ->
+                    Text(
+                        text = titleText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .size(36.dp)

@@ -11,7 +11,8 @@ enum class ThemeMode {
 
 @Serializable
 enum class DarkSitesMode(val label: String) {
-    DARK_READER("Dark Reader (рекомендуется)"),
+    ULTIMA_DARK("UltimaDark (рекомендуется)"),
+    DARK_READER("Dark Reader"),
     CHROME_LAB("Argon / Chrome (CIELAB)")
 }
 
@@ -398,11 +399,12 @@ data class MinistryCertConfig(
 
 @Serializable
 data class BrowserSettings(
-    val settingsSchemaVersion: Int = 3,
+    val settingsSchemaVersion: Int = 4,
     val themeMode: ThemeMode = ThemeMode.DARK,
     val darkSitesEnabled: Boolean = true,
-    val darkSitesMode: DarkSitesMode = DarkSitesMode.DARK_READER,
-    val darkSitesExceptions: List<String> = emptyList(),
+    val darkSitesMode: DarkSitesMode = DarkSitesMode.ULTIMA_DARK,
+    val darkSitesAutoDetect: Boolean = true,
+    val darkSitesExceptions: List<String> = listOf("ozon.ru"),
     val backgroundMediaPlayback: Boolean = true,
     val pictureInPictureEnabled: Boolean = true,
     val tabsViewMode: TabsViewMode = TabsViewMode.LIST,
@@ -483,8 +485,47 @@ data class ImportPreviewStats(
 data class ClosedTabSnapshot(
     val tab: RufoxTab,
     val group: RufoxTabGroup?,
-    val closedAtMillis: Long
+    val closedAtMillis: Long,
+    val expiresAtMillis: Long = closedAtMillis + ClosedTabQueueLogic.UNDO_TIMEOUT_MS
 )
+
+object ClosedTabQueueLogic {
+    const val UNDO_TIMEOUT_MS: Long = 3500L
+    private const val MAX_QUEUE_SIZE: Int = 24
+
+    fun pruneExpired(queue: List<ClosedTabSnapshot>, nowMillis: Long): List<ClosedTabSnapshot> {
+        if (queue.isEmpty()) return emptyList()
+        return queue.filter { it.expiresAtMillis > nowMillis }
+    }
+
+    fun push(
+        queue: List<ClosedTabSnapshot>,
+        snapshot: ClosedTabSnapshot,
+        nowMillis: Long
+    ): List<ClosedTabSnapshot> {
+        val active = pruneExpired(queue, nowMillis)
+        val combined = active + snapshot
+        return if (combined.size > MAX_QUEUE_SIZE) combined.takeLast(MAX_QUEUE_SIZE) else combined
+    }
+
+    fun popLatestValid(
+        queue: List<ClosedTabSnapshot>,
+        nowMillis: Long
+    ): Pair<ClosedTabSnapshot?, List<ClosedTabSnapshot>> {
+        val active = pruneExpired(queue, nowMillis)
+        if (active.isEmpty()) return null to emptyList()
+        return active.last() to active.dropLast(1)
+    }
+
+    fun dismissLatest(
+        queue: List<ClosedTabSnapshot>,
+        nowMillis: Long
+    ): List<ClosedTabSnapshot> {
+        val active = pruneExpired(queue, nowMillis)
+        if (active.isEmpty()) return emptyList()
+        return active.dropLast(1)
+    }
+}
 
 data class ContextMenuData(
     val linkUri: String?,

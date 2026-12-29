@@ -85,14 +85,14 @@ class RufoxPreferencesRepository(private val context: Context) {
         context.rufoxDataStore.edit { prefs ->
             val raw = prefs[keySettings] ?: return@edit
             val decoded = runCatching { json.decodeFromString<BrowserSettings>(raw) }.getOrNull() ?: return@edit
-            if (decoded.settingsSchemaVersion < 3) {
+            if (decoded.settingsSchemaVersion < 4) {
                 prefs[keySettings] = json.encodeToString(migrateSettings(decoded))
             }
         }
     }
 
     private fun migrateSettings(settings: BrowserSettings): BrowserSettings {
-        if (settings.settingsSchemaVersion >= 3) return settings
+        if (settings.settingsSchemaVersion >= 4) return settings
         var current = settings
         if (current.settingsSchemaVersion < 2) {
             val fixedDns = if (current.dns.mode == DnsMode.AUTO) {
@@ -110,9 +110,16 @@ class RufoxPreferencesRepository(private val context: Context) {
                 trackingLevel = fixedTracking
             )
         }
+        val nextExceptions = if (current.darkSitesExceptions.none { it.equals("ozon.ru", ignoreCase = true) }) {
+            current.darkSitesExceptions + "ozon.ru"
+        } else {
+            current.darkSitesExceptions
+        }
         return current.copy(
-            settingsSchemaVersion = 3,
-            darkSitesMode = DarkSitesMode.DARK_READER
+            settingsSchemaVersion = 4,
+            darkSitesMode = DarkSitesMode.ULTIMA_DARK,
+            darkSitesAutoDetect = true,
+            darkSitesExceptions = nextExceptions
         )
     }
 
@@ -135,7 +142,7 @@ class RufoxPreferencesRepository(private val context: Context) {
     suspend fun updateSettings(transform: (BrowserSettings) -> BrowserSettings) {
         context.rufoxDataStore.edit { prefs ->
             val current = migrateSettings(decodeOrDefault<BrowserSettings>(prefs, keySettings, BrowserSettings()))
-            prefs[keySettings] = json.encodeToString(transform(current).copy(settingsSchemaVersion = 3))
+            prefs[keySettings] = json.encodeToString(transform(current).copy(settingsSchemaVersion = 4))
         }
     }
 

@@ -1,0 +1,51 @@
+{
+    "manifest_version": 2,
+    "name": "Rufox UltimaDark",
+    "version": "1.6.73",
+    "description": "Preemptive dark mode engine with native-dark detection for Rufox Next",
+    "content_security_policy": "script-src 'self' blob: 'unsafe-eval';",
+    "browser_specific_settings": {
+        "gecko": {
+            "id": "ultimadark@rufox",
+            "strict_min_version": "128.0"
+        },
+        "gecko_android": {
+            "strict_min_version": "128.0"
+        }
+    },
+    "permissions": [
+        "<all_urls>",
+        "tabs",
+        "browsingData",
+        "webNavigation",
+        "webRequest",
+        "webRequestBlocking",
+        "storage",
+        "unlimitedStorage",
+        "geckoViewAddons",
+        "nativeMessaging"
+    ],
+    "content_scripts": [
+        {
+            "matches": [
+                "http://*/*",
+                "https://*/*"
+            ],
+            "js": [
+                "rufox_verify.js"
+            ],
+            "run_at": "document_idle",
+            "all_frames": false
+        }
+    ],
+    "background": {
+        "scripts": [
+            "fakeContentScriptClass.js",
+            "backgroundClass.js",
+            "Listeners.js",
+            "background.js",
+            "uDarkEncoder.js",
+            "rufox_bridge.js"
+        ]
+    }
+}

@@ -51,6 +51,7 @@ interface RufoxExtensionTabBridge {
 
 object RufoxWebExtensionManager {
     private val builtInExtensionIds: Set<String> = setOf(
+        "ultimadark@rufox",
         "darkreader@rufox",
         "chromedark@rufox",
         "bgmedia@rufox",

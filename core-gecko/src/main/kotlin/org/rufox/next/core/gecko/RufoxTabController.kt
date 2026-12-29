@@ -21,6 +21,7 @@ import org.mozilla.geckoview.WebRequestError
 import org.mozilla.geckoview.WebResponse
 import org.rufox.next.core.model.AutoplayPolicy
 import org.rufox.next.core.model.BrowserSettings
+import org.rufox.next.core.model.ClosedTabQueueLogic
 import org.rufox.next.core.model.ClosedTabSnapshot
 import org.rufox.next.core.model.ContextMenuData
 import org.rufox.next.core.model.MediaPlaybackState
@@ -69,9 +70,11 @@ data class BrowserEngineState(
     val localTranslations: Map<String, PageTranslationState> = emptyMap(),
     val localDetectedLanguages: Map<String, String> = emptyMap(),
     val awaitingFirstPaintTabIds: Set<String> = emptySet(),
-    val lastClosedTab: ClosedTabSnapshot? = null,
+    val closedTabsQueue: List<ClosedTabSnapshot> = emptyList(),
     val sessionRevision: Int = 0
 ) {
+    val lastClosedTab: ClosedTabSnapshot?
+        get() = closedTabsQueue.lastOrNull()
     val activeTab: RufoxTab?
         get() = tabs.firstOrNull { it.id == activeTabId }
 
@@ -958,14 +961,17 @@ class RufoxTabController(
         if (cur.activeTabId == tabId) {
             recordActiveTab(nextActiveId)
         }
-        val closedSnapshot = if (!target.isPrivate && RufoxUrlResolver.isSafeNavigableUrl(target.url) && target.url != "about:blank") {
-            ClosedTabSnapshot(
+        val nowMs = System.currentTimeMillis()
+        val nextClosedQueue = if (!target.isPrivate && RufoxUrlResolver.isSafeNavigableUrl(target.url) && target.url != "about:blank") {
+            val snap = ClosedTabSnapshot(
                 tab = target,
                 group = target.groupId?.let { gid -> cur.groups.firstOrNull { it.id == gid } },
-                closedAtMillis = System.currentTimeMillis()
+                closedAtMillis = nowMs,
+                expiresAtMillis = nowMs + ClosedTabQueueLogic.UNDO_TIMEOUT_MS
             )
+            ClosedTabQueueLogic.push(cur.closedTabsQueue, snap, nowMs)
         } else {
-            cur.lastClosedTab
+            ClosedTabQueueLogic.pruneExpired(cur.closedTabsQueue, nowMs)
         }
         _state.value = cur.copy(
             tabs = remaining,
@@ -975,7 +981,7 @@ class RufoxTabController(
             tabHistory = cur.tabHistory - tabId,
             localTranslations = cur.localTranslations - tabId,
             localDetectedLanguages = cur.localDetectedLanguages - tabId,
-            lastClosedTab = closedSnapshot
+            closedTabsQueue = nextClosedQueue
         )
         updateSessionActivity(nextActiveId)
         persistCurrent()
@@ -1029,7 +1035,14 @@ class RufoxTabController(
     }
 
     fun undoLastClosedTab(select: Boolean = false): Boolean {
-        val snapshot = _state.value.lastClosedTab ?: return false
+        val nowMs = System.currentTimeMillis()
+        val (snapshot, remainingQueue) = ClosedTabQueueLogic.popLatestValid(_state.value.closedTabsQueue, nowMs)
+        if (snapshot == null) {
+            if (_state.value.closedTabsQueue.isNotEmpty()) {
+                _state.update { it.copy(closedTabsQueue = emptyList()) }
+            }
+            return false
+        }
         val savedTab = snapshot.tab
         val shouldSelect = select || _state.value.activeTabId == null
         val restoredGroupId = snapshot.group?.let { grp ->
@@ -1039,6 +1052,7 @@ class RufoxTabController(
             }
             grp.id
         }
+        _state.update { it.copy(closedTabsQueue = remainingQueue) }
         openNewTab(
             url = savedTab.url,
             isPrivate = savedTab.isPrivate,
@@ -1047,13 +1061,22 @@ class RufoxTabController(
             desktopMode = savedTab.isDesktopMode,
             select = shouldSelect
         )
-        _state.update { it.copy(lastClosedTab = null) }
         return true
     }
 
-    fun clearLastClosedTab() {
-        if (_state.value.lastClosedTab != null) {
-            _state.update { it.copy(lastClosedTab = null) }
+    fun dismissLastClosedTab() {
+        val nowMs = System.currentTimeMillis()
+        val next = ClosedTabQueueLogic.dismissLatest(_state.value.closedTabsQueue, nowMs)
+        if (next != _state.value.closedTabsQueue) {
+            _state.update { it.copy(closedTabsQueue = next) }
+        }
+    }
+
+    fun pruneExpiredClosedTabs() {
+        val nowMs = System.currentTimeMillis()
+        val next = ClosedTabQueueLogic.pruneExpired(_state.value.closedTabsQueue, nowMs)
+        if (next != _state.value.closedTabsQueue) {
+            _state.update { it.copy(closedTabsQueue = next) }
         }
     }
 

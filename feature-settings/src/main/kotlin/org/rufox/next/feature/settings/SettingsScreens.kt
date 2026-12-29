@@ -585,9 +585,11 @@ fun ThemeAndSitesScreen(
     settings: BrowserSettings,
     listState: LazyListState = rememberLazyListState(),
     onUpdateSettings: ((BrowserSettings) -> BrowserSettings) -> Unit,
+    onClearAutoDarkCache: () -> Unit = {},
     onBack: () -> Unit
 ) {
     var showAddException by remember { mutableStateOf(false) }
+    var autoCacheCleared by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         RufoxTopTitle(title = "Оформление браузера и сайтов")
@@ -640,9 +642,14 @@ fun ThemeAndSitesScreen(
                     RufoxSectionLabel(text = "Алгоритм затемнения", muted = true)
                     val darkModes = listOf(
                         Triple(
+                            DarkSitesMode.ULTIMA_DARK,
+                            "UltimaDark (рекомендуется)",
+                            "Перехват HTML/CSS до отрисовки без вспышек, AMOLED и быстрый рендер"
+                        ),
+                        Triple(
                             DarkSitesMode.DARK_READER,
-                            "Dark Reader (рекомендуется)",
-                            "Пересборка CSS-таблиц, поддержка AMOLED и сохранение нативных тёмных тем"
+                            "Dark Reader",
+                            "Пересборка CSS-таблиц на стороне страницы"
                         ),
                         Triple(
                             DarkSitesMode.CHROME_LAB,
@@ -665,6 +672,32 @@ fun ThemeAndSitesScreen(
                                         contentDescription = null,
                                         tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                }
+                            )
+                        }
+                    }
+
+                    if (settings.darkSitesMode == DarkSitesMode.ULTIMA_DARK) {
+                        Spacer(Modifier.height(10.dp))
+                        RufoxSegmentedGroup {
+                            RufoxSwitchRow(
+                                title = "Не затемнять сайты со своей тёмной темой",
+                                subtitle = "Автопроверка HTML/CSS и видимого экрана с сохранением результата",
+                                checked = settings.darkSitesAutoDetect,
+                                shape = RufoxShapes.segmented(0, 2),
+                                hapticsEnabled = settings.hapticsEnabled,
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(darkSitesAutoDetect = enabled) }
+                                }
+                            )
+                            RufoxSegmentedRow(
+                                title = if (autoCacheCleared) "Кеш автоопределения очищен" else "Сбросить кеш распознавания тем",
+                                subtitle = "Повторно проверить сайты при следующем открытии",
+                                shape = RufoxShapes.segmented(1, 2),
+                                hapticsEnabled = settings.hapticsEnabled,
+                                onClick = {
+                                    onClearAutoDarkCache()
+                                    autoCacheCleared = true
                                 }
                             )
                         }

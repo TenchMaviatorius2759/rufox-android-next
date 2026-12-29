@@ -25,6 +25,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 object RufoxDarkModeBridge {
+    private const val ULTIMA_EXT_ID = "ultimadark@rufox"
+    private const val ULTIMA_EXT_URI = "resource://android/assets/extensions/ultimadark/"
     private const val EXT_ID = "darkreader@rufox"
     private const val EXT_URI = "resource://android/assets/extensions/darkreader/"
     private const val CHROME_EXT_ID = "chromedark@rufox"
@@ -47,6 +49,12 @@ object RufoxDarkModeBridge {
     private var legacyPrefsCleared: Boolean = false
 
     @Volatile
+    private var ultimaBinding: Boolean = false
+
+    @Volatile
+    private var ultimaPort: WebExtension.Port? = null
+
+    @Volatile
     private var darkReaderBinding: Boolean = false
 
     @Volatile
@@ -65,7 +73,13 @@ object RufoxDarkModeBridge {
     private var bgMediaPort: WebExtension.Port? = null
 
     @Volatile
-    private var recolorEnabled: Boolean = true
+    private var ultimaDarkEnabled: Boolean = true
+
+    @Volatile
+    private var autoSkipDarkSites: Boolean = true
+
+    @Volatile
+    private var recolorEnabled: Boolean = false
 
     @Volatile
     private var chromeDarkEnabled: Boolean = false
@@ -171,9 +185,17 @@ object RufoxDarkModeBridge {
     private fun applyColorSchemeForActiveHost(runtime: GeckoRuntime, settings: BrowserSettings) {
         clearLegacyColorPrefsOnce()
         val hostExcluded = isHostExcluded(activeHost, settings.darkSitesExceptions)
-        val wantDarkContent = (settings.darkSitesEnabled || settings.themeMode != ThemeMode.LIGHT) && !hostExcluded
+        val wantDarkContent = settings.themeMode != ThemeMode.LIGHT || (settings.darkSitesEnabled && !hostExcluded)
         val contentOverride = if (wantDarkContent) 0 else 1
-        val paintDelayMs = if (settings.darkSitesEnabled && !hostExcluded) DARK_INITIAL_PAINT_DELAY_MS else 0
+        val paintDelayMs = if (
+            settings.darkSitesEnabled &&
+            settings.darkSitesMode != DarkSitesMode.ULTIMA_DARK &&
+            !hostExcluded
+        ) {
+            DARK_INITIAL_PAINT_DELAY_MS
+        } else {
+            0
+        }
         val darkBg = if (settings.themeMode == ThemeMode.AMOLED) "#000000" else "#121214"
         val schemeKey = "$wantDarkContent|$paintDelayMs|$darkBg"
         if (schemeKey == lastAppliedSchemeKey && rfpAuditDone) return
@@ -221,11 +243,14 @@ object RufoxDarkModeBridge {
     fun syncSettings(runtime: GeckoRuntime, settings: BrowserSettings) {
         val gen = syncGeneration.incrementAndGet()
         lastSyncedSettings = settings
+        val useUltima = settings.darkSitesEnabled && settings.darkSitesMode == DarkSitesMode.ULTIMA_DARK
         val useChromeLab = settings.darkSitesEnabled && settings.darkSitesMode == DarkSitesMode.CHROME_LAB
         val useDarkReader = settings.darkSitesEnabled && settings.darkSitesMode == DarkSitesMode.DARK_READER
+        ultimaDarkEnabled = useUltima
         recolorEnabled = useDarkReader
         chromeDarkEnabled = useChromeLab
         amoledEnabled = settings.themeMode == ThemeMode.AMOLED
+        autoSkipDarkSites = settings.darkSitesAutoDetect
         bgMediaEnabled = settings.backgroundMediaPlayback
         disabledHosts = settings.darkSitesExceptions
 
@@ -245,32 +270,62 @@ object RufoxDarkModeBridge {
             )
         }
 
-        if (useDarkReader) {
+        if (useUltima) {
+            activePort?.let { sendSnapshot(it) }
+            chromePort?.let { sendChromeSnapshot(it) }
+            ensureUltimaDark(runtime)
+            uninstallBuiltInIfPresent(runtime, EXT_ID, gen)
+            uninstallBuiltInIfPresent(runtime, CHROME_EXT_ID, gen)
+        } else if (useDarkReader) {
+            ultimaPort?.let { sendUltimaSnapshot(it) }
             chromePort?.let { sendChromeSnapshot(it) }
             ensureDarkReader(runtime)
+            uninstallBuiltInIfPresent(runtime, ULTIMA_EXT_ID, gen)
             uninstallBuiltInIfPresent(runtime, CHROME_EXT_ID, gen)
         } else if (useChromeLab) {
+            ultimaPort?.let { sendUltimaSnapshot(it) }
             activePort?.let { sendSnapshot(it) }
             ensureChromeDark(runtime)
+            uninstallBuiltInIfPresent(runtime, ULTIMA_EXT_ID, gen)
             uninstallBuiltInIfPresent(runtime, EXT_ID, gen)
         } else {
+            ultimaPort?.let { sendUltimaSnapshot(it) }
             activePort?.let { sendSnapshot(it) }
             chromePort?.let { sendChromeSnapshot(it) }
+            uninstallBuiltInIfPresent(runtime, ULTIMA_EXT_ID, gen)
             uninstallBuiltInIfPresent(runtime, EXT_ID, gen)
             uninstallBuiltInIfPresent(runtime, CHROME_EXT_ID, gen)
         }
         ensureBgMedia(runtime)
     }
 
+    fun clearAutoDarkCache() {
+        ultimaPort?.let { port ->
+            sendUltimaSnapshot(port, clearAutoCache = true)
+        }
+    }
+
+    fun forceIncludeDarkHost(host: String) {
+        val clean = normalizeHost(host) ?: return
+        ultimaPort?.let { port ->
+            sendUltimaSnapshot(port, forceIncludeHost = clean)
+        }
+    }
+
     private fun uninstallBuiltInIfPresent(runtime: GeckoRuntime, extId: String, expectedGen: Long) {
         runtime.webExtensionController.list().accept(
             { list ->
                 if (syncGeneration.get() != expectedGen) return@accept
+                if (extId == ULTIMA_EXT_ID && ultimaDarkEnabled) return@accept
                 if (extId == EXT_ID && recolorEnabled) return@accept
                 if (extId == CHROME_EXT_ID && chromeDarkEnabled) return@accept
                 val target = list.orEmpty().firstOrNull { it.id == extId }
                 if (target != null) {
-                    if (extId == EXT_ID) {
+                    if (extId == ULTIMA_EXT_ID) {
+                        ultimaPort?.let { runCatching { it.disconnect() } }
+                        ultimaPort = null
+                        ultimaBinding = false
+                    } else if (extId == EXT_ID) {
                         activePort?.let { runCatching { it.disconnect() } }
                         activePort = null
                         darkReaderBinding = false
@@ -282,14 +337,18 @@ object RufoxDarkModeBridge {
                     runCatching {
                         runtime.webExtensionController.uninstall(target).accept(
                             {
-                                if (extId == EXT_ID && recolorEnabled) {
+                                if (extId == ULTIMA_EXT_ID && ultimaDarkEnabled) {
+                                    ensureUltimaDark(runtime)
+                                } else if (extId == EXT_ID && recolorEnabled) {
                                     ensureDarkReader(runtime)
                                 } else if (extId == CHROME_EXT_ID && chromeDarkEnabled) {
                                     ensureChromeDark(runtime)
                                 }
                             },
                             {
-                                if (extId == EXT_ID && recolorEnabled) {
+                                if (extId == ULTIMA_EXT_ID && ultimaDarkEnabled) {
+                                    ensureUltimaDark(runtime)
+                                } else if (extId == EXT_ID && recolorEnabled) {
                                     ensureDarkReader(runtime)
                                 } else if (extId == CHROME_EXT_ID && chromeDarkEnabled) {
                                     ensureChromeDark(runtime)
@@ -300,6 +359,54 @@ object RufoxDarkModeBridge {
                 }
             },
             {}
+        )
+    }
+
+    private fun ensureUltimaDark(runtime: GeckoRuntime) {
+        val currentPort = ultimaPort
+        if (currentPort != null) {
+            sendUltimaSnapshot(currentPort)
+            return
+        }
+        if (ultimaBinding) return
+        ultimaBinding = true
+        runtime.webExtensionController.ensureBuiltIn(ULTIMA_EXT_URI, ULTIMA_EXT_ID).accept(
+            { ext ->
+                ultimaBinding = false
+                if (!ultimaDarkEnabled) return@accept
+                if (ext != null) {
+                    ext.setMessageDelegate(
+                        object : WebExtension.MessageDelegate {
+                            override fun onConnect(port: WebExtension.Port) {
+                                ultimaPort = port
+                                port.setDelegate(object : WebExtension.PortDelegate {
+                                    override fun onPortMessage(message: Any, port: WebExtension.Port) {
+                                        val obj = message as? JSONObject ?: return
+                                        if (obj.optString("type") == "getUltimaDarkConfig") {
+                                            sendUltimaSnapshot(port)
+                                        }
+                                    }
+
+                                    override fun onDisconnect(port: WebExtension.Port) {
+                                        if (ultimaPort === port) {
+                                            ultimaPort = null
+                                        }
+                                    }
+                                })
+                                sendUltimaSnapshot(port)
+                                lastSyncedSettings?.let {
+                                    lastAppliedSchemeKey = ""
+                                    legacyPrefsCleared = false
+                                    rfpAuditDone = false
+                                    applyColorSchemeForActiveHost(runtime, it)
+                                }
+                            }
+                        },
+                        NATIVE_APP
+                    )
+                }
+            },
+            { ultimaBinding = false }
         )
     }
 
@@ -438,6 +545,27 @@ object RufoxDarkModeBridge {
             },
             { bgMediaBinding = false }
         )
+    }
+
+    private fun sendUltimaSnapshot(
+        port: WebExtension.Port,
+        clearAutoCache: Boolean = false,
+        forceIncludeHost: String? = null
+    ) {
+        val arr = JSONArray()
+        disabledHosts.forEach { arr.put(it) }
+        val payload = JSONObject()
+            .put("enabled", ultimaDarkEnabled)
+            .put("amoled", amoledEnabled)
+            .put("autoSkipDarkSites", autoSkipDarkSites)
+            .put("disabledHosts", arr)
+        if (clearAutoCache) {
+            payload.put("clearAutoCache", true)
+        }
+        if (!forceIncludeHost.isNullOrBlank()) {
+            payload.put("forceIncludeHost", forceIncludeHost)
+        }
+        runCatching { port.postMessage(payload) }
     }
 
     private fun sendSnapshot(port: WebExtension.Port) {
