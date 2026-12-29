@@ -37,6 +37,7 @@ import org.rufox.next.core.model.RufoxTabGroupName
 import org.rufox.next.core.model.RufoxUrlResolver
 import org.rufox.next.core.model.SearchEngineConfig
 import org.rufox.next.core.model.SitePermissionsConfig
+import org.rufox.next.core.model.SnippetTranslationState
 import org.rufox.next.core.model.TabHistoryEntry
 import org.rufox.next.core.model.TabHistoryNavigationLogic
 import org.rufox.next.core.model.TabPartitionLogic
@@ -881,6 +882,14 @@ class RufoxTabController(
         if (RufoxPageTranslator.externalStatusFor(active.url)?.phase == TranslationPhase.ERROR) {
             RufoxPageTranslator.clearStatus()
         }
+    }
+
+    fun translateSnippet(
+        config: TranslatorConfig,
+        rawText: String,
+        onResult: (SnippetTranslationState) -> Unit
+    ) {
+        RufoxPageTranslator.translateSnippet(config, rawText, onResult)
     }
 
     fun toggleDesktopModeForActiveTab(): Boolean {

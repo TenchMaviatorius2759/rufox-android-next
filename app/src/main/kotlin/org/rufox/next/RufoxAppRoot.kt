@@ -163,8 +163,10 @@ import org.rufox.next.core.model.RufoxContainerSpec
 import org.rufox.next.core.model.RufoxCookieItem
 import org.rufox.next.core.model.RufoxDefaults
 import org.rufox.next.core.model.RufoxHistoryItem
+import org.rufox.next.core.model.RufoxTranslationLanguages
 import org.rufox.next.core.model.RufoxUrlResolver
 import org.rufox.next.core.model.SearchEngineConfig
+import org.rufox.next.core.model.SnippetTranslationState
 import org.rufox.next.core.model.StartupDestination
 import org.rufox.next.core.model.TabHistoryEntry
 import org.rufox.next.core.model.TabHistoryNavigationLogic
@@ -172,6 +174,7 @@ import org.rufox.next.core.model.TabPartitionLogic
 import org.rufox.next.core.model.TabsPage
 import org.rufox.next.core.model.TrackingProtectionLevel
 import org.rufox.next.core.model.TranslationPhase
+import org.rufox.next.core.model.TranslatorProvider
 import org.rufox.next.core.model.WebPromptRequest
 import org.rufox.next.core.storage.RufoxBackupCrypto
 import org.rufox.next.core.storage.RufoxBookmarkHtmlCodec
@@ -185,6 +188,7 @@ import org.rufox.next.feature.browser.BrowserScreen
 import org.rufox.next.feature.browser.RufoxContextMenuSheet
 import org.rufox.next.feature.browser.RufoxExtensionPopupOverlay
 import org.rufox.next.feature.browser.RufoxMenuBottomSheet
+import org.rufox.next.feature.browser.RufoxSelectionTranslateSheet
 import org.rufox.next.feature.browser.RufoxSiteInfoSheet
 import org.rufox.next.feature.browser.RufoxTranslateSheet
 import org.rufox.next.feature.home.HomeScreen
@@ -311,6 +315,8 @@ fun RufoxAppRoot(
     var tabButtonMenuCanClose by remember { mutableStateOf<Boolean?>(null) }
     var translateSheetOpen by remember { mutableStateOf(false) }
     var dismissedTranslationBannerKey by remember { mutableStateOf<String?>(null) }
+    var snippetTranslation by remember { mutableStateOf<SnippetTranslationState?>(null) }
+    var snippetRequestToken by remember { mutableLongStateOf(0L) }
 
     var pendingExportSelection by remember { mutableStateOf(BackupExportSelection()) }
     var pendingExportPassword by remember { mutableStateOf<String?>(null) }
@@ -532,6 +538,27 @@ fun RufoxAppRoot(
             putExtra(Intent.EXTRA_TEXT, text)
         }
         context.startActivity(Intent.createChooser(shareIntent, "Поделиться ссылкой"))
+    }
+
+    fun startSnippetTranslation(rawText: String, providerOverride: TranslatorProvider? = null) {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) return
+        val baseConfig = stored.settings.translator
+        val cfg = if (providerOverride != null) baseConfig.copy(provider = providerOverride) else baseConfig
+        val targetCode = RufoxTranslationLanguages.effectiveTargetCode(cfg.targetLanguage)
+        val token = ++snippetRequestToken
+        snippetTranslation = SnippetTranslationState(
+            originalText = trimmed,
+            translatedText = "",
+            provider = cfg.provider,
+            targetLanguage = targetCode,
+            isLoading = true
+        )
+        tabController.translateSnippet(cfg, trimmed) { result ->
+            if (token == snippetRequestToken && snippetTranslation != null) {
+                snippetTranslation = result
+            }
+        }
     }
 
     fun openUrlInContext(
@@ -1106,6 +1133,7 @@ fun RufoxAppRoot(
             addressEditorOpen = false
             pendingAddressGroupId = null
             translateSheetOpen = false
+            snippetTranslation = null
             historySheetForward = null
             addressMenuFromBrowser = null
             tabButtonMenuCanClose = null
@@ -1114,7 +1142,7 @@ fun RufoxAppRoot(
 
     val hasBlockingOverlay = engineState.isInFullscreen || activeExtensionPopup != null ||
         addressEditorOpen || findBarOpen || activeGroupMenuOpen || menuOpen || siteInfoOpen ||
-        translateSheetOpen || historySheetForward != null || addressMenuFromBrowser != null ||
+        translateSheetOpen || snippetTranslation != null || historySheetForward != null || addressMenuFromBrowser != null ||
         tabButtonMenuCanClose != null || contextMenuData != null || containerPickerUrl != null
     val canPredictiveBackSettings = !hasBlockingOverlay && currentRoute is AppRoute.Settings && backStack.size > 1
 
@@ -1190,6 +1218,7 @@ fun RufoxAppRoot(
                 addressEditorOpen = false
             }
             translateSheetOpen -> translateSheetOpen = false
+            snippetTranslation != null -> snippetTranslation = null
             historySheetForward != null -> historySheetForward = null
             addressMenuFromBrowser != null -> addressMenuFromBrowser = null
             tabButtonMenuCanClose != null -> tabButtonMenuCanClose = null
@@ -1429,6 +1458,9 @@ fun RufoxAppRoot(
                         }
                     },
                     onOpenSiteInfo = { siteInfoOpen = true },
+                    onTranslateSelection = { selectedText ->
+                        startSnippetTranslation(selectedText)
+                    },
                     onSwipeTab = { delta -> tabController.swipeAdjacentTab(delta) }
                 )
             }
@@ -3395,6 +3427,23 @@ fun RufoxAppRoot(
                     navigate(AppRoute.Settings(SettingsDestination.TRANSLATOR))
                 },
                 onDismiss = { translateSheetOpen = false }
+            )
+        }
+
+        snippetTranslation?.let { activeSnippet ->
+            RufoxSelectionTranslateSheet(
+                state = activeSnippet,
+                hapticsEnabled = stored.settings.hapticsEnabled,
+                onSwitchProvider = { nextProvider ->
+                    startSnippetTranslation(activeSnippet.originalText, providerOverride = nextProvider)
+                },
+                onRetry = {
+                    startSnippetTranslation(activeSnippet.originalText, providerOverride = activeSnippet.provider)
+                },
+                onCopyResult = { translated ->
+                    copyToClipboard(translated)
+                },
+                onDismiss = { snippetTranslation = null }
             )
         }
 

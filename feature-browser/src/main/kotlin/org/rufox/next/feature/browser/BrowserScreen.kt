@@ -165,6 +165,7 @@ fun BrowserScreen(
     onOpenAddressEdit: () -> Unit,
     onLongPressAddressBar: () -> Unit = {},
     onOpenSiteInfo: () -> Unit,
+    onTranslateSelection: (String) -> Unit = {},
     onSwipeTab: (Int) -> TabSwipeOutcome
 ) {
     val activeContainer = remember(activeTab?.contextId, containers) {
@@ -368,6 +369,7 @@ fun BrowserScreen(
                         animateToolbarTo(0f)
                     }
                 },
+                onTranslateSelection = onTranslateSelection,
                 modifier = Modifier.fillMaxSize()
             )
 

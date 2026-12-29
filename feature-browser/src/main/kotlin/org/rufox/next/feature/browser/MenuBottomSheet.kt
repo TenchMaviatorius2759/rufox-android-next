@@ -152,7 +152,7 @@ fun RufoxMenuBottomSheet(
     onOpenExtensionAction: (InstalledExtensionInfo) -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val view = LocalView.current
     val ext = LocalRufoxColors.current
     var urlExpanded by remember { mutableStateOf(false) }
@@ -184,9 +184,15 @@ fun RufoxMenuBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
             if (!isHomeScreen && activeTab != null) {
                 Column(
                     modifier = Modifier
@@ -439,17 +445,26 @@ fun RufoxMenuBottomSheet(
                     onOpenSettings()
                 }
             )
+            }
 
             if (!isHomeScreen && activeTab != null) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     MenuToolIconTile(
                         icon = Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = "Назад",
                         active = false,
                         enabled = activeTab.canGoBack,
+                        shape = RoundedCornerShape(
+                            topStart = 20.dp,
+                            bottomStart = 20.dp,
+                            topEnd = 6.dp,
+                            bottomEnd = 6.dp
+                        ),
                         onClick = {
                             RufoxHaptics.tap(view, hapticsEnabled)
                             onDismiss()
@@ -467,6 +482,7 @@ fun RufoxMenuBottomSheet(
                         contentDescription = "Вперёд",
                         active = false,
                         enabled = activeTab.canGoForward,
+                        shape = RoundedCornerShape(6.dp),
                         onClick = {
                             RufoxHaptics.tap(view, hapticsEnabled)
                             onDismiss()
@@ -483,6 +499,12 @@ fun RufoxMenuBottomSheet(
                         icon = if (activeTab.isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
                         contentDescription = if (activeTab.isLoading) "Остановить" else "Обновить",
                         active = activeTab.isLoading,
+                        shape = RoundedCornerShape(
+                            topStart = 6.dp,
+                            bottomStart = 6.dp,
+                            topEnd = 20.dp,
+                            bottomEnd = 20.dp
+                        ),
                         onClick = {
                             RufoxHaptics.tap(view, hapticsEnabled)
                             onDismiss()
@@ -1350,6 +1372,7 @@ private fun MenuToolIconTile(
     contentDescription: String,
     active: Boolean,
     enabled: Boolean = true,
+    shape: RoundedCornerShape = RufoxShapes.Tile,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -1372,9 +1395,9 @@ private fun MenuToolIconTile(
     }
     Box(
         modifier = modifier
-            .height(54.dp)
+            .height(52.dp)
             .then(if (enabled) Modifier.rufoxPressScale(interactionSource, pressedScale = 0.95f) else Modifier)
-            .clip(RufoxShapes.Tile)
+            .clip(shape)
             .background(if (active) ext.primarySoft else MaterialTheme.colorScheme.surfaceContainer)
             .then(clickMod),
         contentAlignment = Alignment.Center

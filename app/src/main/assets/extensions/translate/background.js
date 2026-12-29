@@ -91,12 +91,13 @@ browser.runtime.onMessage.addListener((message, sender) => {
     return Promise.resolve({ ok: false, error: "app not connected" });
   }
   const id = nextId++;
+  const format = message.format === "html" ? "html" : "plain";
   const texts = message.texts
     .slice(0, MAX_TEXTS)
     .map(t => String(t).slice(0, MAX_TEXT_LENGTH));
   return new Promise(resolve => {
     pending.set(id, resolve);
-    port.postMessage({ cmd: "tr", id, texts });
+    port.postMessage({ cmd: "tr", id, format, texts });
     setTimeout(() => {
       if (pending.has(id)) {
         pending.delete(id);

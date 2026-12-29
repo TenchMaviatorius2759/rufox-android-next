@@ -94,6 +94,15 @@ data class PageTranslationState(
     val error: String? = null
 )
 
+data class SnippetTranslationState(
+    val originalText: String = "",
+    val translatedText: String = "",
+    val provider: TranslatorProvider = TranslatorProvider.GOOGLE,
+    val targetLanguage: String = "ru",
+    val isLoading: Boolean = false,
+    val error: String? = null
+)
+
 enum class DownloadFileCategory(val label: String) {
     ALL("Все"),
     IMAGES("Изображения"),

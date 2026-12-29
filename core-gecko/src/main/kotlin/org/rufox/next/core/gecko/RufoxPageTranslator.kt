@@ -1,6 +1,7 @@
 package org.rufox.next.core.gecko
 
 import android.os.SystemClock
+import android.util.LruCache
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -17,6 +18,7 @@ import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.WebExtension
 import org.rufox.next.core.model.PageTranslationState
 import org.rufox.next.core.model.RufoxTranslationLanguages
+import org.rufox.next.core.model.SnippetTranslationState
 import org.rufox.next.core.model.TranslationPhase
 import org.rufox.next.core.model.TranslatorConfig
 import org.rufox.next.core.model.TranslatorProvider
@@ -53,7 +55,9 @@ object RufoxPageTranslator {
     private val keyPattern = Regex("['\"]x-goog-api-key['\"]\\s*:\\s*['\"](\\w{39})['\"]", RegexOption.IGNORE_CASE)
     private val entityRegex = Regex("&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos|nbsp);")
     private val leftoverTagRegex = Regex("</?(?:a|b|i|pre)(?:\\s[^>]*)?>")
+    private val htmlWrapperTagRegex = Regex("</?(?:b|i|pre)(?:\\s[^>]*)?>", RegexOption.IGNORE_CASE)
     private val langCodeRegex = Regex("[a-z]{2,3}")
+    private val sessionCache = object : LruCache<String, String>(2000) {}
     private val fallbackGoogleKey = byteArrayOf(
         65, 73, 122, 97, 83, 121, 65, 84, 66, 88, 97, 106, 118, 122, 81, 76, 84, 68, 72, 69,
         81, 98, 99, 112, 113, 48, 73, 104, 101, 48, 118, 87, 68, 72, 109, 79, 53, 50, 48
@@ -122,15 +126,72 @@ object RufoxPageTranslator {
         if (!isWebPage(url)) return
         currentConfig = config
         markActiveTab()
-        val payload = buildCommandPayload("translate", config.provider, url)
+        val targetCode = RufoxTranslationLanguages.effectiveTargetCode(config.targetLanguage)
+        val payload = buildCommandPayload("translate", config.provider, targetCode, url)
         _externalStatus.value = PageTranslationState(
             url = url,
             phase = TranslationPhase.TRANSLATING,
             provider = config.provider,
             sourceLanguage = detectedLanguageFor(url),
-            targetLanguage = RufoxTranslationLanguages.effectiveTargetCode(config.targetLanguage)
+            targetLanguage = targetCode
         )
         sendOrQueue(runtime, payload)
+    }
+
+    fun translateSnippet(
+        config: TranslatorConfig,
+        rawText: String,
+        onResult: (SnippetTranslationState) -> Unit
+    ) {
+        val cleaned = rawText.trim().take(3000)
+        val target = RufoxTranslationLanguages.effectiveTargetCode(config.targetLanguage)
+        if (cleaned.isEmpty()) {
+            onResult(
+                SnippetTranslationState(
+                    originalText = "",
+                    translatedText = "",
+                    provider = config.provider,
+                    targetLanguage = target,
+                    isLoading = false,
+                    error = "Нет текста для перевода"
+                )
+            )
+            return
+        }
+        scope.launch {
+            val result = runCatching {
+                translateWithCache(
+                    texts = listOf(cleaned),
+                    provider = config.provider,
+                    target = target,
+                    isHtml = false
+                ).firstOrNull().orEmpty()
+            }.fold(
+                onSuccess = { translated ->
+                    SnippetTranslationState(
+                        originalText = cleaned,
+                        translatedText = translated.ifBlank { cleaned },
+                        provider = config.provider,
+                        targetLanguage = target,
+                        isLoading = false
+                    )
+                },
+                onFailure = { err ->
+                    if (err is CancellationException) throw err
+                    SnippetTranslationState(
+                        originalText = cleaned,
+                        translatedText = "",
+                        provider = config.provider,
+                        targetLanguage = target,
+                        isLoading = false,
+                        error = err.message ?: "Не удалось перевести фрагмент"
+                    )
+                }
+            )
+            withContext(Dispatchers.Main) {
+                onResult(result)
+            }
+        }
     }
 
     fun toggle(
@@ -165,10 +226,16 @@ object RufoxPageTranslator {
         _externalStatus.value = null
     }
 
-    private fun buildCommandPayload(cmd: String, provider: TranslatorProvider, url: String): JSONObject {
+    private fun buildCommandPayload(
+        cmd: String,
+        provider: TranslatorProvider,
+        targetCode: String,
+        url: String
+    ): JSONObject {
         return JSONObject()
             .put("cmd", cmd)
             .put("targetUrl", url)
+            .put("cacheKey", "${provider.name}:$targetCode")
             .put(
                 "limits",
                 JSONObject()
@@ -315,15 +382,18 @@ object RufoxPageTranslator {
 
     private suspend fun handleTranslateRequest(request: JSONObject, port: WebExtension.Port) {
         val id = request.optInt("id")
+        val isHtml = request.optString("format") == "html"
         val array = request.optJSONArray("texts") ?: JSONArray()
         val texts = List(array.length()) { array.optString(it) }
         val cfg = currentConfig
         val target = RufoxTranslationLanguages.effectiveTargetCode(cfg.targetLanguage)
         val reply = runCatching {
-            when (cfg.provider) {
-                TranslatorProvider.GOOGLE -> translateGoogle(texts, target)
-                TranslatorProvider.YANDEX -> translateYandex(texts, target)
-            }
+            translateWithCache(
+                texts = texts,
+                provider = cfg.provider,
+                target = target,
+                isHtml = isHtml
+            )
         }.fold(
             onSuccess = { translated ->
                 JSONObject()
@@ -344,8 +414,51 @@ object RufoxPageTranslator {
         }
     }
 
-    private fun translateGoogle(texts: List<String>, target: String): List<String> {
-        val pieces = JSONArray(texts.map { "<pre>" + escapeHtml(it) + "</pre>" })
+    private fun translateWithCache(
+        texts: List<String>,
+        provider: TranslatorProvider,
+        target: String,
+        isHtml: Boolean
+    ): List<String> {
+        if (texts.isEmpty()) return emptyList()
+        val formatTag = if (isHtml) "html" else "plain"
+        val resolved = arrayOfNulls<String>(texts.size)
+        val missingUnique = LinkedHashMap<String, MutableList<Int>>()
+        texts.forEachIndexed { idx, src ->
+            val key = "${provider.name}|$target|$formatTag|$src"
+            val cached = synchronized(sessionCache) { sessionCache.get(key) }
+            if (cached != null) {
+                resolved[idx] = cached
+            } else {
+                missingUnique.getOrPut(src) { mutableListOf() }.add(idx)
+            }
+        }
+        if (missingUnique.isNotEmpty()) {
+            val missingList = missingUnique.keys.toList()
+            val fetched = when (provider) {
+                TranslatorProvider.GOOGLE -> translateGoogle(missingList, target, isHtml)
+                TranslatorProvider.YANDEX -> translateYandex(missingList, target, isHtml)
+            }
+            missingList.forEachIndexed { i, src ->
+                val tr = fetched.getOrNull(i).orEmpty()
+                val key = "${provider.name}|$target|$formatTag|$src"
+                if (tr.isNotEmpty()) {
+                    synchronized(sessionCache) { sessionCache.put(key, tr) }
+                }
+                missingUnique[src].orEmpty().forEach { origIdx ->
+                    resolved[origIdx] = tr
+                }
+            }
+        }
+        return List(texts.size) { idx -> resolved[idx].orEmpty() }
+    }
+
+    private fun translateGoogle(texts: List<String>, target: String, isHtml: Boolean): List<String> {
+        val pieces = JSONArray(
+            texts.map {
+                if (isHtml) "<pre>$it</pre>" else "<pre>" + escapeHtml(it) + "</pre>"
+            }
+        )
         val body = JSONArray()
             .put(JSONArray().put(pieces).put("auto").put(target))
             .put("te")
@@ -359,13 +472,14 @@ object RufoxPageTranslator {
                 "User-Agent" to USER_AGENT
             )
         )
-        return parseGoogle(JSONArray(response), texts.size)
+        return parseGoogle(JSONArray(response), texts.size, isHtml)
     }
 
-    private fun translateYandex(texts: List<String>, target: String): List<String> {
+    private fun translateYandex(texts: List<String>, target: String, isHtml: Boolean): List<String> {
         val sid = UUID.randomUUID().toString().replace("-", "") + "-0-0"
         val encodedTarget = URLEncoder.encode(target, StandardCharsets.UTF_8.name())
-        val url = "$YANDEX_TRANSLATE_URL?lang=$encodedTarget&srv=android&sid=$sid&format=plain"
+        val formatParam = if (isHtml) "html" else "plain"
+        val url = "$YANDEX_TRANSLATE_URL?lang=$encodedTarget&srv=android&sid=$sid&format=$formatParam"
         val body = texts.joinToString("&") {
             "text=" + URLEncoder.encode(it, StandardCharsets.UTF_8.name())
         }
@@ -482,7 +596,7 @@ object RufoxPageTranslator {
         }
     }
 
-    private fun cleanGooglePiece(piece: String): String {
+    private fun cleanGooglePiece(piece: String, isHtml: Boolean): String {
         var result = piece
         if (result.contains("<pre")) {
             result = result.replace("</pre>", "")
@@ -507,7 +621,11 @@ object RufoxPageTranslator {
         if (sentences.isNotEmpty()) {
             result = sentences.joinToString(" ")
         }
-        return unescapeHtml(leftoverTagRegex.replace(result, ""))
+        return if (isHtml) {
+            htmlWrapperTagRegex.replace(result, "")
+        } else {
+            unescapeHtml(leftoverTagRegex.replace(result, ""))
+        }
     }
 
     private fun parseYandex(json: JSONObject, expected: Int): List<String> {
@@ -522,11 +640,11 @@ object RufoxPageTranslator {
         return List(expected) { array.optString(it) }
     }
 
-    private fun parseGoogle(array: JSONArray, expected: Int): List<String> {
+    private fun parseGoogle(array: JSONArray, expected: Int, isHtml: Boolean): List<String> {
         val translations = array.optJSONArray(0) ?: error("Google не вернул перевод")
         check(translations.length() == expected) {
             "Google вернул ${translations.length()} из $expected фрагментов"
         }
-        return List(expected) { cleanGooglePiece(translations.optString(it)) }
+        return List(expected) { cleanGooglePiece(translations.optString(it), isHtml) }
     }
 }

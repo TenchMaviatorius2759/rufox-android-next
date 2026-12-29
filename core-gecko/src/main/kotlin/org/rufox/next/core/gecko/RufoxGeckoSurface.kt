@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.RectF
 import android.os.SystemClock
+import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.ViewConfiguration
@@ -146,9 +147,55 @@ object RufoxEdgeGestureGuard {
     }
 }
 
+private const val ACTION_RUFOX_TRANSLATE = "org.rufox.next.selection.TRANSLATE"
+
 private class RufoxEdgeAwareSelectionDelegate(
-    activity: Activity
+    activity: Activity,
+    private val onTranslateSelection: () -> ((String) -> Unit)
 ) : BasicSelectionActionDelegate(activity, true) {
+    override fun getAllActions(): Array<String> {
+        val base = super.getAllActions()
+        val copyIdx = base.indexOf(GeckoSession.SelectionActionDelegate.ACTION_COPY)
+        val result = ArrayList<String>(base.size + 1)
+        if (copyIdx >= 0) {
+            for (i in 0..copyIdx) result.add(base[i])
+            result.add(ACTION_RUFOX_TRANSLATE)
+            for (i in copyIdx + 1 until base.size) result.add(base[i])
+        } else {
+            result.addAll(base)
+            result.add(ACTION_RUFOX_TRANSLATE)
+        }
+        return result.toTypedArray()
+    }
+
+    override fun isActionAvailable(id: String): Boolean {
+        if (id == ACTION_RUFOX_TRANSLATE) {
+            val sel = mSelection ?: return false
+            return sel.text.orEmpty().trim().isNotEmpty()
+        }
+        return super.isActionAvailable(id)
+    }
+
+    override fun prepareAction(id: String, item: MenuItem) {
+        if (id == ACTION_RUFOX_TRANSLATE) {
+            item.title = "Перевести"
+            return
+        }
+        super.prepareAction(id, item)
+    }
+
+    override fun performAction(id: String, item: MenuItem): Boolean {
+        if (id == ACTION_RUFOX_TRANSLATE) {
+            val text = mSelection?.text.orEmpty().trim()
+            clearSelection()
+            if (text.isNotEmpty()) {
+                onTranslateSelection().invoke(text)
+            }
+            return true
+        }
+        return super.performAction(id, item)
+    }
+
     override fun onShowActionRequest(
         session: GeckoSession,
         selection: GeckoSession.SelectionActionDelegate.Selection
@@ -272,6 +319,7 @@ fun RufoxGeckoSurface(
     toolbarClipController: RufoxToolbarClipController? = null,
     onVerticalDragDelta: (Float) -> Unit = {},
     onVerticalDragEnd: (Float) -> Unit = {},
+    onTranslateSelection: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -286,9 +334,10 @@ fun RufoxGeckoSurface(
     val currentCollapse by rememberUpdatedState(collapseOnScroll)
     val currentOnDelta by rememberUpdatedState(onVerticalDragDelta)
     val currentOnEnd by rememberUpdatedState(onVerticalDragEnd)
+    val currentOnTranslateSelection by rememberUpdatedState(onTranslateSelection)
     val hostActivity = remember(context) { context.findHostActivity() }
     val selectionDelegate = remember(hostActivity) {
-        hostActivity?.let { RufoxEdgeAwareSelectionDelegate(it) }
+        hostActivity?.let { RufoxEdgeAwareSelectionDelegate(it) { currentOnTranslateSelection } }
     }
 
     var lastCoverColor by remember { mutableIntStateOf(0) }
