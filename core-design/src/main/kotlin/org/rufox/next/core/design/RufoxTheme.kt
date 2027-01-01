@@ -15,6 +15,26 @@ import androidx.compose.ui.unit.sp
 import org.rufox.next.core.model.ThemeMode
 
 @Immutable
+data class RufoxGlassPalette(
+    val barTint: Color,
+    val barFallback: Color,
+    val popoverTint: Color,
+    val popoverFallback: Color,
+    val modalTint: Color,
+    val modalFallback: Color,
+    val modalInnerCard: Color,
+    val modalInnerCardElevated: Color,
+    val adaptiveUrlBarBg: Color,
+    val adaptiveUrlBarChipBg: Color,
+    val adaptiveAddBg: Color,
+    val specularHighlight: Color,
+    val specularAlpha: Float,
+    val innerGlowColor: Color,
+    val innerGlowAlpha: Float,
+    val seamColor: Color
+)
+
+@Immutable
 data class RufoxExtendedColors(
     val urlMuted: Color,
     val ok: Color,
@@ -25,7 +45,8 @@ data class RufoxExtendedColors(
     val dangerSoft: Color,
     val primarySoft: Color,
     val chromeBackdrop: Color,
-    val scrim: Color
+    val scrim: Color,
+    val glass: RufoxGlassPalette
 )
 
 private val DarkProtonScheme = darkColorScheme(
@@ -88,6 +109,82 @@ private val LightProtonScheme = lightColorScheme(
     onError = Color(0xFFFFFFFF)
 )
 
+private val DarkGlass = RufoxGlassPalette(
+    barTint = Color(0xBD18171F),
+    barFallback = Color(0xF215141A),
+    popoverTint = Color(0xCC1B1A23),
+    popoverFallback = Color(0xF522212A),
+    modalTint = Color(0xCE17161E),
+    modalFallback = Color(0xF716151D),
+    modalInnerCard = Color(0xB8282732),
+    modalInnerCardElevated = Color(0xCC333140),
+    adaptiveUrlBarBg = Color(0xCC181720),
+    adaptiveUrlBarChipBg = Color(0xAD2A2936),
+    adaptiveAddBg = Color(0xCC2C2645),
+    specularHighlight = Color.White,
+    specularAlpha = 0.36f,
+    innerGlowColor = Color.White,
+    innerGlowAlpha = 0.11f,
+    seamColor = Color(0x26FFFFFF)
+)
+
+private val AmoledGlass = RufoxGlassPalette(
+    barTint = Color(0xCC0A0A0E),
+    barFallback = Color(0xF508080C),
+    popoverTint = Color(0xD60E0E14),
+    popoverFallback = Color(0xF7121218),
+    modalTint = Color(0xD60B0B10),
+    modalFallback = Color(0xFA0A0A0E),
+    modalInnerCard = Color(0xBD1B1B22),
+    modalInnerCardElevated = Color(0xCF262630),
+    adaptiveUrlBarBg = Color(0xD40D0D12),
+    adaptiveUrlBarChipBg = Color(0xB81E1E28),
+    adaptiveAddBg = Color(0xD1211B38),
+    specularHighlight = Color.White,
+    specularAlpha = 0.32f,
+    innerGlowColor = Color.White,
+    innerGlowAlpha = 0.09f,
+    seamColor = Color(0x24FFFFFF)
+)
+
+private val IncognitoGlass = RufoxGlassPalette(
+    barTint = Color(0xC722133A),
+    barFallback = Color(0xF51A102B),
+    popoverTint = Color(0xD4261540),
+    popoverFallback = Color(0xF7201336),
+    modalTint = Color(0xD4211238),
+    modalFallback = Color(0xFA1B0F2E),
+    modalInnerCard = Color(0xBD321F52),
+    modalInnerCardElevated = Color(0xD1432B6B),
+    adaptiveUrlBarBg = Color(0xCF23143B),
+    adaptiveUrlBarChipBg = Color(0xB8362259),
+    adaptiveAddBg = Color(0xD43E2569),
+    specularHighlight = Color(0xFFE6CEFF),
+    specularAlpha = 0.42f,
+    innerGlowColor = Color(0xFFB788FF),
+    innerGlowAlpha = 0.16f,
+    seamColor = Color(0x33E6CEFF)
+)
+
+private val LightGlass = RufoxGlassPalette(
+    barTint = Color(0xC7F4F4FA),
+    barFallback = Color(0xF5F2F2F8),
+    popoverTint = Color(0xD6F6F6FC),
+    popoverFallback = Color(0xFAFFFFFF),
+    modalTint = Color(0xDCF5F5FB),
+    modalFallback = Color(0xFAF4F4FA),
+    modalInnerCard = Color(0xC2FFFFFF),
+    modalInnerCardElevated = Color(0xDCEAE8F8),
+    adaptiveUrlBarBg = Color(0xD6F5F5FB),
+    adaptiveUrlBarChipBg = Color(0xB8E4E4F0),
+    adaptiveAddBg = Color(0xD6E7E0FF),
+    specularHighlight = Color.White,
+    specularAlpha = 0.70f,
+    innerGlowColor = Color.White,
+    innerGlowAlpha = 0.26f,
+    seamColor = Color(0x1F16171C)
+)
+
 private val DarkExtended = RufoxExtendedColors(
     urlMuted = Color(0xFF87868A),
     ok = Color(0xFF38C96B),
@@ -98,16 +195,19 @@ private val DarkExtended = RufoxExtendedColors(
     dangerSoft = Color(0x24F28B82),
     primarySoft = Color(0x29C5B8FF),
     chromeBackdrop = Color(0xE82B2A33),
-    scrim = Color(0xA308070C)
+    scrim = Color(0xA308070C),
+    glass = DarkGlass
 )
 
 private val AmoledExtended = DarkExtended.copy(
-    chromeBackdrop = Color(0xF00C0C10)
+    chromeBackdrop = Color(0xF00C0C10),
+    glass = AmoledGlass
 )
 
 private val IncognitoExtended = DarkExtended.copy(
     primarySoft = Color(0x2ED5B8FF),
-    chromeBackdrop = Color(0xEB1C1628)
+    chromeBackdrop = Color(0xEB1C1628),
+    glass = IncognitoGlass
 )
 
 private val LightExtended = RufoxExtendedColors(
@@ -120,7 +220,8 @@ private val LightExtended = RufoxExtendedColors(
     dangerSoft = Color(0x1CC53929),
     primarySoft = Color(0x1F5346B8),
     chromeBackdrop = Color(0xEBF7F7FA),
-    scrim = Color(0x5C10121C)
+    scrim = Color(0x5C10121C),
+    glass = LightGlass
 )
 
 val LocalRufoxColors = staticCompositionLocalOf { DarkExtended }

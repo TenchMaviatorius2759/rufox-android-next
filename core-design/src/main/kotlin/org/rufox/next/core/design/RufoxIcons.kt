@@ -277,3 +277,41 @@ fun RufoxTabCountIcon(
         }
     }
 }
+
+@Composable
+fun RufoxNewTabSquareIcon(
+    tint: Color,
+    size: Dp = 20.dp,
+    modifier: Modifier = Modifier
+) {
+    val scaleFactor = size.value / 22f
+    Canvas(modifier = modifier.size(size)) {
+        val strokePx = (1.8f * scaleFactor).dp.toPx()
+        val inset = strokePx / 2f
+        val corner = (5.5f * scaleFactor).dp.toPx()
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(inset, inset),
+            size = Size(this.size.width - strokePx, this.size.height - strokePx),
+            cornerRadius = CornerRadius(corner, corner),
+            style = Stroke(width = strokePx)
+        )
+        val cx = this.size.width * 0.5f
+        val cy = this.size.height * 0.5f
+        val arm = this.size.minDimension * 0.21f
+        drawLine(
+            color = tint,
+            start = Offset(cx - arm, cy),
+            end = Offset(cx + arm, cy),
+            strokeWidth = strokePx,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = tint,
+            start = Offset(cx, cy - arm),
+            end = Offset(cx, cy + arm),
+            strokeWidth = strokePx,
+            cap = StrokeCap.Round
+        )
+    }
+}

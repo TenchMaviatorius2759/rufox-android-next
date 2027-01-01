@@ -1,6 +1,5 @@
 package org.rufox.next.feature.home
 
-import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -53,7 +52,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -93,6 +91,7 @@ import org.rufox.next.core.design.RufoxSegmentedGroup
 import org.rufox.next.core.design.RufoxSegmentedRow
 import org.rufox.next.core.design.RufoxShapes
 import org.rufox.next.core.design.RufoxTabCountIcon
+import org.rufox.next.core.design.rufoxBlurLayer
 import org.rufox.next.core.design.rufoxPressScale
 import org.rufox.next.core.model.BrowserSettings
 import org.rufox.next.core.model.HomeFolder
@@ -206,11 +205,9 @@ fun HomeScreen(
         animationSpec = RufoxMotion.effectsSpec(180),
         label = "homeFolderBlur"
     )
-    val contentModifier = if (animatedBlur > 0.5.dp && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        Modifier.fillMaxSize().blur(animatedBlur)
-    } else {
-        Modifier.fillMaxSize()
-    }
+    val contentModifier = Modifier
+        .fillMaxSize()
+        .rufoxBlurLayer(animatedBlur)
 
     fun updateDropHover(sourceId: String, currentCenter: Offset, excludeFolderId: String? = null) {
         var matchedFolder: String? = null

@@ -1,6 +1,5 @@
 package org.rufox.next.feature.browser
 
-import android.os.Build
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
@@ -12,11 +11,13 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -66,7 +67,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -74,16 +74,19 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
@@ -93,14 +96,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.rufox.next.core.design.LocalRufoxColors
+import org.rufox.next.core.design.RufoxAdaptiveGlassSurface
 import org.rufox.next.core.design.RufoxAnimatedDownloadIcon
+import org.rufox.next.core.design.RufoxBlurredPageBackdrop
 import org.rufox.next.core.design.RufoxCircleButton
 import org.rufox.next.core.design.RufoxExtensionIcon
 import org.rufox.next.core.design.RufoxFaviconIcon
 import org.rufox.next.core.design.RufoxFloatingMenuRow
+import org.rufox.next.core.design.RufoxGlassRole
 import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.design.RufoxIcons
+import org.rufox.next.core.design.RufoxLiquidGlassSurface
 import org.rufox.next.core.design.RufoxMotion
 import org.rufox.next.core.design.RufoxPillButton
 import org.rufox.next.core.design.RufoxSegmentedGroup
@@ -109,7 +117,10 @@ import org.rufox.next.core.design.RufoxShapes
 import org.rufox.next.core.design.RufoxStatusPill
 import org.rufox.next.core.design.RufoxSwitchRow
 import org.rufox.next.core.design.StatusTone
+import org.rufox.next.core.design.rememberRufoxLiquidBackdropState
+import org.rufox.next.core.design.rufoxLiquidBackdropSource
 import org.rufox.next.core.design.rufoxPressScale
+import org.rufox.next.core.design.spec
 import kotlin.math.roundToInt
 import org.rufox.next.core.model.AutoplayPolicy
 import org.rufox.next.core.model.ContextMenuData
@@ -122,9 +133,9 @@ import org.rufox.next.core.model.RufoxUrlResolver
 import org.rufox.next.core.model.SiteHostPermissions
 import org.rufox.next.core.model.SitePermissionsConfig
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RufoxMenuBottomSheet(
+    visible: Boolean = true,
     activeTab: RufoxTab?,
     isHomeScreen: Boolean = false,
     isBookmarked: Boolean,
@@ -133,6 +144,7 @@ fun RufoxMenuBottomSheet(
     activeDownloadCount: Int = 0,
     activeDownloadProgress: Float? = null,
     hapticsEnabled: Boolean,
+    backdropBitmap: ImageBitmap? = null,
     onDismiss: () -> Unit,
     onGoBack: () -> Unit = {},
     onLongPressBack: () -> Unit = {},
@@ -152,11 +164,30 @@ fun RufoxMenuBottomSheet(
     onOpenExtensionAction: (InstalledExtensionInfo) -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val view = LocalView.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     val ext = LocalRufoxColors.current
-    var urlExpanded by remember { mutableStateOf(false) }
-    var urlCopied by remember(activeTab?.url) { mutableStateOf(false) }
+    val glass = ext.glass
+    val modalSpec = remember { RufoxGlassRole.MODAL_SHEET.spec() }
+    val localBackdrop = rememberRufoxLiquidBackdropState()
+    var urlExpanded by remember(visible, activeTab?.url) { mutableStateOf(false) }
+    var urlCopied by remember(visible, activeTab?.url) { mutableStateOf(false) }
+    var cachedBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    val dragOffsetY = remember { Animatable(0f) }
+    val dismissThresholdPx = with(density) { 92.dp.toPx() }
+
+    if (visible && backdropBitmap != null) {
+        cachedBitmap = backdropBitmap
+    }
+    LaunchedEffect(visible) {
+        if (visible) {
+            dragOffsetY.snapTo(0f)
+        } else if (cachedBitmap != null) {
+            delay(220L)
+            cachedBitmap = null
+        }
+    }
 
     LaunchedEffect(urlCopied) {
         if (urlCopied) {
@@ -165,353 +196,497 @@ fun RufoxMenuBottomSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        shape = RufoxShapes.SheetCompact,
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 10.dp, bottom = 6.dp)
-                    .size(width = 40.dp, height = 4.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f))
-            )
-        }
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
+    val activeBitmap = if (visible) (backdropBitmap ?: cachedBitmap) else cachedBitmap
+    val useBitmapGlass = activeBitmap != null
+    val innerCardBg = glass.modalInnerCard
+    val innerChipBg = glass.modalInnerCardElevated
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val maxSheetHeight = (maxHeight * 0.88f).coerceAtLeast(320.dp)
+
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(RufoxMotion.effectsSpec(180)),
+            exit = fadeOut(RufoxMotion.effectsSpec(140)),
+            modifier = Modifier.fillMaxSize()
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            val scrimMod = if (useBitmapGlass) {
+                Modifier
+                    .fillMaxSize()
+                    .rufoxLiquidBackdropSource(localBackdrop)
+            } else {
+                Modifier.fillMaxSize()
+            }
+            Box(
+                modifier = scrimMod.clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                )
             ) {
-            if (!isHomeScreen && activeTab != null) {
+                if (activeBitmap != null) {
+                    RufoxBlurredPageBackdrop(
+                        bitmap = activeBitmap,
+                        blurRadius = 20.dp,
+                        alpha = 1f
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(ext.scrim.copy(alpha = if (activeBitmap != null) 0.40f else 0.52f))
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = visible,
+            enter = slideInVertically(RufoxMotion.fastSpatialSpec()) { it } + fadeIn(RufoxMotion.effectsSpec(140)),
+            exit = slideOutVertically(RufoxMotion.effectsSpec(160)) { it } + fadeOut(RufoxMotion.effectsSpec(120)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+        ) {
+            val sheetModifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = maxSheetHeight)
+                .offset { IntOffset(0, dragOffsetY.value.roundToInt().coerceAtLeast(0)) }
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {}
+
+            val renderSheetBody: @Composable () -> Unit = {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RufoxShapes.Card)
-                        .background(MaterialTheme.colorScheme.surfaceContainer)
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .navigationBarsPadding()
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(28.dp)
+                            .pointerInput(dismissThresholdPx) {
+                                detectVerticalDragGestures(
+                                    onDragEnd = {
+                                        if (dragOffsetY.value >= dismissThresholdPx) {
+                                            onDismiss()
+                                        } else {
+                                            scope.launch {
+                                                dragOffsetY.animateTo(0f, RufoxMotion.fastSpatialSpec())
+                                            }
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        scope.launch {
+                                            dragOffsetY.animateTo(0f, RufoxMotion.fastSpatialSpec())
+                                        }
+                                    },
+                                    onVerticalDrag = { _, delta ->
+                                        val next = (dragOffsetY.value + delta).coerceAtLeast(0f)
+                                        scope.launch { dragOffsetY.snapTo(next) }
+                                    }
+                                )
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 40.dp, height = 4.dp)
+                                .clip(CircleShape)
+                                .background(glass.specularHighlight.copy(alpha = 0.36f))
+                        )
+                    }
+
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { urlExpanded = !urlExpanded },
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = activeTab.title,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            AnimatedVisibility(
-                                visible = urlCopied,
-                                enter = fadeIn(tween(180)) + scaleIn(
-                                    initialScale = 0.85f,
-                                    animationSpec = tween(220, easing = RufoxMotion.emphasizedDecelerate)
-                                ),
-                                exit = fadeOut(tween(120))
+                        if (!isHomeScreen && activeTab != null) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RufoxShapes.Card)
+                                    .background(innerCardBg)
+                                    .drawBehind {
+                                        drawRect(
+                                            brush = Brush.verticalGradient(
+                                                0f to glass.specularHighlight.copy(alpha = 0.07f),
+                                                0.5f to Color.Transparent
+                                            )
+                                        )
+                                    }
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                RufoxStatusPill(text = "Скопировано", tone = StatusTone.OK)
-                            }
-                        }
-                        Text(
-                            text = activeTab.url,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (urlExpanded) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = if (urlExpanded) 5 else 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        SiteInlineIconChip(
-                            icon = Icons.Rounded.ContentCopy,
-                            contentDescription = if (urlCopied) "Скопировано" else "Копировать",
-                            active = false,
-                            confirmed = urlCopied,
-                            onClick = {
-                                RufoxHaptics.confirm(view, hapticsEnabled)
-                                onCopyUrl(activeTab.url)
-                                urlCopied = true
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        SiteInlineIconChip(
-                            icon = Icons.Rounded.Share,
-                            contentDescription = "Поделиться",
-                            active = false,
-                            onClick = {
-                                RufoxHaptics.tap(view, hapticsEnabled)
-                                onShareUrl(activeTab.url)
-                                onDismiss()
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        SiteInlineIconChip(
-                            icon = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                            contentDescription = if (isBookmarked) "Удалить из закладок" else "В закладки",
-                            active = isBookmarked,
-                            onClick = {
-                                RufoxHaptics.confirm(view, hapticsEnabled)
-                                onToggleBookmark()
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
-
-            if (!isHomeScreen) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                MenuToolIconTile(
-                    icon = Icons.Rounded.DesktopWindows,
-                    contentDescription = "Версия ПК",
-                    active = activeTab?.isDesktopMode == true,
-                    onClick = {
-                        RufoxHaptics.tap(view, hapticsEnabled)
-                        onToggleDesktopTab()
-                        onDismiss()
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-                MenuToolIconTile(
-                    icon = Icons.Rounded.Translate,
-                    contentDescription = "Перевести",
-                    active = isPageTranslated,
-                    onClick = {
-                        RufoxHaptics.tap(view, hapticsEnabled)
-                        onDismiss()
-                        onTranslatePage()
-                    },
-                    onLongClick = {
-                        RufoxHaptics.longPress(view, hapticsEnabled)
-                        onDismiss()
-                        onLongPressTranslate()
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-                MenuToolIconTile(
-                    icon = Icons.Rounded.Search,
-                    contentDescription = "Найти на странице",
-                    active = false,
-                    onClick = {
-                        RufoxHaptics.tap(view, hapticsEnabled)
-                        onDismiss()
-                        onFindInPage()
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            val enabledExts = remember(activeExtensions) { activeExtensions.filter { it.enabled } }
-            if (enabledExts.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    enabledExts.forEach { extInfo ->
-                        val badge = extInfo.badgeText?.trim()?.takeIf { it.isNotEmpty() }
-                        val extInteraction = remember { MutableInteractionSource() }
-                        Row(
-                            modifier = Modifier
-                                .height(44.dp)
-                                .widthIn(min = 44.dp)
-                                .rufoxPressScale(extInteraction, pressedScale = 0.94f)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceContainer)
-                                .semantics {
-                                    contentDescription = if (badge != null) "${extInfo.name}: $badge" else extInfo.name
-                                }
-                                .clickable(interactionSource = extInteraction, indication = null) {
-                                    RufoxHaptics.tap(view, hapticsEnabled)
-                                    onDismiss()
-                                    onOpenExtensionAction(extInfo)
-                                }
-                                .padding(horizontal = if (badge != null) 11.dp else 0.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
-                        ) {
-                            RufoxExtensionIcon(
-                                extensionId = extInfo.id,
-                                tabId = activeTab?.id,
-                                size = 21.dp,
-                                cornerRadius = 6.dp,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            if (badge != null) {
-                                Box(
+                                Column(
                                     modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(ext.primarySoft)
-                                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                                    contentAlignment = Alignment.Center
+                                        .fillMaxWidth()
+                                        .clickable { urlExpanded = !urlExpanded },
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = activeTab.title,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        AnimatedVisibility(
+                                            visible = urlCopied,
+                                            enter = fadeIn(tween(180)) + scaleIn(
+                                                initialScale = 0.85f,
+                                                animationSpec = tween(220, easing = RufoxMotion.emphasizedDecelerate)
+                                            ),
+                                            exit = fadeOut(tween(120))
+                                        ) {
+                                            RufoxStatusPill(text = "Скопировано", tone = StatusTone.OK)
+                                        }
+                                    }
                                     Text(
-                                        text = badge,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1
+                                        text = activeTab.url,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (urlExpanded) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = if (urlExpanded) 5 else 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    SiteInlineIconChip(
+                                        icon = Icons.Rounded.ContentCopy,
+                                        contentDescription = if (urlCopied) "Скопировано" else "Копировать",
+                                        active = false,
+                                        confirmed = urlCopied,
+                                        containerColor = innerChipBg,
+                                        onClick = {
+                                            RufoxHaptics.confirm(view, hapticsEnabled)
+                                            onCopyUrl(activeTab.url)
+                                            urlCopied = true
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    SiteInlineIconChip(
+                                        icon = Icons.Rounded.Share,
+                                        contentDescription = "Поделиться",
+                                        active = false,
+                                        containerColor = innerChipBg,
+                                        onClick = {
+                                            RufoxHaptics.tap(view, hapticsEnabled)
+                                            onShareUrl(activeTab.url)
+                                            onDismiss()
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    SiteInlineIconChip(
+                                        icon = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                        contentDescription = if (isBookmarked) "Удалить из закладок" else "В закладки",
+                                        active = isBookmarked,
+                                        containerColor = innerChipBg,
+                                        onClick = {
+                                            RufoxHaptics.confirm(view, hapticsEnabled)
+                                            onToggleBookmark()
+                                        },
+                                        modifier = Modifier.weight(1f)
                                     )
                                 }
                             }
                         }
-                    }
-                }
-            }
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                LibraryCard(
-                    icon = Icons.Rounded.Bookmark,
-                    title = "Закладки",
-                    onClick = {
-                        RufoxHaptics.tap(view, hapticsEnabled)
-                        onDismiss()
-                        onOpenBookmarks()
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-                LibraryCard(
-                    icon = Icons.Rounded.History,
-                    title = "История",
-                    onClick = {
-                        RufoxHaptics.tap(view, hapticsEnabled)
-                        onDismiss()
-                        onOpenHistory()
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-                LibraryCard(
-                    icon = Icons.Rounded.Download,
-                    title = if (activeDownloadCount > 0) "Загрузки ($activeDownloadCount)" else "Загрузки",
-                    customIcon = if (activeDownloadCount > 0) {
-                        {
-                            RufoxAnimatedDownloadIcon(
-                                progress = activeDownloadProgress,
-                                tint = MaterialTheme.colorScheme.primary,
-                                size = 22.dp
+                        if (!isHomeScreen) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                MenuToolIconTile(
+                                    icon = Icons.Rounded.DesktopWindows,
+                                    contentDescription = "Версия ПК",
+                                    active = activeTab?.isDesktopMode == true,
+                                    containerColor = innerCardBg,
+                                    onClick = {
+                                        RufoxHaptics.tap(view, hapticsEnabled)
+                                        onToggleDesktopTab()
+                                        onDismiss()
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                MenuToolIconTile(
+                                    icon = Icons.Rounded.Translate,
+                                    contentDescription = "Перевести",
+                                    active = isPageTranslated,
+                                    containerColor = innerCardBg,
+                                    onClick = {
+                                        RufoxHaptics.tap(view, hapticsEnabled)
+                                        onDismiss()
+                                        onTranslatePage()
+                                    },
+                                    onLongClick = {
+                                        RufoxHaptics.longPress(view, hapticsEnabled)
+                                        onDismiss()
+                                        onLongPressTranslate()
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                MenuToolIconTile(
+                                    icon = Icons.Rounded.Search,
+                                    contentDescription = "Найти на странице",
+                                    active = false,
+                                    containerColor = innerCardBg,
+                                    onClick = {
+                                        RufoxHaptics.tap(view, hapticsEnabled)
+                                        onDismiss()
+                                        onFindInPage()
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            val enabledExts = remember(activeExtensions) { activeExtensions.filter { it.enabled } }
+                            if (enabledExts.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    enabledExts.forEach { extInfo ->
+                                        val badge = extInfo.badgeText?.trim()?.takeIf { it.isNotEmpty() }
+                                        val extInteraction = remember { MutableInteractionSource() }
+                                        Row(
+                                            modifier = Modifier
+                                                .height(44.dp)
+                                                .widthIn(min = 44.dp)
+                                                .rufoxPressScale(extInteraction, pressedScale = 0.94f)
+                                                .clip(CircleShape)
+                                                .background(innerCardBg)
+                                                .semantics {
+                                                    contentDescription = if (badge != null) "${extInfo.name}: $badge" else extInfo.name
+                                                }
+                                                .clickable(interactionSource = extInteraction, indication = null) {
+                                                    RufoxHaptics.tap(view, hapticsEnabled)
+                                                    onDismiss()
+                                                    onOpenExtensionAction(extInfo)
+                                                }
+                                                .padding(horizontal = if (badge != null) 11.dp else 0.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+                                        ) {
+                                            RufoxExtensionIcon(
+                                                extensionId = extInfo.id,
+                                                tabId = activeTab?.id,
+                                                size = 21.dp,
+                                                cornerRadius = 6.dp,
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                            if (badge != null) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(CircleShape)
+                                                        .background(ext.primarySoft)
+                                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        text = badge,
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            LibraryCard(
+                                icon = Icons.Rounded.Bookmark,
+                                title = "Закладки",
+                                containerColor = innerCardBg,
+                                onClick = {
+                                    RufoxHaptics.tap(view, hapticsEnabled)
+                                    onDismiss()
+                                    onOpenBookmarks()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            LibraryCard(
+                                icon = Icons.Rounded.History,
+                                title = "История",
+                                containerColor = innerCardBg,
+                                onClick = {
+                                    RufoxHaptics.tap(view, hapticsEnabled)
+                                    onDismiss()
+                                    onOpenHistory()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            LibraryCard(
+                                icon = Icons.Rounded.Download,
+                                title = if (activeDownloadCount > 0) "Загрузки ($activeDownloadCount)" else "Загрузки",
+                                containerColor = innerCardBg,
+                                customIcon = if (activeDownloadCount > 0) {
+                                    {
+                                        RufoxAnimatedDownloadIcon(
+                                            progress = activeDownloadProgress,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            size = 22.dp
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                                onClick = {
+                                    RufoxHaptics.tap(view, hapticsEnabled)
+                                    onDismiss()
+                                    onOpenDownloads()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        RufoxSegmentedRow(
+                            title = "Настройки",
+                            icon = Icons.Rounded.Settings,
+                            iconTint = MaterialTheme.colorScheme.primary,
+                            iconBackground = ext.primarySoft,
+                            containerColor = innerCardBg,
+                            showChevron = false,
+                            hapticsEnabled = hapticsEnabled,
+                            onClick = {
+                                onDismiss()
+                                onOpenSettings()
+                            }
+                        )
+                    }
+
+                    if (!isHomeScreen && activeTab != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            MenuToolIconTile(
+                                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Назад",
+                                active = false,
+                                enabled = activeTab.canGoBack,
+                                containerColor = innerCardBg,
+                                shape = RoundedCornerShape(
+                                    topStart = 20.dp,
+                                    bottomStart = 20.dp,
+                                    topEnd = 6.dp,
+                                    bottomEnd = 6.dp
+                                ),
+                                onClick = {
+                                    RufoxHaptics.tap(view, hapticsEnabled)
+                                    onDismiss()
+                                    onGoBack()
+                                },
+                                onLongClick = {
+                                    RufoxHaptics.longPress(view, hapticsEnabled)
+                                    onDismiss()
+                                    onLongPressBack()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            MenuToolIconTile(
+                                icon = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = "Вперёд",
+                                active = false,
+                                enabled = activeTab.canGoForward,
+                                containerColor = innerCardBg,
+                                shape = RoundedCornerShape(6.dp),
+                                onClick = {
+                                    RufoxHaptics.tap(view, hapticsEnabled)
+                                    onDismiss()
+                                    onGoForward()
+                                },
+                                onLongClick = {
+                                    RufoxHaptics.longPress(view, hapticsEnabled)
+                                    onDismiss()
+                                    onLongPressForward()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            MenuToolIconTile(
+                                icon = if (activeTab.isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                                contentDescription = if (activeTab.isLoading) "Остановить" else "Обновить",
+                                active = activeTab.isLoading,
+                                containerColor = innerCardBg,
+                                shape = RoundedCornerShape(
+                                    topStart = 6.dp,
+                                    bottomStart = 6.dp,
+                                    topEnd = 20.dp,
+                                    bottomEnd = 20.dp
+                                ),
+                                onClick = {
+                                    RufoxHaptics.tap(view, hapticsEnabled)
+                                    onDismiss()
+                                    onReloadOrStop()
+                                },
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     } else {
-                        null
-                    },
-                    onClick = {
-                        RufoxHaptics.tap(view, hapticsEnabled)
-                        onDismiss()
-                        onOpenDownloads()
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            RufoxSegmentedRow(
-                title = "Настройки",
-                icon = Icons.Rounded.Settings,
-                iconTint = MaterialTheme.colorScheme.primary,
-                iconBackground = ext.primarySoft,
-                showChevron = false,
-                hapticsEnabled = hapticsEnabled,
-                onClick = {
-                    onDismiss()
-                    onOpenSettings()
+                        Box(modifier = Modifier.height(10.dp))
+                    }
                 }
-            )
             }
 
-            if (!isHomeScreen && activeTab != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+            if (useBitmapGlass) {
+                RufoxLiquidGlassSurface(
+                    backdrop = localBackdrop,
+                    shape = RufoxShapes.SheetCompact,
+                    tintColor = glass.modalTint,
+                    fallbackColor = glass.modalFallback,
+                    blurRadius = modalSpec.blurRadius,
+                    refractionHeight = modalSpec.refractionHeight,
+                    dispersion = modalSpec.dispersion,
+                    vibrancy = modalSpec.vibrancy,
+                    specularColor = glass.specularHighlight,
+                    specularAlpha = glass.specularAlpha,
+                    innerGlowColor = glass.innerGlowColor,
+                    innerGlowAlpha = glass.innerGlowAlpha,
+                    shadowElevation = modalSpec.shadowElevation,
+                    redrawSignal = { (activeBitmap?.hashCode() ?: 0) + dragOffsetY.value.roundToInt() },
+                    contentAlignment = Alignment.TopCenter,
+                    modifier = sheetModifier
                 ) {
-                    MenuToolIconTile(
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Назад",
-                        active = false,
-                        enabled = activeTab.canGoBack,
-                        shape = RoundedCornerShape(
-                            topStart = 20.dp,
-                            bottomStart = 20.dp,
-                            topEnd = 6.dp,
-                            bottomEnd = 6.dp
-                        ),
-                        onClick = {
-                            RufoxHaptics.tap(view, hapticsEnabled)
-                            onDismiss()
-                            onGoBack()
-                        },
-                        onLongClick = {
-                            RufoxHaptics.longPress(view, hapticsEnabled)
-                            onDismiss()
-                            onLongPressBack()
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    MenuToolIconTile(
-                        icon = Icons.AutoMirrored.Rounded.ArrowForward,
-                        contentDescription = "Вперёд",
-                        active = false,
-                        enabled = activeTab.canGoForward,
-                        shape = RoundedCornerShape(6.dp),
-                        onClick = {
-                            RufoxHaptics.tap(view, hapticsEnabled)
-                            onDismiss()
-                            onGoForward()
-                        },
-                        onLongClick = {
-                            RufoxHaptics.longPress(view, hapticsEnabled)
-                            onDismiss()
-                            onLongPressForward()
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    MenuToolIconTile(
-                        icon = if (activeTab.isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
-                        contentDescription = if (activeTab.isLoading) "Остановить" else "Обновить",
-                        active = activeTab.isLoading,
-                        shape = RoundedCornerShape(
-                            topStart = 6.dp,
-                            bottomStart = 6.dp,
-                            topEnd = 20.dp,
-                            bottomEnd = 20.dp
-                        ),
-                        onClick = {
-                            RufoxHaptics.tap(view, hapticsEnabled)
-                            onDismiss()
-                            onReloadOrStop()
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
+                    renderSheetBody()
+                }
+            } else {
+                RufoxAdaptiveGlassSurface(
+                    shape = RufoxShapes.SheetCompact,
+                    tintColor = glass.modalTint,
+                    specularColor = glass.specularHighlight,
+                    specularAlpha = glass.specularAlpha,
+                    innerGlowColor = glass.innerGlowColor,
+                    innerGlowAlpha = glass.innerGlowAlpha,
+                    shadowElevation = modalSpec.shadowElevation,
+                    contentAlignment = Alignment.TopCenter,
+                    modifier = sheetModifier
+                ) {
+                    renderSheetBody()
                 }
             }
         }
@@ -587,18 +762,13 @@ fun RufoxContextMenuSheet(
     }
 
     val progress = enterAnim.value
+    val glass = ext.glass
     Box(modifier = Modifier.fillMaxSize()) {
         if (backdropBitmap != null) {
-            val blurMod = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                Modifier.fillMaxSize().blur((16f * progress).dp)
-            } else {
-                Modifier.fillMaxSize()
-            }
-            Image(
+            RufoxBlurredPageBackdrop(
                 bitmap = backdropBitmap,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = blurMod.graphicsLayer { alpha = progress }
+                blurRadius = (16f * progress).dp,
+                alpha = progress
             )
         }
         BoxWithConstraints(
@@ -645,11 +815,14 @@ fun RufoxContextMenuSheet(
                 ) {},
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Surface(
+            RufoxAdaptiveGlassSurface(
                 shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tintColor = glass.popoverTint,
+                specularColor = glass.specularHighlight,
+                specularAlpha = glass.specularAlpha,
+                innerGlowColor = glass.innerGlowColor,
+                innerGlowAlpha = glass.innerGlowAlpha,
                 shadowElevation = 12.dp,
-                tonalElevation = 4.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -728,6 +901,7 @@ fun RufoxContextMenuSheet(
                             contentDescription = if (urlCopied) "Скопировано" else "Копировать адрес",
                             active = false,
                             confirmed = urlCopied,
+                            containerColor = glass.modalInnerCardElevated,
                             onClick = {
                                 RufoxHaptics.confirm(view, hapticsEnabled)
                                 onCopyUrl(primaryUrl)
@@ -739,6 +913,7 @@ fun RufoxContextMenuSheet(
                             icon = Icons.Rounded.Share,
                             contentDescription = "Поделиться",
                             active = false,
+                            containerColor = glass.modalInnerCardElevated,
                             onClick = {
                                 RufoxHaptics.tap(view, hapticsEnabled)
                                 onShareUrl(primaryUrl)
@@ -752,6 +927,7 @@ fun RufoxContextMenuSheet(
                                 icon = Icons.Rounded.Download,
                                 contentDescription = "Скачать",
                                 active = false,
+                                containerColor = glass.modalInnerCardElevated,
                                 onClick = {
                                     RufoxHaptics.confirm(view, hapticsEnabled)
                                     onDownloadUrl(downloadTarget)
@@ -765,11 +941,14 @@ fun RufoxContextMenuSheet(
             }
 
             if (rows.isNotEmpty()) {
-                Surface(
+                RufoxAdaptiveGlassSurface(
                     shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    tintColor = glass.popoverTint,
+                    specularColor = glass.specularHighlight,
+                    specularAlpha = glass.specularAlpha,
+                    innerGlowColor = glass.innerGlowColor,
+                    innerGlowAlpha = glass.innerGlowAlpha,
                     shadowElevation = 12.dp,
-                    tonalElevation = 4.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -1286,6 +1465,7 @@ private fun SiteInlineIconChip(
     active: Boolean,
     enabled: Boolean = true,
     confirmed: Boolean = false,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -1296,7 +1476,7 @@ private fun SiteInlineIconChip(
         targetValue = when {
             confirmed -> ext.okSoft
             active && enabled -> ext.primarySoft
-            else -> MaterialTheme.colorScheme.surfaceContainerLow
+            else -> containerColor
         },
         animationSpec = tween(durationMillis = 220, easing = RufoxMotion.emphasizedDecelerate),
         label = "siteChipBg"
@@ -1372,6 +1552,7 @@ private fun MenuToolIconTile(
     contentDescription: String,
     active: Boolean,
     enabled: Boolean = true,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
     shape: RoundedCornerShape = RufoxShapes.Tile,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
@@ -1398,7 +1579,7 @@ private fun MenuToolIconTile(
             .height(52.dp)
             .then(if (enabled) Modifier.rufoxPressScale(interactionSource, pressedScale = 0.95f) else Modifier)
             .clip(shape)
-            .background(if (active) ext.primarySoft else MaterialTheme.colorScheme.surfaceContainer)
+            .background(if (active) ext.primarySoft else containerColor)
             .then(clickMod),
         contentAlignment = Alignment.Center
     ) {
@@ -1419,6 +1600,7 @@ private fun MenuToolIconTile(
 private fun LibraryCard(
     icon: ImageVector,
     title: String,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
     customIcon: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -1429,7 +1611,7 @@ private fun LibraryCard(
             .height(64.dp)
             .rufoxPressScale(interactionSource, pressedScale = 0.95f)
             .clip(RufoxShapes.Tile)
-            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .background(containerColor)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

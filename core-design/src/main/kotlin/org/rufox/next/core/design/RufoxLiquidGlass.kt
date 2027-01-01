@@ -7,10 +7,34 @@ import android.graphics.Shader
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CornerBasedShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -24,8 +48,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -34,6 +60,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
@@ -41,11 +68,52 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import org.rufox.next.core.model.RufoxContainer
 
 enum class RufoxLiquidGlassTier {
     FULL_AGSL,
     FROSTED_BLUR,
     TONAL_FALLBACK
+}
+
+enum class RufoxGlassRole {
+    FLOATING_BAR,
+    POPOVER,
+    MODAL_SHEET
+}
+
+@Immutable
+data class RufoxGlassSpec(
+    val blurRadius: Dp,
+    val refractionHeight: Dp,
+    val dispersion: Dp,
+    val vibrancy: Float,
+    val shadowElevation: Dp
+)
+
+fun RufoxGlassRole.spec(): RufoxGlassSpec = when (this) {
+    RufoxGlassRole.FLOATING_BAR -> RufoxGlassSpec(
+        blurRadius = 18.dp,
+        refractionHeight = 16.dp,
+        dispersion = 1.8.dp,
+        vibrancy = 1.24f,
+        shadowElevation = 10.dp
+    )
+    RufoxGlassRole.POPOVER -> RufoxGlassSpec(
+        blurRadius = 20.dp,
+        refractionHeight = 12.dp,
+        dispersion = 1.2.dp,
+        vibrancy = 1.20f,
+        shadowElevation = 12.dp
+    )
+    RufoxGlassRole.MODAL_SHEET -> RufoxGlassSpec(
+        blurRadius = 24.dp,
+        refractionHeight = 14.dp,
+        dispersion = 1.2.dp,
+        vibrancy = 1.18f,
+        shadowElevation = 14.dp
+    )
 }
 
 @Stable
@@ -75,6 +143,11 @@ private class GlassEffectCache {
     var bl: Float = -1f
     var tier: RufoxLiquidGlassTier? = null
     var shader: Any? = null
+    var cachedEffect: RenderEffect? = null
+}
+
+private class BackdropBlurCache {
+    var blurPx: Float = -1f
     var cachedEffect: RenderEffect? = null
 }
 
@@ -286,6 +359,7 @@ fun RufoxLiquidGlassSurface(
     refractionHeight: Dp = 18.dp,
     dispersion: Dp = 2.2.dp,
     vibrancy: Float = 1.24f,
+    specularColor: Color = Color.White,
     specularAlpha: Float = 0.36f,
     innerGlowColor: Color = Color.White,
     innerGlowAlpha: Float = 0.12f,
@@ -362,10 +436,10 @@ fun RufoxLiquidGlassSurface(
                         drawOutline(
                             outline = outline,
                             brush = Brush.linearGradient(
-                                0f to Color.White.copy(alpha = specularAlpha),
-                                0.42f to Color.White.copy(alpha = specularAlpha * 0.16f),
-                                0.78f to Color.White.copy(alpha = specularAlpha * 0.10f),
-                                1f to Color.White.copy(alpha = specularAlpha * 0.44f),
+                                0f to specularColor.copy(alpha = specularAlpha),
+                                0.42f to specularColor.copy(alpha = specularAlpha * 0.16f),
+                                0.78f to specularColor.copy(alpha = specularAlpha * 0.10f),
+                                1f to specularColor.copy(alpha = specularAlpha * 0.44f),
                                 start = Offset.Zero,
                                 end = Offset(size.width, size.height)
                             ),
@@ -375,5 +449,319 @@ fun RufoxLiquidGlassSurface(
                 }
         )
         content()
+    }
+}
+
+@Composable
+fun RufoxAdaptiveGlassSurface(
+    shape: Shape,
+    tintColor: Color,
+    modifier: Modifier = Modifier,
+    specularColor: Color = LocalRufoxColors.current.glass.specularHighlight,
+    specularAlpha: Float = LocalRufoxColors.current.glass.specularAlpha,
+    innerGlowColor: Color = LocalRufoxColors.current.glass.innerGlowColor,
+    innerGlowAlpha: Float = LocalRufoxColors.current.glass.innerGlowAlpha,
+    shadowElevation: Dp = 10.dp,
+    contentAlignment: Alignment = Alignment.Center,
+    content: @Composable BoxScope.() -> Unit
+) {
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                this.shape = shape
+                this.clip = true
+                this.shadowElevation = shadowElevation.toPx()
+            }
+            .drawBehind {
+                drawRect(tintColor)
+                if (innerGlowAlpha > 0.005f) {
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0f to innerGlowColor.copy(alpha = innerGlowAlpha),
+                            0.48f to Color.Transparent,
+                            1f to innerGlowColor.copy(alpha = innerGlowAlpha * 0.36f)
+                        )
+                    )
+                }
+                if (specularAlpha > 0.005f) {
+                    val strokePx = 1.2.dp.toPx()
+                    val outline = shape.createOutline(size, layoutDirection, this)
+                    drawOutline(
+                        outline = outline,
+                        brush = Brush.linearGradient(
+                            0f to specularColor.copy(alpha = specularAlpha),
+                            0.40f to specularColor.copy(alpha = specularAlpha * 0.16f),
+                            0.78f to specularColor.copy(alpha = specularAlpha * 0.12f),
+                            1f to specularColor.copy(alpha = specularAlpha * 0.42f),
+                            start = Offset.Zero,
+                            end = Offset(size.width, size.height)
+                        ),
+                        style = Stroke(width = strokePx)
+                    )
+                }
+            },
+        contentAlignment = contentAlignment,
+        content = content
+    )
+}
+
+@Composable
+fun RufoxBlurredPageBackdrop(
+    bitmap: ImageBitmap,
+    modifier: Modifier = Modifier,
+    blurRadius: Dp = 18.dp,
+    alpha: Float = 1f
+) {
+    val blurCache = remember { BackdropBlurCache() }
+    val clampedAlpha = alpha.coerceIn(0f, 1f)
+    Image(
+        bitmap = bitmap,
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                this.alpha = clampedAlpha
+                val blurPx = blurRadius.toPx().coerceAtLeast(0f)
+                renderEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurPx >= 0.5f) {
+                    val rounded = (blurPx * 2f).toInt() / 2f
+                    if (blurCache.blurPx != rounded) {
+                        blurCache.blurPx = rounded
+                        blurCache.cachedEffect = runCatching {
+                            AndroidRenderEffect.createBlurEffect(
+                                rounded,
+                                rounded,
+                                Shader.TileMode.CLAMP
+                            ).asComposeRenderEffect()
+                        }.getOrNull()
+                    }
+                    blurCache.cachedEffect
+                } else {
+                    null
+                }
+            }
+    )
+}
+
+fun Modifier.rufoxBlurLayer(blurRadius: Dp): Modifier = graphicsLayer {
+    val blurPx = blurRadius.toPx().coerceAtLeast(0f)
+    renderEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurPx >= 0.5f) {
+        runCatching {
+            AndroidRenderEffect.createBlurEffect(
+                blurPx,
+                blurPx,
+                Shader.TileMode.CLAMP
+            ).asComposeRenderEffect()
+        }.getOrNull()
+    } else {
+        null
+    }
+}
+
+@Composable
+fun RufoxNewTabGlassPopover(
+    visible: Boolean,
+    containers: List<RufoxContainer>,
+    hapticsEnabled: Boolean,
+    backdrop: RufoxLiquidBackdropState? = null,
+    backdropBitmap: ImageBitmap? = null,
+    redrawSignal: () -> Int = { 0 },
+    containersOnly: Boolean = false,
+    canCloseCurrent: Boolean = false,
+    alignment: Alignment = Alignment.BottomEnd,
+    endPadding: Dp = 14.dp,
+    bottomPadding: Dp = 78.dp,
+    transformOrigin: TransformOrigin = TransformOrigin(0.75f, 1f),
+    renderScrim: Boolean = true,
+    onNewNormalTab: () -> Unit,
+    onNewPrivateTab: () -> Unit,
+    onNewContainerTab: (String) -> Unit,
+    onCloseCurrentTab: () -> Unit = {},
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ext = LocalRufoxColors.current
+    val glass = ext.glass
+    val spec = remember { RufoxGlassRole.POPOVER.spec() }
+    val popoverShape = remember { RoundedCornerShape(24.dp) }
+    val localBackdrop = rememberRufoxLiquidBackdropState()
+    var cachedBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+
+    if (visible && backdropBitmap != null) {
+        cachedBitmap = backdropBitmap
+    }
+    LaunchedEffect(visible) {
+        if (!visible && cachedBitmap != null) {
+            delay(220L)
+            cachedBitmap = null
+        }
+    }
+
+    val activeBitmap = if (visible) (backdropBitmap ?: cachedBitmap) else cachedBitmap
+    val useLocalBitmapGlass = backdrop == null && activeBitmap != null
+
+    val renderMenuItems: @Composable () -> Unit = {
+        Column(
+            modifier = Modifier
+                .widthIn(min = 182.dp, max = 224.dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {}
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            if (!containersOnly) {
+                RufoxFloatingMenuRow(
+                    title = "Обычная",
+                    leadingContent = {
+                        RufoxNewTabSquareIcon(
+                            tint = MaterialTheme.colorScheme.primary,
+                            size = 20.dp
+                        )
+                    },
+                    hapticsEnabled = hapticsEnabled,
+                    onClick = onNewNormalTab
+                )
+                RufoxFloatingMenuRow(
+                    title = "Инкогнито",
+                    icon = RufoxIcons.IncognitoMask,
+                    iconTint = MaterialTheme.colorScheme.onSurface,
+                    hapticsEnabled = hapticsEnabled,
+                    onClick = onNewPrivateTab
+                )
+                if (containers.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                            .height(0.8.dp)
+                            .background(glass.seamColor)
+                    )
+                }
+            }
+            containers.forEach { container ->
+                val tint = Color(container.colorArgb)
+                RufoxFloatingMenuRow(
+                    title = container.name,
+                    icon = RufoxIcons.containerIcon(container.iconKey),
+                    iconTint = tint,
+                    hapticsEnabled = hapticsEnabled,
+                    onClick = { onNewContainerTab(container.id) }
+                )
+            }
+            if (canCloseCurrent) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .height(0.8.dp)
+                        .background(glass.seamColor)
+                )
+                RufoxFloatingMenuRow(
+                    title = "Закрыть вкладку",
+                    icon = Icons.Rounded.DeleteOutline,
+                    danger = true,
+                    hapticsEnabled = hapticsEnabled,
+                    onClick = onCloseCurrentTab
+                )
+            }
+        }
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        if (renderScrim) {
+            AnimatedVisibility(
+                visible = visible,
+                enter = fadeIn(RufoxMotion.effectsSpec(150)),
+                exit = fadeOut(RufoxMotion.effectsSpec(115)),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                val scrimLayerMod = if (useLocalBitmapGlass) {
+                    Modifier
+                        .fillMaxSize()
+                        .rufoxLiquidBackdropSource(localBackdrop)
+                } else {
+                    Modifier.fillMaxSize()
+                }
+                Box(
+                    modifier = scrimLayerMod.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss
+                    )
+                ) {
+                    if (activeBitmap != null) {
+                        RufoxBlurredPageBackdrop(
+                            bitmap = activeBitmap,
+                            blurRadius = 18.dp,
+                            alpha = 1f
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(ext.scrim.copy(alpha = if (activeBitmap != null) 0.44f else 0.48f))
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(RufoxMotion.effectsSpec(145)) + scaleIn(
+                animationSpec = RufoxMotion.fastSpatialSpec(),
+                initialScale = 0.88f,
+                transformOrigin = transformOrigin
+            ),
+            exit = fadeOut(RufoxMotion.effectsSpec(105)) + scaleOut(
+                animationSpec = RufoxMotion.effectsSpec(110),
+                targetScale = 0.92f,
+                transformOrigin = transformOrigin
+            ),
+            modifier = Modifier
+                .align(alignment)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(end = endPadding, bottom = bottomPadding)
+        ) {
+            val effectiveBackdrop = when {
+                backdrop != null -> backdrop
+                useLocalBitmapGlass -> localBackdrop
+                else -> null
+            }
+            if (effectiveBackdrop != null) {
+                RufoxLiquidGlassSurface(
+                    backdrop = effectiveBackdrop,
+                    shape = popoverShape,
+                    tintColor = glass.popoverTint,
+                    fallbackColor = glass.popoverFallback,
+                    blurRadius = spec.blurRadius,
+                    refractionHeight = spec.refractionHeight,
+                    dispersion = spec.dispersion,
+                    vibrancy = spec.vibrancy,
+                    specularColor = glass.specularHighlight,
+                    specularAlpha = glass.specularAlpha,
+                    innerGlowColor = glass.innerGlowColor,
+                    innerGlowAlpha = glass.innerGlowAlpha,
+                    shadowElevation = spec.shadowElevation,
+                    redrawSignal = { redrawSignal() + (activeBitmap?.hashCode() ?: 0) }
+                ) {
+                    renderMenuItems()
+                }
+            } else {
+                RufoxAdaptiveGlassSurface(
+                    shape = popoverShape,
+                    tintColor = glass.popoverTint,
+                    specularColor = glass.specularHighlight,
+                    specularAlpha = glass.specularAlpha,
+                    innerGlowColor = glass.innerGlowColor,
+                    innerGlowAlpha = glass.innerGlowAlpha,
+                    shadowElevation = spec.shadowElevation
+                ) {
+                    renderMenuItems()
+                }
+            }
+        }
     }
 }

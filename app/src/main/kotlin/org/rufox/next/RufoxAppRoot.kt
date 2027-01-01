@@ -6,7 +6,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.provider.OpenableColumns
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.BackEventCompat
@@ -16,7 +15,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -57,7 +55,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.RadioButtonChecked
@@ -84,7 +81,6 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
@@ -93,6 +89,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -121,6 +118,7 @@ import org.rufox.next.core.design.RufoxFloatingMenuRow
 import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.design.RufoxIcons
 import org.rufox.next.core.design.RufoxMotion
+import org.rufox.next.core.design.RufoxNewTabGlassPopover
 import org.rufox.next.core.design.RufoxPillButton
 import org.rufox.next.core.design.RufoxSegmentedGroup
 import org.rufox.next.core.design.RufoxSegmentedRow
@@ -1265,15 +1263,18 @@ fun RufoxAppRoot(
         isIncognito = effectivePrivate
     ) {
         val geckoCaptureHandle = remember { RufoxGeckoCaptureHandle() }
-        var contextBackdrop by remember { mutableStateOf<ImageBitmap?>(null) }
+        var modalBackdropBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+        val needsBrowserModalBackdrop = !isInPipMode &&
+            currentRoute == AppRoute.Browser &&
+            (menuOpen || activeGroupMenuOpen || tabButtonMenuCanClose != null || contextMenuData != null)
 
-        LaunchedEffect(contextMenuData) {
-            if (contextMenuData != null) {
+        LaunchedEffect(needsBrowserModalBackdrop) {
+            if (needsBrowserModalBackdrop) {
                 geckoCaptureHandle.capturePixels { bmp ->
-                    contextBackdrop = bmp?.asImageBitmap()
+                    modalBackdropBitmap = bmp?.asImageBitmap()
                 }
             } else {
-                contextBackdrop = null
+                modalBackdropBitmap = null
             }
         }
 
@@ -1289,19 +1290,10 @@ fun RufoxAppRoot(
             }
         }
 
-        val contextMenuBlurDp by animateDpAsState(
-            targetValue = if (contextMenuData != null && !isInPipMode) 14.dp else 0.dp,
-            animationSpec = RufoxMotion.effectsSpec(160),
-            label = "contextMenuBgBlur"
-        )
-        val rootBlurModifier = if (contextMenuBlurDp > 0.5.dp && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).blur(contextMenuBlurDp)
-        } else {
-            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
-        }
-
         Box(
-            modifier = rootBlurModifier
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.surface)
         ) {
             val shouldMountBrowser = activeTab != null &&
                 (currentRoute == AppRoute.Browser || browserShownOnce || engineState.isInFullscreen)
@@ -1331,6 +1323,7 @@ fun RufoxAppRoot(
                     activeDownloadCount = activeDownloadCount,
                     activeDownloadProgress = activeDownloadProgress,
                     hapticsEnabled = stored.settings.hapticsEnabled,
+                    newTabMenuOpen = tabButtonMenuCanClose == false && currentRoute == AppRoute.Browser,
                     isFullscreen = engineState.isInFullscreen,
                     isInPipMode = isInPipMode,
                     captureHandle = geckoCaptureHandle,
@@ -2518,6 +2511,7 @@ fun RufoxAppRoot(
                 groupTabs = engineState.activeGroupTabs,
                 activeTabId = activeTab?.id,
                 hapticsEnabled = stored.settings.hapticsEnabled,
+                backdropBitmap = modalBackdropBitmap,
                 onDismiss = { activeGroupMenuOpen = false },
                 onSelectTab = { tid ->
                     activeGroupMenuOpen = false
@@ -2664,108 +2658,108 @@ fun RufoxAppRoot(
             }
         }
 
-        if (menuOpen && !isInPipMode) {
-            val isBookmarked = activeTab != null && stored.bookmarks.any { it.url == activeTab.url }
-            RufoxMenuBottomSheet(
-                activeTab = activeTab,
-                isHomeScreen = currentRoute == AppRoute.Home,
-                isBookmarked = isBookmarked,
-                isPageTranslated = isPageTranslated,
-                activeExtensions = installedExtensions,
-                activeDownloadCount = activeDownloadCount,
-                activeDownloadProgress = activeDownloadProgress,
-                hapticsEnabled = stored.settings.hapticsEnabled,
-                onDismiss = { menuOpen = false },
-                onGoBack = {
-                    if (!tabController.goBack()) {
-                        navigateBack()
+        val isBookmarked = activeTab != null && stored.bookmarks.any { it.url == activeTab.url }
+        RufoxMenuBottomSheet(
+            visible = menuOpen && !isInPipMode,
+            activeTab = activeTab,
+            isHomeScreen = currentRoute == AppRoute.Home,
+            isBookmarked = isBookmarked,
+            isPageTranslated = isPageTranslated,
+            activeExtensions = installedExtensions,
+            activeDownloadCount = activeDownloadCount,
+            activeDownloadProgress = activeDownloadProgress,
+            hapticsEnabled = stored.settings.hapticsEnabled,
+            backdropBitmap = if (currentRoute == AppRoute.Browser) modalBackdropBitmap else null,
+            onDismiss = { menuOpen = false },
+            onGoBack = {
+                if (!tabController.goBack()) {
+                    navigateBack()
+                }
+            },
+            onLongPressBack = {
+                if (activeTab?.canGoBack == true) {
+                    historySheetForward = false
+                }
+            },
+            onGoForward = { tabController.goForward() },
+            onLongPressForward = {
+                if (activeTab?.canGoForward == true) {
+                    historySheetForward = true
+                }
+            },
+            onReloadOrStop = { tabController.reloadOrStop() },
+            onCopyUrl = { copyToClipboard(it) },
+            onShareUrl = { shareText(it) },
+            onToggleBookmark = {
+                val tab = activeTab ?: return@RufoxMenuBottomSheet
+                scope.launch {
+                    val existed = stored.bookmarks.any { it.url == tab.url }
+                    repository.updateBookmarks { list ->
+                        if (list.any { it.url == tab.url }) {
+                            list.filterNot { it.url == tab.url }
+                        } else {
+                            listOf(
+                                RufoxBookmark(
+                                    id = UUID.randomUUID().toString(),
+                                    title = tab.title,
+                                    url = tab.url,
+                                    createdAt = System.currentTimeMillis()
+                                )
+                            ) + list
+                        }
                     }
-                },
-                onLongPressBack = {
-                    if (activeTab?.canGoBack == true) {
-                        historySheetForward = false
-                    }
-                },
-                onGoForward = { tabController.goForward() },
-                onLongPressForward = {
-                    if (activeTab?.canGoForward == true) {
-                        historySheetForward = true
-                    }
-                },
-                onReloadOrStop = { tabController.reloadOrStop() },
-                onCopyUrl = { copyToClipboard(it) },
-                onShareUrl = { shareText(it) },
-                onToggleBookmark = {
-                    val tab = activeTab ?: return@RufoxMenuBottomSheet
-                    scope.launch {
-                        val existed = stored.bookmarks.any { it.url == tab.url }
-                        repository.updateBookmarks { list ->
-                            if (list.any { it.url == tab.url }) {
-                                list.filterNot { it.url == tab.url }
-                            } else {
-                                listOf(
-                                    RufoxBookmark(
+                    if (stored.settings.syncHomeWithBookmarks) {
+                        repository.updateHome(
+                            transformFolders = { it },
+                            transformShortcuts = { list ->
+                                if (existed) {
+                                    list.filterNot { it.url == tab.url }
+                                } else if (list.none { it.url == tab.url }) {
+                                    val color = RufoxDefaults.groupPalette[list.size % RufoxDefaults.groupPalette.size]
+                                    list + HomeShortcut(
                                         id = UUID.randomUUID().toString(),
                                         title = tab.title,
                                         url = tab.url,
-                                        createdAt = System.currentTimeMillis()
+                                        badgeText = tab.title.trim().take(2).uppercase(),
+                                        colorArgb = color
                                     )
-                                ) + list
-                            }
-                        }
-                        if (stored.settings.syncHomeWithBookmarks) {
-                            repository.updateHome(
-                                transformFolders = { it },
-                                transformShortcuts = { list ->
-                                    if (existed) {
-                                        list.filterNot { it.url == tab.url }
-                                    } else if (list.none { it.url == tab.url }) {
-                                        val color = RufoxDefaults.groupPalette[list.size % RufoxDefaults.groupPalette.size]
-                                        list + HomeShortcut(
-                                            id = UUID.randomUUID().toString(),
-                                            title = tab.title,
-                                            url = tab.url,
-                                            badgeText = tab.title.trim().take(2).uppercase(),
-                                            colorArgb = color
-                                        )
-                                    } else {
-                                        list
-                                    }
+                                } else {
+                                    list
                                 }
-                            )
-                        }
+                            }
+                        )
                     }
-                },
-                onToggleDesktopTab = { tabController.toggleDesktopModeForActiveTab() },
-                onTranslatePage = {
-                    dismissedTranslationBannerKey = null
-                    tabController.toggleOrTranslateActiveTab(stored.settings.translator)
-                },
-                onLongPressTranslate = { translateSheetOpen = true },
-                onFindInPage = {
-                    if (currentRoute != AppRoute.Browser && activeTab != null) {
-                        navigate(AppRoute.Browser)
+                }
+            },
+            onToggleDesktopTab = { tabController.toggleDesktopModeForActiveTab() },
+            onTranslatePage = {
+                dismissedTranslationBannerKey = null
+                tabController.toggleOrTranslateActiveTab(stored.settings.translator)
+            },
+            onLongPressTranslate = { translateSheetOpen = true },
+            onFindInPage = {
+                if (currentRoute != AppRoute.Browser && activeTab != null) {
+                    navigate(AppRoute.Browser)
+                }
+                findBarOpen = true
+            },
+            onOpenBookmarks = { navigate(AppRoute.Settings(SettingsDestination.BOOKMARKS)) },
+            onOpenHistory = { navigate(AppRoute.Settings(SettingsDestination.HISTORY)) },
+            onOpenDownloads = { navigate(AppRoute.Settings(SettingsDestination.DOWNLOADS_LIST)) },
+            onOpenExtensionAction = { extInfo ->
+                val triggered = RufoxWebExtensionManager.triggerExtensionAction(extInfo.id, engineState.activeTabId)
+                if (!triggered) {
+                    val optUrl = extInfo.optionsPageUrl
+                    if (!optUrl.isNullOrBlank()) {
+                        openUrlInContext(optUrl, isPrivate = false, contextId = null, allowExtensionUrl = true)
+                    } else {
+                        selectedExtensionId = extInfo.id
+                        navigate(AppRoute.Settings(SettingsDestination.EXTENSION_DETAIL))
                     }
-                    findBarOpen = true
-                },
-                onOpenBookmarks = { navigate(AppRoute.Settings(SettingsDestination.BOOKMARKS)) },
-                onOpenHistory = { navigate(AppRoute.Settings(SettingsDestination.HISTORY)) },
-                onOpenDownloads = { navigate(AppRoute.Settings(SettingsDestination.DOWNLOADS_LIST)) },
-                onOpenExtensionAction = { extInfo ->
-                    val triggered = RufoxWebExtensionManager.triggerExtensionAction(extInfo.id, engineState.activeTabId)
-                    if (!triggered) {
-                        val optUrl = extInfo.optionsPageUrl
-                        if (!optUrl.isNullOrBlank()) {
-                            openUrlInContext(optUrl, isPrivate = false, contextId = null, allowExtensionUrl = true)
-                        } else {
-                            selectedExtensionId = extInfo.id
-                            navigate(AppRoute.Settings(SettingsDestination.EXTENSION_DETAIL))
-                        }
-                    }
-                },
-                onOpenSettings = { navigate(AppRoute.Settings(SettingsDestination.HUB)) }
-            )
-        }
+                }
+            },
+            onOpenSettings = { navigate(AppRoute.Settings(SettingsDestination.HUB)) }
+        )
 
         if (siteInfoOpen && activeTab != null && !isInPipMode) {
             val trackingLabel = when (stored.settings.trackingLevel) {
@@ -2856,7 +2850,7 @@ fun RufoxAppRoot(
             RufoxContextMenuSheet(
                 data = contextMenuData,
                 hapticsEnabled = stored.settings.hapticsEnabled,
-                backdropBitmap = contextBackdrop,
+                backdropBitmap = modalBackdropBitmap,
                 onDismiss = onClearContextMenu,
                 onOpenNewTab = { url ->
                     val isPriv = activeTab?.isPrivate ?: false
@@ -3518,18 +3512,27 @@ fun RufoxAppRoot(
             onDismiss = { addressMenuFromBrowser = null }
         )
 
-        val tabCounts = remember(engineState.tabs, stored.containers) {
-            stored.containers.associate { c ->
-                c.id to engineState.tabs.count { !it.isPrivate && it.contextId == c.id }
-            }
+        var cachedBrowserPlusAnchor by remember { mutableStateOf(false) }
+        var cachedCanCloseCurrent by remember { mutableStateOf(false) }
+        if (tabButtonMenuCanClose != null) {
+            cachedBrowserPlusAnchor = currentRoute == AppRoute.Browser && tabButtonMenuCanClose == false
+            cachedCanCloseCurrent = tabButtonMenuCanClose == true && activeTab != null
         }
-        TabButtonLongPressSheet(
-            visible = tabButtonMenuCanClose != null,
-            canCloseCurrent = tabButtonMenuCanClose == true && activeTab != null,
-            normalTabCount = engineState.normalTabCount,
+        val newTabMenuBottomPad = if (currentRoute == AppRoute.Browser && engineState.activeTabGroup != null) {
+            122.dp
+        } else {
+            72.dp
+        }
+        RufoxNewTabGlassPopover(
+            visible = tabButtonMenuCanClose != null && !isInPipMode,
             containers = stored.containers,
-            tabsCountByContainer = tabCounts,
             hapticsEnabled = stored.settings.hapticsEnabled,
+            backdropBitmap = if (currentRoute == AppRoute.Browser) modalBackdropBitmap else null,
+            canCloseCurrent = cachedCanCloseCurrent,
+            alignment = Alignment.BottomEnd,
+            endPadding = if (cachedBrowserPlusAnchor) 28.dp else 14.dp,
+            bottomPadding = newTabMenuBottomPad,
+            transformOrigin = if (cachedBrowserPlusAnchor) TransformOrigin(0.55f, 1f) else TransformOrigin(0.85f, 1f),
             onNewNormalTab = {
                 tabButtonMenuCanClose = null
                 homeIsPrivate = false
@@ -3822,74 +3825,6 @@ private fun AddressBarLongPressSheet(
                 icon = item.icon,
                 hapticsEnabled = hapticsEnabled,
                 onClick = item.onClick
-            )
-        }
-    }
-}
-
-@Composable
-private fun TabButtonLongPressSheet(
-    visible: Boolean,
-    canCloseCurrent: Boolean,
-    normalTabCount: Int,
-    containers: List<RufoxContainer>,
-    tabsCountByContainer: Map<String, Int>,
-    hapticsEnabled: Boolean,
-    onNewNormalTab: () -> Unit,
-    onNewPrivateTab: () -> Unit,
-    onNewContainerTab: (String) -> Unit,
-    onCloseCurrentTab: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    RufoxFloatingMenuOverlay(
-        visible = visible,
-        alignment = Alignment.BottomEnd,
-        bottomPadding = 76.dp,
-        onDismiss = onDismiss
-    ) {
-        Text(
-            text = if (canCloseCurrent) "Вкладки" else "Новая вкладка",
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-        )
-        RufoxFloatingMenuRow(
-            title = "Новая обычная вкладка",
-            leadingContent = {
-                RufoxTabCountIcon(
-                    count = normalTabCount,
-                    tint = MaterialTheme.colorScheme.primary,
-                    size = 18.dp
-                )
-            },
-            hapticsEnabled = hapticsEnabled,
-            onClick = onNewNormalTab
-        )
-        RufoxFloatingMenuRow(
-            title = "Новая вкладка Инкогнито",
-            icon = RufoxIcons.IncognitoMask,
-            hapticsEnabled = hapticsEnabled,
-            onClick = onNewPrivateTab
-        )
-        containers.forEach { container ->
-            val c = Color(container.colorArgb)
-            val count = tabsCountByContainer[container.id] ?: 0
-            RufoxFloatingMenuRow(
-                title = container.name,
-                subtitle = if (count > 0) "Открыто: $count" else null,
-                icon = RufoxIcons.containerIcon(container.iconKey),
-                iconTint = c,
-                hapticsEnabled = hapticsEnabled,
-                onClick = { onNewContainerTab(container.id) }
-            )
-        }
-        if (canCloseCurrent) {
-            RufoxFloatingMenuRow(
-                title = "Закрыть текущую вкладку",
-                icon = Icons.Rounded.DeleteOutline,
-                danger = true,
-                hapticsEnabled = hapticsEnabled,
-                onClick = onCloseCurrentTab
             )
         }
     }

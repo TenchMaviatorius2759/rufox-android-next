@@ -6,6 +6,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -30,6 +31,7 @@ import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -110,13 +112,13 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
@@ -133,16 +135,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.rufox.next.core.design.LocalRufoxColors
+import org.rufox.next.core.design.RufoxAdaptiveGlassSurface
+import org.rufox.next.core.design.RufoxBlurredPageBackdrop
 import org.rufox.next.core.design.RufoxFaviconIcon
 import org.rufox.next.core.design.RufoxFloatingMenuOverlay
 import org.rufox.next.core.design.RufoxFloatingMenuRow
+import org.rufox.next.core.design.RufoxGlassRole
 import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.design.RufoxIcons
 import org.rufox.next.core.design.RufoxLiquidBackdropState
 import org.rufox.next.core.design.RufoxLiquidGlassSurface
 import org.rufox.next.core.design.RufoxMotion
+import org.rufox.next.core.design.RufoxNewTabGlassPopover
 import org.rufox.next.core.design.RufoxPillButton
 import org.rufox.next.core.design.RufoxSegmentedRow
 import org.rufox.next.core.design.RufoxShapes
@@ -151,6 +158,7 @@ import org.rufox.next.core.design.RufoxTabThumbnailCache
 import org.rufox.next.core.design.rememberRufoxLiquidBackdropState
 import org.rufox.next.core.design.rufoxLiquidBackdropSource
 import org.rufox.next.core.design.rufoxPressScale
+import org.rufox.next.core.design.spec
 import org.rufox.next.core.model.ClosedTabSnapshot
 import org.rufox.next.core.model.RufoxContainer
 import org.rufox.next.core.model.RufoxDefaults
@@ -221,7 +229,7 @@ fun TabsScreen(
     val liquidBackdrop = rememberRufoxLiquidBackdropState()
     val activeGridRef = remember { ActiveGridStateRef() }
     val thumbRev by RufoxTabThumbnailCache.revision.collectAsState()
-    val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.45f
+    val navBottomDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     var openedGroupId by remember { mutableStateOf<String?>(null) }
     var menuGroup by remember { mutableStateOf<RufoxTabGroup?>(null) }
@@ -383,10 +391,21 @@ fun TabsScreen(
             }
         }
 
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(navBottomDp + 76.dp)
+                .zIndex(14f)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {}
+        )
+
         if (gridSelectionMode) {
             TabsSelectionGlassDock(
                 backdrop = liquidBackdrop,
-                isDarkSurface = isDarkSurface,
                 selectedCount = selectedGridTabIds.size,
                 totalCount = activePageTabs.size,
                 canGroup = selectedGridTabIds.size >= 2,
@@ -425,9 +444,9 @@ fun TabsScreen(
                     .zIndex(15f)
             )
         } else {
+            val addMenuOpen = showContainerPicker || showModePicker
             TabsBottomGlassSwitcher(
                 backdrop = liquidBackdrop,
-                isDarkSurface = isDarkSurface,
                 activePage = activePage,
                 normalCount = normalTabs.size,
                 incognitoCount = incognitoTabs.size,
@@ -443,7 +462,7 @@ fun TabsScreen(
             )
 
             AnimatedVisibility(
-                visible = overflowMenuOpen,
+                visible = overflowMenuOpen || addMenuOpen,
                 enter = fadeIn(RufoxMotion.effectsSpec(150)),
                 exit = fadeOut(RufoxMotion.effectsSpec(120)),
                 modifier = Modifier
@@ -457,17 +476,25 @@ fun TabsScreen(
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
-                        ) { overflowMenuOpen = false }
+                        ) {
+                            overflowMenuOpen = false
+                            showContainerPicker = false
+                            showModePicker = false
+                        }
                 )
             }
 
             TabsSplitGlassFab(
                 backdrop = liquidBackdrop,
-                isDarkSurface = isDarkSurface,
                 menuExpanded = overflowMenuOpen,
+                addMenuExpanded = addMenuOpen,
                 hapticsEnabled = hapticsEnabled,
                 redrawSignal = glassRedrawSignal,
-                onToggleMenu = { overflowMenuOpen = !overflowMenuOpen },
+                onToggleMenu = {
+                    showContainerPicker = false
+                    showModePicker = false
+                    overflowMenuOpen = !overflowMenuOpen
+                },
                 onCreateNewTab = {
                     overflowMenuOpen = false
                     when (activePage) {
@@ -484,6 +511,7 @@ fun TabsScreen(
                 },
                 onLongPressNewTab = {
                     overflowMenuOpen = false
+                    showContainerPicker = false
                     showModePicker = true
                 },
                 modifier = Modifier
@@ -495,6 +523,8 @@ fun TabsScreen(
 
             TabsOverflowPopupCard(
                 visible = overflowMenuOpen,
+                backdrop = liquidBackdrop,
+                redrawSignal = glassRedrawSignal,
                 hasTabsOnPage = activePageTabs.isNotEmpty(),
                 recentlyClosedCount = recentlyClosedTabs.size,
                 hapticsEnabled = hapticsEnabled,
@@ -526,6 +556,40 @@ fun TabsScreen(
                     .padding(end = 14.dp, bottom = 146.dp)
                     .zIndex(30f)
             )
+
+            RufoxNewTabGlassPopover(
+                visible = addMenuOpen,
+                containers = containers,
+                hapticsEnabled = hapticsEnabled,
+                backdrop = liquidBackdrop,
+                redrawSignal = glassRedrawSignal,
+                containersOnly = showContainerPicker && !showModePicker,
+                alignment = Alignment.BottomEnd,
+                endPadding = 14.dp,
+                bottomPadding = 146.dp,
+                transformOrigin = TransformOrigin(0.86f, 1f),
+                renderScrim = false,
+                onNewNormalTab = {
+                    showContainerPicker = false
+                    showModePicker = false
+                    onCreateTab(false, null)
+                },
+                onNewPrivateTab = {
+                    showContainerPicker = false
+                    showModePicker = false
+                    onCreateTab(true, null)
+                },
+                onNewContainerTab = { cid ->
+                    showContainerPicker = false
+                    showModePicker = false
+                    onCreateTab(false, cid)
+                },
+                onDismiss = {
+                    showContainerPicker = false
+                    showModePicker = false
+                },
+                modifier = Modifier.zIndex(30f)
+            )
         }
 
         val currentOpenedGroup = openedGroup
@@ -543,6 +607,8 @@ fun TabsScreen(
             groupTabs = openedGroupTabs,
             activeTabId = activeTabId,
             hapticsEnabled = hapticsEnabled,
+            backdrop = liquidBackdrop,
+            redrawSignal = glassRedrawSignal,
             onDismiss = { openedGroupId = null },
             onSelectTab = { tid ->
                 openedGroupId = null
@@ -651,68 +717,6 @@ fun TabsScreen(
                     onClick = {
                         menuGroup = null
                         onDeleteGroup(liveMenuGroup.id)
-                    }
-                )
-            }
-        }
-
-        RufoxFloatingMenuOverlay(
-            visible = showContainerPicker || showModePicker,
-            alignment = Alignment.BottomEnd,
-            bottomPadding = 136.dp,
-            onDismiss = {
-                showContainerPicker = false
-                showModePicker = false
-            }
-        ) {
-            val containersOnly = showContainerPicker && !showModePicker
-            Text(
-                text = if (containersOnly) "Открыть в контейнере" else "Новая вкладка",
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-            )
-            if (!containersOnly) {
-                RufoxFloatingMenuRow(
-                    title = "Обычная вкладка",
-                    leadingContent = {
-                        RufoxTabCountIcon(
-                            count = normalTabs.size,
-                            tint = MaterialTheme.colorScheme.primary,
-                            size = 18.dp
-                        )
-                    },
-                    hapticsEnabled = hapticsEnabled,
-                    onClick = {
-                        showContainerPicker = false
-                        showModePicker = false
-                        onCreateTab(false, null)
-                    }
-                )
-                RufoxFloatingMenuRow(
-                    title = "Инкогнито",
-                    icon = RufoxIcons.IncognitoMask,
-                    hapticsEnabled = hapticsEnabled,
-                    onClick = {
-                        showContainerPicker = false
-                        showModePicker = false
-                        onCreateTab(true, null)
-                    }
-                )
-            }
-            containers.forEach { container ->
-                val c = Color(container.colorArgb)
-                val count = tabs.count { !it.isPrivate && it.contextId == container.id }
-                RufoxFloatingMenuRow(
-                    title = container.name,
-                    subtitle = if (count > 0) "Открыто: $count" else null,
-                    icon = RufoxIcons.containerIcon(container.iconKey),
-                    iconTint = c,
-                    hapticsEnabled = hapticsEnabled,
-                    onClick = {
-                        showContainerPicker = false
-                        showModePicker = false
-                        onCreateTab(false, container.id)
                     }
                 )
             }
@@ -921,6 +925,9 @@ fun RufoxTabGroupDialog(
     groupTabs: List<RufoxTab>,
     activeTabId: String?,
     hapticsEnabled: Boolean,
+    backdrop: RufoxLiquidBackdropState? = null,
+    backdropBitmap: ImageBitmap? = null,
+    redrawSignal: () -> Int = { 0 },
     onDismiss: () -> Unit,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
@@ -936,7 +943,24 @@ fun RufoxTabGroupDialog(
 ) {
     val view = LocalView.current
     val ext = LocalRufoxColors.current
+    val glass = ext.glass
+    val modalSpec = remember { RufoxGlassRole.MODAL_SHEET.spec() }
+    val dialogShape = remember { RoundedCornerShape(28.dp) }
+    val localBackdrop = rememberRufoxLiquidBackdropState()
+    var cachedBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
     val thumbRev by RufoxTabThumbnailCache.revision.collectAsState()
+
+    if (visible && backdropBitmap != null) {
+        cachedBitmap = backdropBitmap
+    }
+    LaunchedEffect(visible) {
+        if (!visible && cachedBitmap != null) {
+            delay(220L)
+            cachedBitmap = null
+        }
+    }
+    val activeBitmap = if (visible) (backdropBitmap ?: cachedBitmap) else cachedBitmap
+    val useLocalBitmapGlass = backdrop == null && activeBitmap != null
 
     var editingTitle by remember(group?.id, visible) { mutableStateOf(false) }
     var titleDraft by remember(group?.id, group?.title) {
@@ -997,11 +1021,33 @@ fun RufoxTabGroupDialog(
             editingTitle = false
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.56f))
-                .clickable(
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            val maxDialogHeight = (maxHeight * 0.78f).coerceAtLeast(360.dp)
+            val rowCount = ((groupTabs.size + 1) / 2).coerceAtLeast(1)
+            val cardWidthApprox = ((maxWidth * 0.92f) - 42.dp).coerceAtLeast(120.dp) / 2f
+            val rowHeightApprox = (cardWidthApprox / 0.84f) + 10.dp
+            val extraChrome = 104.dp +
+                (if (showColorPicker && !selectionMode) 68.dp else 0.dp) +
+                (if (draggingTabId != null) 56.dp else 0.dp)
+            val adaptiveDialogHeight by animateDpAsState(
+                targetValue = (extraChrome + rowHeightApprox * rowCount).coerceIn(316.dp, maxDialogHeight),
+                animationSpec = RufoxMotion.fastSpatialSpec(),
+                label = "rufoxGroupDialogHeight"
+            )
+
+            val scrimLayerMod = if (useLocalBitmapGlass) {
+                Modifier
+                    .fillMaxSize()
+                    .rufoxLiquidBackdropSource(localBackdrop)
+            } else {
+                Modifier.fillMaxSize()
+            }
+
+            Box(
+                modifier = scrimLayerMod.clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
                 ) {
@@ -1012,25 +1058,39 @@ fun RufoxTabGroupDialog(
                     } else {
                         onDismiss()
                     }
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Surface(
-                shape = RoundedCornerShape(28.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                tonalElevation = 3.dp,
-                shadowElevation = 10.dp,
-                modifier = Modifier
-                    .fillMaxWidth(0.92f)
-                    .fillMaxHeight(0.76f)
-                    .onGloballyPositioned { dialogCardBounds = it.boundsInRoot() }
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {
-                        if (overflowOpen) overflowOpen = false
-                    }
+                }
             ) {
+                if (activeBitmap != null) {
+                    RufoxBlurredPageBackdrop(
+                        bitmap = activeBitmap,
+                        blurRadius = 18.dp,
+                        alpha = 1f
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(ext.scrim.copy(alpha = if (activeBitmap != null) 0.44f else 0.56f))
+                )
+            }
+
+            val effectiveBackdrop = when {
+                backdrop != null -> backdrop
+                useLocalBitmapGlass -> localBackdrop
+                else -> null
+            }
+            val dialogModifier = Modifier
+                .fillMaxWidth(0.92f)
+                .height(adaptiveDialogHeight)
+                .onGloballyPositioned { dialogCardBounds = it.boundsInRoot() }
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {
+                    if (overflowOpen) overflowOpen = false
+                }
+
+            val renderDialogContent: @Composable () -> Unit = {
                 Box(modifier = Modifier.fillMaxSize()) {
                     Column(
                         modifier = Modifier
@@ -1239,8 +1299,8 @@ fun RufoxTabGroupDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 10.dp, vertical = 8.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(glass.modalInnerCard)
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
@@ -1461,10 +1521,14 @@ fun RufoxTabGroupDialog(
                             .padding(top = 52.dp, end = 12.dp)
                             .zIndex(10f)
                     ) {
-                        Surface(
+                        RufoxAdaptiveGlassSurface(
                             shape = RoundedCornerShape(22.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            shadowElevation = 8.dp,
+                            tintColor = glass.popoverTint,
+                            specularColor = glass.specularHighlight,
+                            specularAlpha = glass.specularAlpha,
+                            innerGlowColor = glass.innerGlowColor,
+                            innerGlowAlpha = glass.innerGlowAlpha,
+                            shadowElevation = 10.dp,
                             modifier = Modifier.width(248.dp)
                         ) {
                             Column(
@@ -1521,6 +1585,41 @@ fun RufoxTabGroupDialog(
                             }
                         }
                     }
+                }
+            }
+
+            if (effectiveBackdrop != null) {
+                RufoxLiquidGlassSurface(
+                    backdrop = effectiveBackdrop,
+                    shape = dialogShape,
+                    tintColor = glass.modalTint,
+                    fallbackColor = glass.modalFallback,
+                    blurRadius = modalSpec.blurRadius,
+                    refractionHeight = modalSpec.refractionHeight,
+                    dispersion = modalSpec.dispersion,
+                    vibrancy = modalSpec.vibrancy,
+                    specularColor = glass.specularHighlight,
+                    specularAlpha = glass.specularAlpha,
+                    innerGlowColor = glass.innerGlowColor,
+                    innerGlowAlpha = glass.innerGlowAlpha,
+                    shadowElevation = modalSpec.shadowElevation,
+                    redrawSignal = { redrawSignal() + (activeBitmap?.hashCode() ?: 0) + groupTabs.size },
+                    modifier = dialogModifier
+                ) {
+                    renderDialogContent()
+                }
+            } else {
+                RufoxAdaptiveGlassSurface(
+                    shape = dialogShape,
+                    tintColor = glass.modalTint,
+                    specularColor = glass.specularHighlight,
+                    specularAlpha = glass.specularAlpha,
+                    innerGlowColor = glass.innerGlowColor,
+                    innerGlowAlpha = glass.innerGlowAlpha,
+                    shadowElevation = modalSpec.shadowElevation,
+                    modifier = dialogModifier
+                ) {
+                    renderDialogContent()
                 }
             }
 
@@ -2297,7 +2396,6 @@ private fun ChromeTabCardSurface(
 @Composable
 private fun TabsBottomGlassSwitcher(
     backdrop: RufoxLiquidBackdropState,
-    isDarkSurface: Boolean,
     activePage: TabsPage,
     normalCount: Int,
     incognitoCount: Int,
@@ -2308,22 +2406,42 @@ private fun TabsBottomGlassSwitcher(
     modifier: Modifier = Modifier
 ) {
     val view = LocalView.current
-    val outerTint = MaterialTheme.colorScheme.surfaceContainerLowest.copy(
-        alpha = if (isDarkSurface) 0.54f else 0.70f
+    val glass = LocalRufoxColors.current.glass
+    val spec = remember { RufoxGlassRole.FLOATING_BAR.spec() }
+    val outerTint by animateColorAsState(
+        targetValue = glass.barTint,
+        animationSpec = RufoxMotion.effectsSpec(220),
+        label = "tabsBarTint"
     )
-    val outerFallback = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.96f)
+    val outerFallback by animateColorAsState(
+        targetValue = glass.barFallback,
+        animationSpec = RufoxMotion.effectsSpec(220),
+        label = "tabsBarFallback"
+    )
+    val specularColor by animateColorAsState(
+        targetValue = glass.specularHighlight,
+        animationSpec = RufoxMotion.effectsSpec(220),
+        label = "tabsBarSpecular"
+    )
+    val innerGlowColor by animateColorAsState(
+        targetValue = glass.innerGlowColor,
+        animationSpec = RufoxMotion.effectsSpec(220),
+        label = "tabsBarGlow"
+    )
 
     RufoxLiquidGlassSurface(
         backdrop = backdrop,
         shape = CircleShape,
         tintColor = outerTint,
         fallbackColor = outerFallback,
-        blurRadius = 20.dp,
-        refractionHeight = 20.dp,
-        dispersion = 2.4.dp,
-        vibrancy = 1.28f,
-        specularAlpha = if (isDarkSurface) 0.34f else 0.60f,
-        innerGlowAlpha = if (isDarkSurface) 0.11f else 0.24f,
+        blurRadius = spec.blurRadius,
+        refractionHeight = spec.refractionHeight,
+        dispersion = spec.dispersion,
+        vibrancy = spec.vibrancy,
+        specularColor = specularColor,
+        specularAlpha = glass.specularAlpha,
+        innerGlowColor = innerGlowColor,
+        innerGlowAlpha = glass.innerGlowAlpha,
         shadowElevation = 12.dp,
         redrawSignal = redrawSignal,
         modifier = modifier
@@ -2339,7 +2457,7 @@ private fun TabsBottomGlassSwitcher(
         ) {
             PageSwitcherPill(
                 selected = activePage == TabsPage.INCOGNITO,
-                isDarkSurface = isDarkSurface,
+                specularColor = specularColor,
                 onClick = {
                     RufoxHaptics.tap(view, hapticsEnabled)
                     onSelectPage(TabsPage.INCOGNITO)
@@ -2367,7 +2485,7 @@ private fun TabsBottomGlassSwitcher(
             }
             PageSwitcherPill(
                 selected = activePage == TabsPage.NORMAL,
-                isDarkSurface = isDarkSurface,
+                specularColor = specularColor,
                 onClick = {
                     RufoxHaptics.tap(view, hapticsEnabled)
                     onSelectPage(TabsPage.NORMAL)
@@ -2378,7 +2496,7 @@ private fun TabsBottomGlassSwitcher(
             }
             PageSwitcherPill(
                 selected = activePage == TabsPage.CONTAINERS,
-                isDarkSurface = isDarkSurface,
+                specularColor = specularColor,
                 onClick = {
                     RufoxHaptics.tap(view, hapticsEnabled)
                     onSelectPage(TabsPage.CONTAINERS)
@@ -2411,8 +2529,8 @@ private fun TabsBottomGlassSwitcher(
 @Composable
 private fun TabsSplitGlassFab(
     backdrop: RufoxLiquidBackdropState,
-    isDarkSurface: Boolean,
     menuExpanded: Boolean,
+    addMenuExpanded: Boolean,
     hapticsEnabled: Boolean,
     redrawSignal: () -> Int,
     onToggleMenu: () -> Unit,
@@ -2421,6 +2539,8 @@ private fun TabsSplitGlassFab(
     modifier: Modifier = Modifier
 ) {
     val view = LocalView.current
+    val glass = LocalRufoxColors.current.glass
+    val spec = remember { RufoxGlassRole.FLOATING_BAR.spec() }
     val menuInteraction = remember { MutableInteractionSource() }
     val addInteraction = remember { MutableInteractionSource() }
 
@@ -2431,48 +2551,76 @@ private fun TabsSplitGlassFab(
         RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 18.dp, bottomEnd = 18.dp)
     }
 
+    val specularColor by animateColorAsState(
+        targetValue = glass.specularHighlight,
+        animationSpec = RufoxMotion.effectsSpec(220),
+        label = "splitSpecular"
+    )
+    val innerGlowColor by animateColorAsState(
+        targetValue = glass.innerGlowColor,
+        animationSpec = RufoxMotion.effectsSpec(220),
+        label = "splitGlow"
+    )
+
     val leftTint by animateColorAsState(
-        targetValue = if (menuExpanded) {
-            MaterialTheme.colorScheme.primary.copy(alpha = if (isDarkSurface) 0.86f else 0.92f)
-        } else {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isDarkSurface) 0.66f else 0.78f)
+        targetValue = when {
+            menuExpanded -> MaterialTheme.colorScheme.primary.copy(alpha = 0.88f)
+            addMenuExpanded -> glass.barTint
+            else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
         },
         animationSpec = RufoxMotion.effectsSpec(160),
         label = "splitMenuTint"
     )
     val leftFallback by animateColorAsState(
-        targetValue = if (menuExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer,
+        targetValue = when {
+            menuExpanded -> MaterialTheme.colorScheme.primary
+            addMenuExpanded -> glass.barFallback
+            else -> MaterialTheme.colorScheme.primaryContainer
+        },
         animationSpec = RufoxMotion.effectsSpec(160),
         label = "splitMenuFallback"
     )
     val leftFg by animateColorAsState(
-        targetValue = if (menuExpanded) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer,
+        targetValue = when {
+            menuExpanded -> MaterialTheme.colorScheme.onPrimary
+            addMenuExpanded -> MaterialTheme.colorScheme.onSurfaceVariant
+            else -> MaterialTheme.colorScheme.onPrimaryContainer
+        },
         animationSpec = RufoxMotion.effectsSpec(160),
         label = "splitMenuFg"
     )
 
     val rightTint by animateColorAsState(
-        targetValue = if (menuExpanded) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isDarkSurface) 0.62f else 0.76f)
-        } else {
-            MaterialTheme.colorScheme.primary.copy(alpha = if (isDarkSurface) 0.80f else 0.88f)
+        targetValue = when {
+            menuExpanded -> glass.barTint
+            addMenuExpanded -> MaterialTheme.colorScheme.primary.copy(alpha = 0.90f)
+            else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.84f)
         },
         animationSpec = RufoxMotion.effectsSpec(160),
         label = "splitAddTint"
     )
     val rightFallback by animateColorAsState(
-        targetValue = if (menuExpanded) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.primary,
+        targetValue = when {
+            menuExpanded -> glass.barFallback
+            else -> MaterialTheme.colorScheme.primary
+        },
         animationSpec = RufoxMotion.effectsSpec(160),
         label = "splitAddFallback"
     )
     val rightFg by animateColorAsState(
-        targetValue = if (menuExpanded) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onPrimary,
+        targetValue = when {
+            menuExpanded -> MaterialTheme.colorScheme.onSurfaceVariant
+            else -> MaterialTheme.colorScheme.onPrimary
+        },
         animationSpec = RufoxMotion.effectsSpec(160),
         label = "splitAddFg"
     )
 
     Row(
-        modifier = modifier,
+        modifier = modifier.clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null
+        ) {},
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -2481,13 +2629,15 @@ private fun TabsSplitGlassFab(
             shape = leftShape,
             tintColor = leftTint,
             fallbackColor = leftFallback,
-            blurRadius = 18.dp,
-            refractionHeight = 18.dp,
-            dispersion = 2.0.dp,
-            vibrancy = 1.24f,
-            specularAlpha = if (menuExpanded) 0.50f else 0.36f,
-            innerGlowAlpha = if (menuExpanded) 0.22f else 0.14f,
-            shadowElevation = 10.dp,
+            blurRadius = spec.blurRadius,
+            refractionHeight = spec.refractionHeight,
+            dispersion = spec.dispersion,
+            vibrancy = spec.vibrancy,
+            specularColor = specularColor,
+            specularAlpha = if (menuExpanded) 0.52f else glass.specularAlpha,
+            innerGlowColor = innerGlowColor,
+            innerGlowAlpha = if (menuExpanded) 0.22f else glass.innerGlowAlpha,
+            shadowElevation = spec.shadowElevation,
             redrawSignal = redrawSignal,
             modifier = Modifier
                 .size(width = 46.dp, height = 56.dp)
@@ -2510,13 +2660,15 @@ private fun TabsSplitGlassFab(
             shape = rightShape,
             tintColor = rightTint,
             fallbackColor = rightFallback,
-            blurRadius = 18.dp,
-            refractionHeight = 18.dp,
-            dispersion = 2.0.dp,
-            vibrancy = 1.24f,
-            specularAlpha = if (menuExpanded) 0.34f else 0.52f,
-            innerGlowAlpha = if (menuExpanded) 0.12f else 0.24f,
-            shadowElevation = 10.dp,
+            blurRadius = spec.blurRadius,
+            refractionHeight = spec.refractionHeight,
+            dispersion = spec.dispersion,
+            vibrancy = spec.vibrancy,
+            specularColor = specularColor,
+            specularAlpha = if (menuExpanded) glass.specularAlpha * 0.8f else 0.52f,
+            innerGlowColor = innerGlowColor,
+            innerGlowAlpha = if (menuExpanded) glass.innerGlowAlpha * 0.8f else 0.24f,
+            shadowElevation = spec.shadowElevation,
             redrawSignal = redrawSignal,
             modifier = Modifier
                 .size(width = 56.dp, height = 56.dp)
@@ -2547,6 +2699,8 @@ private fun TabsSplitGlassFab(
 @Composable
 private fun TabsOverflowPopupCard(
     visible: Boolean,
+    backdrop: RufoxLiquidBackdropState,
+    redrawSignal: () -> Int,
     hasTabsOnPage: Boolean,
     recentlyClosedCount: Int,
     hapticsEnabled: Boolean,
@@ -2556,9 +2710,13 @@ private fun TabsOverflowPopupCard(
     onCloseAllTabs: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val glass = LocalRufoxColors.current.glass
+    val spec = remember { RufoxGlassRole.POPOVER.spec() }
+    val shape = remember { RoundedCornerShape(24.dp) }
+
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(RufoxMotion.effectsSpec(140)) + scaleIn(
+        enter = fadeIn(RufoxMotion.effectsSpec(145)) + scaleIn(
             animationSpec = RufoxMotion.fastSpatialSpec(),
             initialScale = 0.88f,
             transformOrigin = TransformOrigin(0.86f, 1f)
@@ -2570,20 +2728,30 @@ private fun TabsOverflowPopupCard(
         ),
         modifier = modifier
     ) {
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shadowElevation = 12.dp,
-            tonalElevation = 4.dp,
+        RufoxLiquidGlassSurface(
+            backdrop = backdrop,
+            shape = shape,
+            tintColor = glass.popoverTint,
+            fallbackColor = glass.popoverFallback,
+            blurRadius = spec.blurRadius,
+            refractionHeight = spec.refractionHeight,
+            dispersion = spec.dispersion,
+            vibrancy = spec.vibrancy,
+            specularColor = glass.specularHighlight,
+            specularAlpha = glass.specularAlpha,
+            innerGlowColor = glass.innerGlowColor,
+            innerGlowAlpha = glass.innerGlowAlpha,
+            shadowElevation = spec.shadowElevation,
+            redrawSignal = redrawSignal,
             modifier = Modifier
-                .widthIn(min = 232.dp, max = 276.dp)
+                .widthIn(min = 248.dp, max = 286.dp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
                 ) {}
         ) {
             Column(
-                modifier = Modifier.padding(6.dp),
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 if (hasTabsOnPage) {
@@ -2624,7 +2792,6 @@ private fun TabsOverflowPopupCard(
 @Composable
 private fun TabsSelectionGlassDock(
     backdrop: RufoxLiquidBackdropState,
-    isDarkSurface: Boolean,
     selectedCount: Int,
     totalCount: Int,
     canGroup: Boolean,
@@ -2638,23 +2805,33 @@ private fun TabsSelectionGlassDock(
 ) {
     val view = LocalView.current
     val ext = LocalRufoxColors.current
+    val glass = ext.glass
+    val spec = remember { RufoxGlassRole.FLOATING_BAR.spec() }
     val allSelected = totalCount > 0 && selectedCount >= totalCount
-    val outerTint = MaterialTheme.colorScheme.surfaceContainerLowest.copy(
-        alpha = if (isDarkSurface) 0.62f else 0.76f
+    val outerTint by animateColorAsState(
+        targetValue = glass.barTint,
+        animationSpec = RufoxMotion.effectsSpec(220),
+        label = "selectionBarTint"
     )
-    val outerFallback = MaterialTheme.colorScheme.surfaceContainerHigh
+    val outerFallback by animateColorAsState(
+        targetValue = glass.barFallback,
+        animationSpec = RufoxMotion.effectsSpec(220),
+        label = "selectionBarFallback"
+    )
 
     RufoxLiquidGlassSurface(
         backdrop = backdrop,
         shape = CircleShape,
         tintColor = outerTint,
         fallbackColor = outerFallback,
-        blurRadius = 20.dp,
-        refractionHeight = 18.dp,
-        dispersion = 2.0.dp,
-        vibrancy = 1.24f,
-        specularAlpha = if (isDarkSurface) 0.36f else 0.60f,
-        innerGlowAlpha = if (isDarkSurface) 0.12f else 0.22f,
+        blurRadius = spec.blurRadius,
+        refractionHeight = spec.refractionHeight,
+        dispersion = spec.dispersion,
+        vibrancy = spec.vibrancy,
+        specularColor = glass.specularHighlight,
+        specularAlpha = glass.specularAlpha,
+        innerGlowColor = glass.innerGlowColor,
+        innerGlowAlpha = glass.innerGlowAlpha,
         shadowElevation = 12.dp,
         redrawSignal = redrawSignal,
         modifier = modifier
@@ -2852,7 +3029,7 @@ private fun RecentlyClosedTabsSheet(
 @Composable
 private fun PageSwitcherPill(
     selected: Boolean,
-    isDarkSurface: Boolean,
+    specularColor: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     content: @Composable (Color) -> Unit
@@ -2860,7 +3037,7 @@ private fun PageSwitcherPill(
     val interactionSource = remember { MutableInteractionSource() }
     val bg by animateColorAsState(
         targetValue = if (selected) {
-            MaterialTheme.colorScheme.primary.copy(alpha = if (isDarkSurface) 0.78f else 0.88f)
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.84f)
         } else {
             Color.Transparent
         },
@@ -2882,9 +3059,9 @@ private fun PageSwitcherPill(
                 if (selected) {
                     drawRect(
                         brush = Brush.verticalGradient(
-                            0f to Color.White.copy(alpha = 0.28f),
+                            0f to specularColor.copy(alpha = 0.28f),
                             0.46f to Color.Transparent,
-                            1f to Color.White.copy(alpha = 0.12f)
+                            1f to specularColor.copy(alpha = 0.12f)
                         )
                     )
                     val strokePx = 1.1.dp.toPx()
@@ -2892,9 +3069,9 @@ private fun PageSwitcherPill(
                     drawOutline(
                         outline = outline,
                         brush = Brush.linearGradient(
-                            0f to Color.White.copy(alpha = 0.52f),
-                            0.5f to Color.White.copy(alpha = 0.14f),
-                            1f to Color.White.copy(alpha = 0.36f),
+                            0f to specularColor.copy(alpha = 0.56f),
+                            0.5f to specularColor.copy(alpha = 0.16f),
+                            1f to specularColor.copy(alpha = 0.38f),
                             start = Offset.Zero,
                             end = Offset(size.width, size.height)
                         ),
