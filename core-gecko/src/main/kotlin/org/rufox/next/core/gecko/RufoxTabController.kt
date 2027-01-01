@@ -42,6 +42,7 @@ import org.rufox.next.core.model.SnippetTranslationState
 import org.rufox.next.core.model.TabHistoryEntry
 import org.rufox.next.core.model.TabHistoryNavigationLogic
 import org.rufox.next.core.model.TabPartitionLogic
+import org.rufox.next.core.model.TabReorderLogic
 import org.rufox.next.core.model.TabSwipeOutcome
 import org.rufox.next.core.model.TabsPage
 import org.rufox.next.core.model.ThemeMode
@@ -939,24 +940,60 @@ class RufoxTabController(
     fun reorderTab(draggedTabId: String, targetTabId: String, insertAfter: Boolean) {
         if (draggedTabId == targetTabId) return
         _state.update { cur ->
-            val list = cur.tabs.toMutableList()
-            val fromIdx = list.indexOfFirst { it.id == draggedTabId }
-            val toIdxRaw = list.indexOfFirst { it.id == targetTabId }
-            if (fromIdx !in list.indices || toIdxRaw !in list.indices) return@update cur
-            val targetTab = list[toIdxRaw]
-            val draggedTab = list[fromIdx]
-            val samePartition = draggedTab.isPrivate == targetTab.isPrivate && draggedTab.contextId == targetTab.contextId
-            val nextGroupId = if (samePartition) targetTab.groupId else draggedTab.groupId
-            val moved = list.removeAt(fromIdx).copy(groupId = nextGroupId)
-            val newTargetIdx = list.indexOfFirst { it.id == targetTabId }
-            val insertIdx = (if (insertAfter) newTargetIdx + 1 else newTargetIdx).coerceIn(0, list.size)
-            list.add(insertIdx, moved)
+            val nextTabs = TabReorderLogic.reorderTabs(cur.tabs, draggedTabId, targetTabId, insertAfter)
+            if (nextTabs == cur.tabs) return@update cur
             cur.copy(
-                tabs = list,
-                groups = TabPartitionLogic.pruneEmptyGroups(list, cur.groups)
+                tabs = nextTabs,
+                groups = TabPartitionLogic.pruneEmptyGroups(nextTabs, cur.groups)
             )
         }
         persistCurrent()
+    }
+
+    fun reorderGroup(draggedGroupId: String, targetGroupId: String, insertAfter: Boolean) {
+        if (draggedGroupId == targetGroupId) return
+        _state.update { cur ->
+            val nextGroups = TabReorderLogic.reorderGroups(cur.groups, draggedGroupId, targetGroupId, insertAfter)
+            if (nextGroups == cur.groups) return@update cur
+            cur.copy(groups = nextGroups)
+        }
+        persistCurrent()
+    }
+
+    fun mergeGroups(sourceGroupId: String, targetGroupId: String) {
+        if (sourceGroupId == targetGroupId) return
+        val nowMs = System.currentTimeMillis()
+        var mergedOk = false
+        _state.update { cur ->
+            val sourceGroup = cur.groups.firstOrNull { it.id == sourceGroupId } ?: return@update cur
+            val targetGroup = cur.groups.firstOrNull { it.id == targetGroupId } ?: return@update cur
+            val movedIds = cur.tabs
+                .filter {
+                    it.groupId == sourceGroupId &&
+                        it.isPrivate == sourceGroup.isPrivate &&
+                        it.contextId == sourceGroup.contextId
+                }
+                .map { it.id }
+            val result = TabReorderLogic.mergeGroups(cur.tabs, cur.groups, sourceGroupId, targetGroupId)
+                ?: return@update cur
+            mergedOk = true
+            val undoAction = UndoTabAction(
+                id = "merge:${sourceGroup.id}:${targetGroup.id}:$nowMs",
+                kind = UndoTabActionKind.GROUPS_MERGED,
+                group = sourceGroup,
+                tabIds = movedIds,
+                secondaryTitle = targetGroup.title,
+                createdAtMillis = nowMs
+            )
+            cur.copy(
+                tabs = result.first,
+                groups = result.second,
+                undoActionsQueue = UndoTabActionQueueLogic.push(cur.undoActionsQueue, undoAction, nowMs)
+            )
+        }
+        if (mergedOk) {
+            persistCurrent()
+        }
     }
 
     fun closeTabsInContainer(contextId: String) {
@@ -1208,6 +1245,44 @@ class RufoxTabController(
                     selectLast = shouldSelect
                 )
                 true
+            }
+            UndoTabActionKind.GROUPS_MERGED -> {
+                val sourceGroup = action.group
+                val memberIds = action.tabIds.toSet()
+                if (sourceGroup == null || memberIds.isEmpty()) {
+                    _state.update { it.copy(undoActionsQueue = remainingQueue) }
+                    return false
+                }
+                var restoredAny = false
+                _state.update { cur ->
+                    val eligibleIds = cur.tabs.filter {
+                        it.id in memberIds &&
+                            it.isPrivate == sourceGroup.isPrivate &&
+                            it.contextId == sourceGroup.contextId
+                    }.map { it.id }.toSet()
+                    if (eligibleIds.isEmpty()) {
+                        cur.copy(undoActionsQueue = remainingQueue)
+                    } else {
+                        restoredAny = true
+                        val nextTabs = cur.tabs.map { tab ->
+                            if (tab.id in eligibleIds) tab.copy(groupId = sourceGroup.id) else tab
+                        }
+                        val nextGroups = if (cur.groups.any { it.id == sourceGroup.id }) {
+                            cur.groups
+                        } else {
+                            cur.groups + sourceGroup
+                        }
+                        cur.copy(
+                            tabs = nextTabs,
+                            groups = TabPartitionLogic.pruneEmptyGroups(nextTabs, nextGroups),
+                            undoActionsQueue = remainingQueue
+                        )
+                    }
+                }
+                if (restoredAny) {
+                    persistCurrent()
+                }
+                restoredAny
             }
         }
     }

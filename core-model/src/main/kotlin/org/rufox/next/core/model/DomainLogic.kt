@@ -593,6 +593,100 @@ object TabPartitionLogic {
     }
 }
 
+object TabReorderLogic {
+    fun resolveSmartInsertAfter(
+        fromIndex: Int,
+        targetIndex: Int,
+        pointerAfterCenter: Boolean
+    ): Boolean {
+        if (fromIndex < 0 || targetIndex < 0 || fromIndex == targetIndex) {
+            return pointerAfterCenter
+        }
+        return when {
+            fromIndex + 1 == targetIndex && !pointerAfterCenter -> true
+            fromIndex - 1 == targetIndex && pointerAfterCenter -> false
+            else -> pointerAfterCenter
+        }
+    }
+
+    fun reorderTabs(
+        tabs: List<RufoxTab>,
+        draggedTabId: String,
+        targetTabId: String,
+        insertAfter: Boolean
+    ): List<RufoxTab> {
+        if (draggedTabId == targetTabId) return tabs
+        val list = tabs.toMutableList()
+        val fromIdx = list.indexOfFirst { it.id == draggedTabId }
+        val toIdxRaw = list.indexOfFirst { it.id == targetTabId }
+        if (fromIdx !in list.indices || toIdxRaw !in list.indices) return tabs
+        val draggedTab = list[fromIdx]
+        val targetTab = list[toIdxRaw]
+        val samePartition = draggedTab.isPrivate == targetTab.isPrivate && draggedTab.contextId == targetTab.contextId
+        if (!samePartition) return tabs
+        val moved = list.removeAt(fromIdx).copy(groupId = targetTab.groupId)
+        val newTargetIdx = list.indexOfFirst { it.id == targetTabId }
+        val insertIdx = (if (insertAfter) newTargetIdx + 1 else newTargetIdx).coerceIn(0, list.size)
+        list.add(insertIdx, moved)
+        return list
+    }
+
+    fun reorderGroups(
+        groups: List<RufoxTabGroup>,
+        draggedGroupId: String,
+        targetGroupId: String,
+        insertAfter: Boolean
+    ): List<RufoxTabGroup> {
+        if (draggedGroupId == targetGroupId) return groups
+        val list = groups.toMutableList()
+        val fromIdx = list.indexOfFirst { it.id == draggedGroupId }
+        val toIdxRaw = list.indexOfFirst { it.id == targetGroupId }
+        if (fromIdx !in list.indices || toIdxRaw !in list.indices) return groups
+        val dragged = list[fromIdx]
+        val target = list[toIdxRaw]
+        if (dragged.isPrivate != target.isPrivate || dragged.contextId != target.contextId) return groups
+        val moved = list.removeAt(fromIdx)
+        val newTargetIdx = list.indexOfFirst { it.id == targetGroupId }
+        val insertIdx = (if (insertAfter) newTargetIdx + 1 else newTargetIdx).coerceIn(0, list.size)
+        list.add(insertIdx, moved)
+        return list
+    }
+
+    fun mergeGroups(
+        tabs: List<RufoxTab>,
+        groups: List<RufoxTabGroup>,
+        sourceGroupId: String,
+        targetGroupId: String
+    ): Pair<List<RufoxTab>, List<RufoxTabGroup>>? {
+        if (sourceGroupId == targetGroupId) return null
+        val sourceGroup = groups.firstOrNull { it.id == sourceGroupId } ?: return null
+        val targetGroup = groups.firstOrNull { it.id == targetGroupId } ?: return null
+        if (sourceGroup.isPrivate != targetGroup.isPrivate || sourceGroup.contextId != targetGroup.contextId) {
+            return null
+        }
+        val movedTabs = tabs
+            .filter {
+                it.groupId == sourceGroupId &&
+                    it.isPrivate == sourceGroup.isPrivate &&
+                    it.contextId == sourceGroup.contextId
+            }
+            .map { it.copy(groupId = targetGroupId) }
+        if (movedTabs.isEmpty()) return null
+        val movedIds = movedTabs.map { it.id }.toSet()
+        val withoutSource = tabs.filterNot { it.id in movedIds }
+        val lastTargetIdx = withoutSource.indexOfLast { it.groupId == targetGroupId }
+        val nextTabs = ArrayList<RufoxTab>(withoutSource.size + movedTabs.size)
+        nextTabs.addAll(withoutSource)
+        val insertAt = if (lastTargetIdx >= 0) lastTargetIdx + 1 else nextTabs.size
+        nextTabs.addAll(insertAt, movedTabs)
+        val nextGroups = TabPartitionLogic.pruneEmptyGroups(
+            nextTabs,
+            groups.filterNot { it.id == sourceGroupId }
+        )
+        return nextTabs to nextGroups
+    }
+}
+
 object TabHistoryNavigationLogic {
     fun canonicalDocumentUrl(url: String): String {
         val trimmed = url.trim()

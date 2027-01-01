@@ -59,7 +59,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
@@ -106,21 +105,21 @@ data class RufoxGlassSpec(
 
 fun RufoxGlassRole.spec(): RufoxGlassSpec = when (this) {
     RufoxGlassRole.FLOATING_BAR -> RufoxGlassSpec(
-        blurRadius = 22.dp,
+        blurRadius = 36.dp,
         refractionHeight = 16.dp,
         dispersion = 1.8.dp,
         vibrancy = 1.24f,
         shadowElevation = 10.dp
     )
     RufoxGlassRole.POPOVER -> RufoxGlassSpec(
-        blurRadius = 24.dp,
+        blurRadius = 44.dp,
         refractionHeight = 12.dp,
         dispersion = 1.2.dp,
         vibrancy = 1.20f,
         shadowElevation = 12.dp
     )
     RufoxGlassRole.MODAL_SHEET -> RufoxGlassSpec(
-        blurRadius = 26.dp,
+        blurRadius = 48.dp,
         refractionHeight = 14.dp,
         dispersion = 1.2.dp,
         vibrancy = 1.18f,
@@ -386,86 +385,21 @@ private fun Modifier.rufoxOuterGlassShadow(
 
 @Composable
 fun RufoxGlassStatusBarOverlay(
-    backdrop: RufoxLiquidBackdropState? = null,
-    redrawSignal: () -> Int = { 0 },
     modifier: Modifier = Modifier
 ) {
     val statusTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     if (statusTopDp <= 0.dp) return
-    val glass = LocalRufoxColors.current.glass
-    val barTint by animateColorAsState(
-        targetValue = if (backdrop != null) glass.barTint else glass.adaptiveUrlBarBg,
+    val barColor by animateColorAsState(
+        targetValue = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
         animationSpec = RufoxMotion.effectsSpec(220),
-        label = "statusBarGlassTint"
+        label = "statusBarTranslucentColor"
     )
-    val barFallback by animateColorAsState(
-        targetValue = glass.barFallback,
-        animationSpec = RufoxMotion.effectsSpec(220),
-        label = "statusBarGlassFallback"
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(statusTopDp)
+            .background(barColor)
     )
-    val specularColor by animateColorAsState(
-        targetValue = glass.specularHighlight,
-        animationSpec = RufoxMotion.effectsSpec(220),
-        label = "statusBarGlassSpecular"
-    )
-    val glowColor by animateColorAsState(
-        targetValue = glass.innerGlowColor,
-        animationSpec = RufoxMotion.effectsSpec(220),
-        label = "statusBarGlassGlow"
-    )
-    val barMod = modifier
-        .fillMaxWidth()
-        .height(statusTopDp)
-
-    if (backdrop != null) {
-        RufoxLiquidGlassSurface(
-            backdrop = backdrop,
-            shape = RectangleShape,
-            tintColor = barTint,
-            fallbackColor = barFallback,
-            blurRadius = 22.dp,
-            refractionHeight = 6.dp,
-            dispersion = 0.8.dp,
-            vibrancy = 1.18f,
-            specularColor = specularColor,
-            specularAlpha = 0f,
-            innerGlowColor = glowColor,
-            innerGlowAlpha = glass.innerGlowAlpha * 0.7f,
-            shadowElevation = 0.dp,
-            redrawSignal = redrawSignal,
-            modifier = barMod
-        ) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(0.8.dp)
-                    .background(specularColor.copy(alpha = glass.specularAlpha * 0.42f))
-            )
-        }
-    } else {
-        Box(
-            modifier = barMod
-                .background(barTint)
-                .drawBehind {
-                    if (glass.innerGlowAlpha > 0.005f) {
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                0f to glowColor.copy(alpha = glass.innerGlowAlpha * 0.85f),
-                                0.7f to Color.Transparent,
-                                1f to specularColor.copy(alpha = glass.specularAlpha * 0.14f)
-                            )
-                        )
-                    }
-                    val seamH = 0.8.dp.toPx()
-                    drawRect(
-                        color = specularColor.copy(alpha = glass.specularAlpha * 0.36f),
-                        topLeft = Offset(0f, size.height - seamH),
-                        size = Size(size.width, seamH)
-                    )
-                }
-        )
-    }
 }
 
 @Composable
@@ -475,7 +409,7 @@ fun RufoxLiquidGlassSurface(
     tintColor: Color,
     fallbackColor: Color,
     modifier: Modifier = Modifier,
-    blurRadius: Dp = 20.dp,
+    blurRadius: Dp = 36.dp,
     refractionHeight: Dp = 18.dp,
     dispersion: Dp = 2.2.dp,
     vibrancy: Float = 1.24f,

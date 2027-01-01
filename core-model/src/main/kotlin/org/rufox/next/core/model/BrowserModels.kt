@@ -517,7 +517,8 @@ object ClosedTabQueueLogic {
 enum class UndoTabActionKind {
     TAB_CLOSED,
     GROUP_DELETED,
-    GROUP_UNGROUPED
+    GROUP_UNGROUPED,
+    GROUPS_MERGED
 }
 
 data class UndoTabAction(
@@ -527,6 +528,7 @@ data class UndoTabAction(
     val group: RufoxTabGroup? = null,
     val tabs: List<RufoxTab> = emptyList(),
     val tabIds: List<String> = emptyList(),
+    val secondaryTitle: String = "",
     val createdAtMillis: Long,
     val expiresAtMillis: Long = createdAtMillis + ClosedTabQueueLogic.UNDO_TIMEOUT_MS
 ) {
@@ -540,6 +542,10 @@ data class UndoTabAction(
             UndoTabActionKind.GROUP_UNGROUPED -> {
                 val name = group?.title?.ifBlank { "Группа" } ?: "Группа"
                 "Группа «$name» расформирована"
+            }
+            UndoTabActionKind.GROUPS_MERGED -> {
+                val targetName = secondaryTitle.ifBlank { "группу" }
+                "Группы объединены в «$targetName»"
             }
         }
 }

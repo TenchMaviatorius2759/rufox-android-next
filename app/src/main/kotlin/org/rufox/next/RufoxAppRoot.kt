@@ -1766,6 +1766,8 @@ fun RufoxAppRoot(
                                     onMoveTabToGroup = { tid, gid -> tabController.addTabToGroup(tid, gid) },
                                     onRemoveTabsFromGroup = { ids -> tabController.removeTabsFromGroup(ids) },
                                     onReorderTab = { dragId, targetId, after -> tabController.reorderTab(dragId, targetId, after) },
+                                    onReorderGroup = { dragId, targetId, after -> tabController.reorderGroup(dragId, targetId, after) },
+                                    onMergeGroups = { sourceId, targetId -> tabController.mergeGroups(sourceId, targetId) },
                                     onRenameGroup = { gid, name -> tabController.renameGroup(gid, name) },
                                     onRecolorGroup = { gid, colorArgb -> tabController.recolorGroup(gid, colorArgb) },
                                     onUngroup = { gid -> tabController.ungroup(gid) },

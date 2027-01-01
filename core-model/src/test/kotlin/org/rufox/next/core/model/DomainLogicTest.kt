@@ -511,4 +511,44 @@ class DomainLogicTest {
 
         assertTrue(UndoTabActionQueueLogic.pruneExpired(q, 7000L).isEmpty())
     }
+
+    @Test
+    fun tabReorderLogicSupportsGroupReorderMergeAndSmartAdjacentSwap() {
+        assertTrue(TabReorderLogic.resolveSmartInsertAfter(0, 1, pointerAfterCenter = false))
+        assertFalse(TabReorderLogic.resolveSmartInsertAfter(1, 0, pointerAfterCenter = true))
+        assertFalse(TabReorderLogic.resolveSmartInsertAfter(0, 2, pointerAfterCenter = false))
+        assertTrue(TabReorderLogic.resolveSmartInsertAfter(0, 2, pointerAfterCenter = true))
+
+        val g1 = RufoxTabGroup("g1", "Claude-hub", 0xFF38C96BL)
+        val g2 = RufoxTabGroup("g2", "YouTube", 0xFFE53935L)
+        val g3 = RufoxTabGroup("g3", "Docs", 0xFF42A5F5L)
+        val privGroup = RufoxTabGroup("gp", "Private", 0xFF9C27B0L, isPrivate = true)
+
+        val reordered = TabReorderLogic.reorderGroups(listOf(g1, g2, g3), "g1", "g2", insertAfter = true)
+        assertEquals(listOf("g2", "g1", "g3"), reordered.map { it.id })
+
+        val crossPartitionBlocked = TabReorderLogic.reorderGroups(listOf(g1, privGroup), "g1", "gp", insertAfter = true)
+        assertEquals(listOf("g1", "gp"), crossPartitionBlocked.map { it.id })
+
+        val tabs = listOf(
+            RufoxTab("t1", "https://a.example", "A", groupId = "g1"),
+            RufoxTab("t2", "https://b.example", "B", groupId = "g2"),
+            RufoxTab("t3", "https://c.example", "C", groupId = "g2"),
+            RufoxTab("t4", "https://d.example", "D")
+        )
+        val merged = TabReorderLogic.mergeGroups(tabs, listOf(g1, g2), sourceGroupId = "g2", targetGroupId = "g1")
+        assertNotNull(merged)
+        val (mergedTabs, mergedGroups) = merged ?: error("Expected merged result")
+        assertEquals(listOf("g1"), mergedGroups.map { it.id })
+        assertEquals(listOf("t1", "t2", "t3", "t4"), mergedTabs.map { it.id })
+        assertEquals(listOf("g1", "g1", "g1", null), mergedTabs.map { it.groupId })
+
+        val swappedStandalone = TabReorderLogic.reorderTabs(
+            listOf(RufoxTab("s1", "https://1.example", "1"), RufoxTab("s2", "https://2.example", "2")),
+            draggedTabId = "s1",
+            targetTabId = "s2",
+            insertAfter = true
+        )
+        assertEquals(listOf("s2", "s1"), swappedStandalone.map { it.id })
+    }
 }
