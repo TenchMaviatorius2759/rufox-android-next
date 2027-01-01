@@ -69,6 +69,7 @@ import org.rufox.next.core.model.PendingExtensionInstallPrompt
 import org.rufox.next.core.model.PermissionPolicy
 import org.rufox.next.core.model.RufoxDownloadItem
 import org.rufox.next.core.model.RufoxHistoryItem
+import org.rufox.next.core.model.RufoxUrlResolver
 import org.rufox.next.core.model.SiteHostPermissions
 import org.rufox.next.core.model.ThemeMode
 import org.rufox.next.core.model.WebPromptRequest
