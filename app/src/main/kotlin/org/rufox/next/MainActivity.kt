@@ -1112,7 +1112,10 @@ class MainActivity : ComponentActivity() {
             }
             Intent.ACTION_VIEW -> {
                 val uri = intent.dataString
-                if (!uri.isNullOrBlank() && (uri.startsWith("http://") || uri.startsWith("https://"))) {
+                if (!uri.isNullOrBlank() &&
+                    RufoxUrlResolver.isSafeNavigableUrl(uri) &&
+                    !uri.startsWith("about:", ignoreCase = true)
+                ) {
                     pendingExternalUrl = uri
                 }
             }

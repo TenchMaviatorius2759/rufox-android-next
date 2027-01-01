@@ -17,7 +17,6 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutLinearInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.PathEasing
 import androidx.compose.animation.core.Spring
@@ -143,46 +142,6 @@ object RufoxMotion {
         return (enterSlide + enterFade) togetherWith (exitSlide + exitFade)
     }
 
-    fun settingsTransition(
-        forward: Boolean,
-        instant: Boolean = false
-    ): ContentTransform {
-        if (instant) {
-            return EnterTransition.None togetherWith ExitTransition.None
-        }
-        return if (forward) {
-            val slideSpec = tween<IntOffset>(
-                durationMillis = SETTINGS_PUSH_DURATION_MS,
-                easing = settingsPushEasing
-            )
-            val enter = slideInHorizontally(animationSpec = slideSpec) { fullWidth -> fullWidth }
-            val exit = slideOutHorizontally(animationSpec = slideSpec) { fullWidth ->
-                -(fullWidth * SETTINGS_PARALLAX_FRACTION).toInt()
-            } + fadeOut(
-                animationSpec = tween(durationMillis = SETTINGS_PUSH_DURATION_MS, easing = LinearEasing),
-                targetAlpha = 0.52f
-            )
-            (enter togetherWith exit).apply {
-                targetContentZIndex = 1f
-            }
-        } else {
-            val slideSpec = tween<IntOffset>(
-                durationMillis = SETTINGS_POP_DURATION_MS,
-                easing = settingsPopEasing
-            )
-            val enter = slideInHorizontally(animationSpec = slideSpec) { fullWidth ->
-                -(fullWidth * SETTINGS_PARALLAX_FRACTION).toInt()
-            } + fadeIn(
-                animationSpec = tween(durationMillis = SETTINGS_POP_DURATION_MS, easing = LinearEasing),
-                initialAlpha = 0.52f
-            )
-            val exit = slideOutHorizontally(animationSpec = slideSpec) { fullWidth -> fullWidth }
-            (enter togetherWith exit).apply {
-                targetContentZIndex = -1f
-            }
-        }
-    }
-
     fun folderModalEnter(origin: TransformOrigin = TransformOrigin.Center): EnterTransition {
         return fadeIn(
             tween(durationMillis = 260, easing = emphasizedDecelerate)
@@ -206,18 +165,6 @@ object RufoxMotion {
         )
     }
 
-    fun tabCollapseExit(): ExitTransition {
-        return shrinkVertically(
-            animationSpec = tween(durationMillis = 320, easing = emphasizedAccelerate),
-            shrinkTowards = Alignment.CenterVertically
-        ) + scaleOut(
-            targetScale = 0.90f,
-            animationSpec = tween(durationMillis = 280, easing = emphasizedAccelerate)
-        ) + fadeOut(
-            animationSpec = tween(durationMillis = 240, easing = emphasizedAccelerate)
-        )
-    }
-
     fun tabSwipeContentTransition(direction: Int): ContentTransform {
         val dir = if (direction >= 0) 1 else -1
         val enter = slideInHorizontally(
@@ -229,54 +176,6 @@ object RufoxMotion {
             animationSpec = tween(durationMillis = 260, easing = emphasizedAccelerate)
         ) { fullWidth -> -(fullWidth * 0.32f * dir).toInt() } + fadeOut(
             tween(durationMillis = 200, easing = emphasizedAccelerate)
-        )
-        return enter togetherWith exit
-    }
-
-    fun sharedAxisY(
-        forward: Boolean,
-        durationMillis: Int = DEFAULT_DURATION_MS
-    ): ContentTransform {
-        val outMs = outgoingDuration(durationMillis)
-        val inMs = incomingDuration(durationMillis)
-        val enterSlide = slideInVertically(
-            animationSpec = tween<IntOffset>(durationMillis = durationMillis, easing = emphasizedEasing)
-        ) { fullHeight ->
-            val shift = (fullHeight * 0.08f).toInt().coerceIn(28, 72)
-            if (forward) shift else -shift
-        }
-        val exitSlide = slideOutVertically(
-            animationSpec = tween<IntOffset>(durationMillis = durationMillis, easing = emphasizedEasing)
-        ) { fullHeight ->
-            val shift = (fullHeight * 0.05f).toInt().coerceIn(18, 48)
-            if (forward) -shift else shift
-        }
-        val enterFade = fadeIn(
-            tween(durationMillis = inMs, delayMillis = outMs, easing = emphasizedDecelerate)
-        )
-        val exitFade = fadeOut(
-            tween(durationMillis = outMs, easing = emphasizedAccelerate)
-        )
-        return (enterSlide + enterFade) togetherWith (exitSlide + exitFade)
-    }
-
-    fun sharedAxisZ(
-        enteringDeeper: Boolean,
-        durationMillis: Int = 380
-    ): ContentTransform {
-        val outMs = outgoingDuration(durationMillis)
-        val inMs = incomingDuration(durationMillis)
-        val enter = fadeIn(
-            tween(durationMillis = inMs, delayMillis = outMs, easing = LinearOutSlowInEasing)
-        ) + scaleIn(
-            initialScale = if (enteringDeeper) 0.94f else 1.05f,
-            animationSpec = tween(durationMillis = durationMillis, easing = emphasizedEasing)
-        )
-        val exit = fadeOut(
-            tween(durationMillis = outMs, easing = FastOutLinearInEasing)
-        ) + scaleOut(
-            targetScale = if (enteringDeeper) 1.04f else 0.95f,
-            animationSpec = tween(durationMillis = durationMillis, easing = emphasizedEasing)
         )
         return enter togetherWith exit
     }
@@ -294,24 +193,6 @@ object RufoxMotion {
             tween(durationMillis = outMs, easing = FastOutLinearInEasing)
         )
         return enter togetherWith exit
-    }
-
-    fun elevationScaleEnter(durationMillis: Int = 340): EnterTransition {
-        return fadeIn(
-            tween(durationMillis = durationMillis, easing = emphasizedDecelerate)
-        ) + scaleIn(
-            initialScale = 0.92f,
-            animationSpec = tween(durationMillis = durationMillis, easing = emphasizedEasing)
-        )
-    }
-
-    fun elevationScaleExit(durationMillis: Int = 260): ExitTransition {
-        return fadeOut(
-            tween(durationMillis = durationMillis, easing = emphasizedAccelerate)
-        ) + scaleOut(
-            targetScale = 0.92f,
-            animationSpec = tween(durationMillis = durationMillis, easing = emphasizedAccelerate)
-        )
     }
 
     fun overlaySheetEnter(): EnterTransition {

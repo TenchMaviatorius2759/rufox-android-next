@@ -412,10 +412,6 @@ class RufoxPreferencesRepository(private val context: Context) {
         return addedFolders to addedBookmarks
     }
 
-    suspend fun deleteBookmarkFolder(folderId: String) {
-        deleteBookmarkEntries(setOf(folderId), emptySet())
-    }
-
     suspend fun addHistoryEntry(item: RufoxHistoryItem) {
         if (item.url.isBlank() || item.url.startsWith("about:")) return
         context.rufoxDataStore.edit { prefs ->

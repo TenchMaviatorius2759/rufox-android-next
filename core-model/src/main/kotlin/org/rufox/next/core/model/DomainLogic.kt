@@ -207,10 +207,6 @@ object RufoxUrlResolver {
         }?.id
     }
 
-    fun targetLanguageCode(languageName: String): String {
-        return RufoxTranslationLanguages.effectiveTargetCode(languageName)
-    }
-
     private val twoPartPublicSuffixes: Set<String> = setOf(
         "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au",
         "co.jp", "ne.jp", "or.jp", "com.br", "com.cn", "com.hk", "com.tw",
@@ -570,10 +566,6 @@ object TabPartitionLogic {
     fun groupForTab(tab: RufoxTab?, groups: List<RufoxTabGroup>): RufoxTabGroup? {
         val gid = tab?.groupId ?: return null
         return groups.firstOrNull { it.id == gid }
-    }
-
-    fun tabsInGroup(tabs: List<RufoxTab>, groupId: String): List<RufoxTab> {
-        return tabs.filter { it.groupId == groupId }
     }
 
     fun containerDetails(tabs: List<RufoxTab>): Map<String, ContainerTabDetails> {

@@ -194,22 +194,6 @@ object RufoxPageTranslator {
         }
     }
 
-    fun toggle(
-        runtime: GeckoRuntime,
-        config: TranslatorConfig,
-        url: String,
-        markActiveTab: () -> Unit
-    ) {
-        if (!isWebPage(url)) return
-        currentConfig = config
-        markActiveTab()
-        if (isExternalActiveFor(url)) {
-            restore(url)
-            return
-        }
-        translate(runtime, config, url, markActiveTab)
-    }
-
     fun restore(targetUrl: String? = null) {
         pendingCommand = null
         _externalStatus.value = null

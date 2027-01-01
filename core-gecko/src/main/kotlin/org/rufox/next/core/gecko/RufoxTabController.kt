@@ -658,21 +658,8 @@ class RufoxTabController(
             recordActiveTab(tabId)
         }
         _state.update { cur ->
-            val nextTabs = if (groupId != null) {
-                val lastGroupIdx = cur.tabs.indexOfLast { it.groupId == groupId }
-                if (lastGroupIdx >= 0) {
-                    val list = ArrayList<RufoxTab>(cur.tabs.size + 1)
-                    list.addAll(cur.tabs)
-                    list.add(lastGroupIdx + 1, tab)
-                    list
-                } else {
-                    cur.tabs + tab
-                }
-            } else {
-                cur.tabs + tab
-            }
             cur.copy(
-                tabs = nextTabs,
+                tabs = cur.tabs + tab,
                 activeTabId = if (select) tabId else cur.activeTabId
             )
         }
@@ -976,17 +963,6 @@ class RufoxTabController(
         persistCurrent()
     }
 
-    fun reorderGroup(draggedGroupId: String, targetGroupId: String, insertAfter: Boolean) {
-        if (draggedGroupId == targetGroupId) return
-        moveGridItem(
-            draggedId = draggedGroupId,
-            draggedIsGroup = true,
-            targetId = targetGroupId,
-            targetIsGroup = true,
-            insertAfter = insertAfter
-        )
-    }
-
     fun moveGridItem(
         draggedId: String,
         draggedIsGroup: Boolean,
@@ -1050,17 +1026,22 @@ class RufoxTabController(
     fun closeTabsInContainer(contextId: String) {
         val cur = _state.value
         val toRemove = cur.tabs.filter { !it.isPrivate && it.contextId == contextId }.map { it.id }.toSet()
+        if (toRemove.isEmpty()) return
+        stopMediaIfInTabs(toRemove)
         toRemove.forEach { id ->
-            sessions.remove(id)?.close()
-            committedUrls.remove(id)
-            RufoxWebExtensionManager.detachSession(id)
+            closeSessionForTab(id)
         }
         val remaining = cur.tabs.filterNot { it.id in toRemove }
-        val nextActive = if (cur.activeTabId in toRemove) remaining.lastOrNull()?.id else cur.activeTabId
+        val nextActive = if (cur.activeTabId in toRemove) {
+            remaining.lastOrNull { !it.isPrivate && it.contextId == null }?.id ?: remaining.lastOrNull()?.id
+        } else {
+            cur.activeTabId
+        }
         _state.value = cur.copy(
             tabs = remaining,
             groups = TabPartitionLogic.pruneEmptyGroups(remaining, cur.groups),
             activeTabId = nextActive,
+            fullscreenTabId = if (cur.fullscreenTabId in toRemove) null else cur.fullscreenTabId,
             tabHistory = cur.tabHistory - toRemove
         )
         updateSessionActivity(nextActive)
@@ -1596,15 +1577,6 @@ class RufoxTabController(
         return group
     }
 
-    fun createGroupFromActiveOrFirst(isPrivate: Boolean, contextId: String?): RufoxTabGroup? {
-        val cur = _state.value
-        val effectiveContext = if (isPrivate) null else contextId
-        val candidates = TabPartitionLogic.tabsInPartition(cur.tabs, isPrivate, effectiveContext)
-            .filter { it.groupId == null }
-        val targetTab = candidates.firstOrNull { it.id == cur.activeTabId } ?: candidates.firstOrNull() ?: return null
-        return createGroupForTab(targetTab.id)
-    }
-
     fun addTabToGroup(tabId: String, groupId: String?) {
         _state.update { cur ->
             val moving = cur.tabs.firstOrNull { it.id == tabId } ?: return@update cur
@@ -1656,13 +1628,6 @@ class RufoxTabController(
         if (clean.isEmpty()) return
         _state.update { cur ->
             cur.copy(groups = cur.groups.map { if (it.id == groupId) it.copy(title = clean) else it })
-        }
-        persistCurrent()
-    }
-
-    fun toggleGroupCollapsed(groupId: String) {
-        _state.update { cur ->
-            cur.copy(groups = cur.groups.map { if (it.id == groupId) it.copy(isCollapsed = !it.isCollapsed) else it })
         }
         persistCurrent()
     }

@@ -138,29 +138,6 @@ object RufoxGeckoRuntime {
         cb.setQueryParameterStrippingPrivateBrowsingEnabled(true)
     }
 
-    fun clearCookiesForHost(
-        runtime: GeckoRuntime,
-        host: String,
-        onComplete: () -> Unit
-    ) {
-        val flags = StorageController.ClearFlags.COOKIES or StorageController.ClearFlags.DOM_STORAGES
-        runtime.storageController.clearDataFromHost(host, flags).accept(
-            { onComplete() },
-            { onComplete() }
-        )
-    }
-
-    fun clearSiteDataForHost(
-        runtime: GeckoRuntime,
-        host: String,
-        onComplete: () -> Unit
-    ) {
-        runtime.storageController.clearDataFromHost(host, StorageController.ClearFlags.SITE_DATA).accept(
-            { onComplete() },
-            { onComplete() }
-        )
-    }
-
     fun clearAllCookies(
         runtime: GeckoRuntime,
         onComplete: () -> Unit

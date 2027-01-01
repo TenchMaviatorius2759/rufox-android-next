@@ -43,6 +43,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -55,6 +56,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.RadioButtonChecked
@@ -113,6 +115,7 @@ import org.rufox.next.core.design.RufoxCircleButton
 import org.rufox.next.core.design.RufoxFaviconIcon
 import org.rufox.next.core.design.RufoxFloatingMenuOverlay
 import org.rufox.next.core.design.RufoxFloatingMenuRow
+import org.rufox.next.core.design.RufoxGlassDialogOverlay
 import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.design.RufoxIcons
 import org.rufox.next.core.design.RufoxMotion
@@ -1264,7 +1267,7 @@ fun RufoxAppRoot(
     ) {
         val geckoCaptureHandle = remember { RufoxGeckoCaptureHandle() }
         val hasBrowserModalOverlay = !isInPipMode &&
-            (menuOpen || siteInfoOpen || activeGroupMenuOpen || tabButtonMenuCanClose != null || contextMenuData != null || activeExtensionPopup != null)
+            (menuOpen || siteInfoOpen || activeGroupMenuOpen || tabButtonMenuCanClose != null || contextMenuData != null || activeExtensionPopup != null || pendingDownload != null)
 
         val baseLightBars = !effectivePrivate && stored.settings.themeMode == ThemeMode.LIGHT
         val effectiveLightStatusBar = if (!baseLightBars) false else !hasBrowserModalOverlay
@@ -1768,7 +1771,6 @@ fun RufoxAppRoot(
                                     onMoveTabToGroup = { tid, gid -> tabController.addTabToGroup(tid, gid) },
                                     onRemoveTabsFromGroup = { ids -> tabController.removeTabsFromGroup(ids) },
                                     onReorderTab = { dragId, targetId, after -> tabController.reorderTab(dragId, targetId, after) },
-                                    onReorderGroup = { dragId, targetId, after -> tabController.reorderGroup(dragId, targetId, after) },
                                     onMoveGridItem = { dragId, dragIsGrp, targetId, targetIsGrp, after ->
                                         tabController.moveGridItem(dragId, dragIsGrp, targetId, targetIsGrp, after)
                                     },
@@ -3060,46 +3062,33 @@ fun RufoxAppRoot(
             is WebPromptRequest.FilePicker, null -> Unit
         }
 
+        var cachedPendingDownload by remember { mutableStateOf<PendingDownloadRequest?>(null) }
         if (pendingDownload != null) {
-            val req = pendingDownload
-            val isInline = req.url.startsWith("blob:", ignoreCase = true) ||
-                req.url.startsWith("data:", ignoreCase = true)
-            val host = if (isInline) {
-                "Расширение / локальный файл"
-            } else {
-                RufoxUrlResolver.extractHost(req.url).ifBlank { "Загрузка" }
-            }
-            val sizeInfo = when {
-                req.totalBytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f МБ", req.totalBytes / (1024.0 * 1024.0))
-                req.totalBytes >= 1024L -> "${req.totalBytes / 1024L} КБ"
-                req.totalBytes > 0L -> "${req.totalBytes} Б"
-                else -> "Размер неизвестен"
-            }
-            AlertDialog(
-                onDismissRequest = { onClearPendingDownload(true) },
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = RufoxShapes.Dialog,
-                title = { Text("Скачать файл?", style = MaterialTheme.typography.titleMedium) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = req.fileName,
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "$sizeInfo · $host",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
-                dismissButton = {
-                    RufoxPillButton(text = "Отмена", primary = false) { onClearPendingDownload(true) }
-                },
-                confirmButton = {
-                    RufoxPillButton(text = "Скачать") {
+            cachedPendingDownload = pendingDownload
+        }
+        val activeDownloadReq = pendingDownload ?: cachedPendingDownload
+        BackHandler(enabled = pendingDownload != null && !isInPipMode) {
+            onClearPendingDownload(true)
+        }
+        val downloadGlass = LocalRufoxColors.current.glass
+        val downloadExt = LocalRufoxColors.current
+        RufoxGlassDialogOverlay(
+            visible = pendingDownload != null && !isInPipMode,
+            title = "Скачать файл?",
+            onDismiss = { onClearPendingDownload(true) },
+            buttons = {
+                RufoxPillButton(
+                    text = "Отмена",
+                    primary = false,
+                    containerColor = downloadGlass.modalInnerCardElevated,
+                    hapticsEnabled = stored.settings.hapticsEnabled
+                ) { onClearPendingDownload(true) }
+                RufoxPillButton(
+                    text = "Скачать",
+                    hapticsEnabled = stored.settings.hapticsEnabled
+                ) {
+                    val req = pendingDownload
+                    if (req != null) {
                         onClearPendingDownload(false)
                         downloadManager.enqueueStreamDownload(
                             url = req.url,
@@ -3111,7 +3100,66 @@ fun RufoxAppRoot(
                         )
                     }
                 }
-            )
+            }
+        ) {
+            if (activeDownloadReq != null) {
+                val isInline = activeDownloadReq.url.startsWith("blob:", ignoreCase = true) ||
+                    activeDownloadReq.url.startsWith("data:", ignoreCase = true)
+                val host = if (isInline) {
+                    "Расширение / локальный файл"
+                } else {
+                    RufoxUrlResolver.extractHost(activeDownloadReq.url).ifBlank { "Загрузка" }
+                }
+                val sizeInfo = when {
+                    activeDownloadReq.totalBytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f МБ", activeDownloadReq.totalBytes / (1024.0 * 1024.0))
+                    activeDownloadReq.totalBytes >= 1024L -> "${activeDownloadReq.totalBytes / 1024L} КБ"
+                    activeDownloadReq.totalBytes > 0L -> "${activeDownloadReq.totalBytes} Б"
+                    else -> "Размер неизвестен"
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(downloadGlass.modalInnerCard)
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(downloadExt.primarySoft),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = activeDownloadReq.fileName,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "$sizeInfo · $host",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
         }
 
         if (extensionPrompt != null) {
@@ -3573,7 +3621,7 @@ fun RufoxAppRoot(
             addressEditorOpen || findBarOpen || menuOpen || siteInfoOpen ||
             translateSheetOpen || snippetTranslation != null || historySheetForward != null ||
             addressMenuFromBrowser != null || tabButtonMenuCanClose != null ||
-            contextMenuData != null || containerPickerUrl != null
+            contextMenuData != null || containerPickerUrl != null || pendingDownload != null
         val showUndoClosedBanner = engineState.lastUndoAction != null &&
             !engineState.isInFullscreen &&
             !isInPipMode &&

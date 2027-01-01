@@ -201,22 +201,6 @@ class RufoxDownloadManager(
         }
     }
 
-    fun deleteDownload(item: RufoxDownloadItem, deleteFile: Boolean) {
-        pausedIds.remove(item.id)
-        activeJobs.remove(item.id)?.cancel()
-        liveItems.remove(item.id)
-        scope.launch(Dispatchers.IO) {
-            val shouldRemoveFile = deleteFile ||
-                item.status == DownloadStatus.IN_PROGRESS ||
-                item.status == DownloadStatus.PAUSED
-            if (shouldRemoveFile) {
-                deleteUriSilently(item.contentUri)
-            }
-            repository.removeDownload(item.id)
-            onDownloadNotification(item.copy(status = DownloadStatus.CANCELLED))
-        }
-    }
-
     fun deleteDownloads(items: List<RufoxDownloadItem>, deleteFiles: Boolean) {
         if (items.isEmpty()) return
         val ids = items.map { it.id }.toSet()
@@ -368,9 +352,12 @@ class RufoxDownloadManager(
     }
 
     fun handoffExternalManager(url: String, mimeType: String): Boolean {
+        val parsed = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+        val scheme = parsed.scheme?.lowercase(Locale.ROOT)
+        if (scheme != "http" && scheme != "https") return false
         return runCatching {
             val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(Uri.parse(url), mimeType.substringBefore(';').trim().ifBlank { "*/*" })
+                setDataAndType(parsed, mimeType.substringBefore(';').trim().ifBlank { "*/*" })
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(Intent.createChooser(intent, "Открыть в менеджере загрузок").apply {
@@ -638,11 +625,14 @@ class RufoxDownloadManager(
         val meta = uri.substring(5, comma)
         val payload = uri.substring(comma + 1)
         val isBase64 = meta.split(';').any { it.trim().equals("base64", ignoreCase = true) }
-        return if (isBase64) {
+        val maxEncoded = if (isBase64) (MAX_DATA_URI_BYTES / 3L) * 4L + 16L else MAX_DATA_URI_BYTES.toLong() * 3L
+        if (payload.length.toLong() > maxEncoded) return null
+        val bytes = if (isBase64) {
             runCatching { Base64.decode(payload, Base64.DEFAULT) }.getOrNull()
         } else {
             percentDecodeRfc2397(payload)
-        }
+        } ?: return null
+        return if (bytes.size <= MAX_DATA_URI_BYTES) bytes else null
     }
 
     private fun percentDecodeRfc2397(input: String): ByteArray {
@@ -700,20 +690,33 @@ class RufoxDownloadManager(
     private fun resolveRelativeDownloadPath(configuredPath: String): String {
         val prefix = "/storage/emulated/0/"
         val stripped = configuredPath.trim().removePrefix(prefix).trim('/')
-        return if (stripped.startsWith(Environment.DIRECTORY_DOWNLOADS)) {
-            stripped
+        val segments = stripped.split('/').filter { it.isNotEmpty() }
+        val hasUnsafeSegment = segments.any { it == "." || it == ".." || it.contains('\\') || it.contains('\u0000') }
+        return if (!hasUnsafeSegment && segments.firstOrNull() == Environment.DIRECTORY_DOWNLOADS) {
+            segments.joinToString("/")
         } else {
             Environment.DIRECTORY_DOWNLOADS
         }
     }
 
     private fun sanitizeFileName(raw: String, mimeType: String): String {
-        val cleaned = raw
-            .replace('/', '_')
-            .replace('\\', '_')
-            .replace('\u0000', '_')
+        val sb = StringBuilder(raw.length.coerceAtMost(140))
+        for (ch in raw) {
+            if (sb.length >= 140) break
+            val code = ch.code
+            val isBidiControl = code in 0x202A..0x202E || code in 0x2066..0x2069 || code == 0x200E || code == 0x200F
+            val isControl = code < 0x20 || code == 0x7F
+            when {
+                isBidiControl || isControl -> continue
+                ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|' -> sb.append('_')
+                else -> sb.append(ch)
+            }
+        }
+        val cleaned = sb.toString()
+            .replace("..", "_")
             .trim()
-            .take(140)
+            .trimStart('.')
+            .trim()
         if (cleaned.isNotBlank()) return cleaned
         val ext = when {
             mimeType.contains("json") -> "json"
@@ -729,6 +732,7 @@ class RufoxDownloadManager(
     }
 
     companion object {
+        private const val MAX_DATA_URI_BYTES = 32 * 1024 * 1024
         fun resolveEffectiveMimeType(fileName: String, rawMime: String?): String {
             val base = RufoxDownloadClassifier.resolveMimeType(fileName, rawMime)
             if (base != "application/octet-stream") return base
