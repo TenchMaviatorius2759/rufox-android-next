@@ -28,4 +28,5 @@ android {
 dependencies {
     implementation(project(":core-design"))
     implementation(project(":core-model"))
+    implementation(libs.androidx.activity.compose)
 }

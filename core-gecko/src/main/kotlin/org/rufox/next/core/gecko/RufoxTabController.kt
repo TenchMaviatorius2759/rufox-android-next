@@ -30,6 +30,7 @@ import org.rufox.next.core.model.MediaPlaybackState
 import org.rufox.next.core.model.MinistryCertPolicy
 import org.rufox.next.core.model.PermissionPolicy
 import org.rufox.next.core.model.PersistedSessionState
+import org.rufox.next.core.model.RecentlyClosedTabsLogic
 import org.rufox.next.core.model.RufoxDefaults
 import org.rufox.next.core.model.RufoxTab
 import org.rufox.next.core.model.RufoxTabGroup
@@ -42,6 +43,7 @@ import org.rufox.next.core.model.TabHistoryEntry
 import org.rufox.next.core.model.TabHistoryNavigationLogic
 import org.rufox.next.core.model.TabPartitionLogic
 import org.rufox.next.core.model.TabSwipeOutcome
+import org.rufox.next.core.model.TabsPage
 import org.rufox.next.core.model.ThemeMode
 import org.rufox.next.core.model.TrackingProtectionLevel
 import org.rufox.next.core.model.TranslationPhase
@@ -71,6 +73,7 @@ data class BrowserEngineState(
     val tabHistory: Map<String, List<TabHistoryEntry>> = emptyMap(),
     val awaitingFirstPaintTabIds: Set<String> = emptySet(),
     val closedTabsQueue: List<ClosedTabSnapshot> = emptyList(),
+    val recentlyClosedTabs: List<ClosedTabSnapshot> = emptyList(),
     val sessionRevision: Int = 0
 ) {
     val lastClosedTab: ClosedTabSnapshot?
@@ -148,6 +151,8 @@ class RufoxTabController(
     private var activityStoppedAtMs: Long = 0L
     private val _state = MutableStateFlow(BrowserEngineState())
     val state: StateFlow<BrowserEngineState> = _state.asStateFlow()
+    private val _activeScrollY = MutableStateFlow(0)
+    val activeScrollY: StateFlow<Int> = _activeScrollY.asStateFlow()
     private var restored = false
     private var activeMediaSession: MediaSession? = null
     private var currentMediaState: MediaPlaybackState = MediaPlaybackState()
@@ -652,6 +657,7 @@ class RufoxTabController(
         }
         getSession(tabId)
         recordActiveTab(tabId)
+        _activeScrollY.value = 0
         _state.update {
             it.copy(
                 activeTabId = tabId,
@@ -997,16 +1003,25 @@ class RufoxTabController(
             recordActiveTab(nextActiveId)
         }
         val nowMs = System.currentTimeMillis()
-        val nextClosedQueue = if (!target.isPrivate && RufoxUrlResolver.isSafeNavigableUrl(target.url) && target.url != "about:blank") {
-            val snap = ClosedTabSnapshot(
+        val snap = if (!target.isPrivate && RufoxUrlResolver.isSafeNavigableUrl(target.url) && target.url != "about:blank") {
+            ClosedTabSnapshot(
                 tab = target,
                 group = target.groupId?.let { gid -> cur.groups.firstOrNull { it.id == gid } },
                 closedAtMillis = nowMs,
                 expiresAtMillis = nowMs + ClosedTabQueueLogic.UNDO_TIMEOUT_MS
             )
+        } else {
+            null
+        }
+        val nextClosedQueue = if (snap != null) {
             ClosedTabQueueLogic.push(cur.closedTabsQueue, snap, nowMs)
         } else {
             ClosedTabQueueLogic.pruneExpired(cur.closedTabsQueue, nowMs)
+        }
+        val nextRecentlyClosed = if (snap != null) {
+            RecentlyClosedTabsLogic.record(cur.recentlyClosedTabs, snap)
+        } else {
+            cur.recentlyClosedTabs
         }
         _state.value = cur.copy(
             tabs = remaining,
@@ -1014,7 +1029,8 @@ class RufoxTabController(
             activeTabId = nextActiveId,
             fullscreenTabId = if (cur.fullscreenTabId == tabId) null else cur.fullscreenTabId,
             tabHistory = cur.tabHistory - tabId,
-            closedTabsQueue = nextClosedQueue
+            closedTabsQueue = nextClosedQueue,
+            recentlyClosedTabs = nextRecentlyClosed
         )
         updateSessionActivity(nextActiveId)
         persistCurrent()
@@ -1086,7 +1102,12 @@ class RufoxTabController(
             }
             grp.id
         }
-        _state.update { it.copy(closedTabsQueue = remainingQueue) }
+        _state.update { cur ->
+            cur.copy(
+                closedTabsQueue = remainingQueue,
+                recentlyClosedTabs = RecentlyClosedTabsLogic.remove(cur.recentlyClosedTabs, savedTab.id, snapshot.closedAtMillis)
+            )
+        }
         openNewTab(
             url = savedTab.url,
             isPrivate = savedTab.isPrivate,
@@ -1095,6 +1116,123 @@ class RufoxTabController(
             desktopMode = savedTab.isDesktopMode,
             select = shouldSelect
         )
+        return true
+    }
+
+    fun restoreRecentlyClosedTab(snapshot: ClosedTabSnapshot, select: Boolean = true): Boolean {
+        val savedTab = snapshot.tab
+        val restoredGroupId = snapshot.group?.let { grp ->
+            val exists = _state.value.groups.any { it.id == grp.id }
+            if (!exists) {
+                _state.update { cur -> cur.copy(groups = cur.groups + grp) }
+            }
+            grp.id
+        }
+        _state.update { cur ->
+            cur.copy(
+                recentlyClosedTabs = RecentlyClosedTabsLogic.remove(cur.recentlyClosedTabs, savedTab.id, snapshot.closedAtMillis),
+                closedTabsQueue = cur.closedTabsQueue.filterNot {
+                    it.tab.id == savedTab.id && it.closedAtMillis == snapshot.closedAtMillis
+                }
+            )
+        }
+        openNewTab(
+            url = savedTab.url,
+            isPrivate = savedTab.isPrivate,
+            contextId = savedTab.contextId,
+            groupId = restoredGroupId,
+            desktopMode = savedTab.isDesktopMode,
+            select = select
+        )
+        return true
+    }
+
+    fun clearRecentlyClosedTabs() {
+        _state.update { it.copy(recentlyClosedTabs = emptyList()) }
+    }
+
+    fun createGroupFromSelection(tabIds: Set<String>): RufoxTabGroup? {
+        if (tabIds.isEmpty()) return null
+        val cur = _state.value
+        val selected = cur.tabs.filter { it.id in tabIds }
+        if (selected.isEmpty()) return null
+        val first = selected.first()
+        val samePartition = selected.filter { it.isPrivate == first.isPrivate && it.contextId == first.contextId }
+        if (samePartition.isEmpty()) return null
+        val existingNames = cur.groups.map { it.title }.toSet()
+        val title = RufoxTabGroupName.suggestFromUrls(samePartition.map { it.url }, existingNames)
+        val color = RufoxDefaults.groupPalette[cur.groups.size % RufoxDefaults.groupPalette.size]
+        val group = RufoxTabGroup(
+            id = UUID.randomUUID().toString(),
+            title = title,
+            colorArgb = color,
+            isPrivate = first.isPrivate,
+            contextId = first.contextId
+        )
+        val moveIds = samePartition.map { it.id }.toSet()
+        _state.update { stateNow ->
+            val nextTabs = stateNow.tabs.map { tab ->
+                if (tab.id in moveIds) tab.copy(groupId = group.id) else tab
+            }
+            stateNow.copy(
+                tabs = nextTabs,
+                groups = TabPartitionLogic.pruneEmptyGroups(nextTabs, stateNow.groups + group)
+            )
+        }
+        persistCurrent()
+        return group
+    }
+
+    fun closeAllTabsOnPage(page: TabsPage): Boolean {
+        val cur = _state.value
+        val matching = cur.tabs.filter { tab ->
+            when (page) {
+                TabsPage.NORMAL -> !tab.isPrivate && tab.contextId == null
+                TabsPage.INCOGNITO -> tab.isPrivate
+                TabsPage.CONTAINERS -> !tab.isPrivate && tab.contextId != null
+            }
+        }
+        if (matching.isEmpty()) return false
+        val removeIds = matching.map { it.id }.toSet()
+        if (currentMediaState.tabId in removeIds) {
+            clearActiveMediaState()
+        }
+        val nowMs = System.currentTimeMillis()
+        var nextRecent = cur.recentlyClosedTabs
+        matching.forEachIndexed { idx, tab ->
+            sessions.remove(tab.id)?.close()
+            committedUrls.remove(tab.id)
+            recentActiveTabIds.remove(tab.id)
+            paintCurtainRunnables.remove(tab.id)?.let { mainHandler.removeCallbacks(it) }
+            if (pipKeepActiveTabId == tab.id) {
+                pipKeepActiveTabId = null
+            }
+            RufoxWebExtensionManager.detachSession(tab.id)
+            if (!tab.isPrivate && RufoxUrlResolver.isSafeNavigableUrl(tab.url) && tab.url != "about:blank") {
+                val snap = ClosedTabSnapshot(
+                    tab = tab,
+                    group = tab.groupId?.let { gid -> cur.groups.firstOrNull { it.id == gid } },
+                    closedAtMillis = nowMs + idx
+                )
+                nextRecent = RecentlyClosedTabsLogic.record(nextRecent, snap)
+            }
+        }
+        val remaining = cur.tabs.filterNot { it.id in removeIds }
+        val nextActive = if (cur.activeTabId in removeIds) {
+            remaining.lastOrNull { !it.isPrivate && it.contextId == null }?.id ?: remaining.lastOrNull()?.id
+        } else {
+            cur.activeTabId
+        }
+        _state.value = cur.copy(
+            tabs = remaining,
+            groups = TabPartitionLogic.pruneEmptyGroups(remaining, cur.groups),
+            activeTabId = nextActive,
+            fullscreenTabId = if (cur.fullscreenTabId in removeIds) null else cur.fullscreenTabId,
+            tabHistory = cur.tabHistory - removeIds,
+            recentlyClosedTabs = nextRecent
+        )
+        updateSessionActivity(nextActive)
+        persistCurrent()
         return true
     }
 
@@ -1291,18 +1429,30 @@ class RufoxTabController(
 
     fun deleteGroupAndTabs(groupId: String) {
         val cur = _state.value
-        val toRemove = cur.tabs.filter { it.groupId == groupId }.map { it.id }.toSet()
-        toRemove.forEach { id ->
-            sessions.remove(id)?.close()
-            committedUrls.remove(id)
-            RufoxWebExtensionManager.detachSession(id)
+        val targetGroup = cur.groups.firstOrNull { it.id == groupId }
+        val removedTabs = cur.tabs.filter { it.groupId == groupId }
+        val toRemove = removedTabs.map { it.id }.toSet()
+        val nowMs = System.currentTimeMillis()
+        var nextRecent = cur.recentlyClosedTabs
+        removedTabs.forEachIndexed { idx, tab ->
+            sessions.remove(tab.id)?.close()
+            committedUrls.remove(tab.id)
+            recentActiveTabIds.remove(tab.id)
+            RufoxWebExtensionManager.detachSession(tab.id)
+            if (!tab.isPrivate && RufoxUrlResolver.isSafeNavigableUrl(tab.url) && tab.url != "about:blank") {
+                nextRecent = RecentlyClosedTabsLogic.record(
+                    nextRecent,
+                    ClosedTabSnapshot(tab = tab, group = targetGroup, closedAtMillis = nowMs + idx)
+                )
+            }
         }
         val remaining = cur.tabs.filterNot { it.id in toRemove }
         val nextActive = if (cur.activeTabId in toRemove) remaining.lastOrNull()?.id else cur.activeTabId
         _state.value = cur.copy(
             tabs = remaining,
             groups = TabPartitionLogic.pruneEmptyGroups(remaining, cur.groups.filterNot { it.id == groupId }),
-            activeTabId = nextActive
+            activeTabId = nextActive,
+            recentlyClosedTabs = nextRecent
         )
         updateSessionActivity(nextActive)
         persistCurrent()
@@ -2126,6 +2276,7 @@ class RufoxTabController(
                     markTabAwaitingFirstPaint(tabId)
                 }
                 if (tabId == _state.value.activeTabId) {
+                    _activeScrollY.value = 0
                     onActiveScrollChanged(0)
                     if (lastMarkedActiveTabId != tabId) {
                         updateSessionActivity(tabId)
@@ -2255,6 +2406,7 @@ class RufoxTabController(
         session.scrollDelegate = object : GeckoSession.ScrollDelegate {
             override fun onScrollChanged(session: GeckoSession, scrollX: Int, scrollY: Int) {
                 if (tabId == _state.value.activeTabId) {
+                    _activeScrollY.value = scrollY
                     onActiveScrollChanged(scrollY)
                 }
             }

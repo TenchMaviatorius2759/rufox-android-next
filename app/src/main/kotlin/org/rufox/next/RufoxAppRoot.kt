@@ -251,7 +251,6 @@ fun RufoxAppRoot(
     siteCleaner: RufoxSiteCleaner,
     activeExtensionPopup: ActiveExtensionPopup?,
     externalTranslation: PageTranslationState? = null,
-    activeScrollY: Int = 0,
     settledImeBottomPx: Int = 0,
     surfaceColorArgb: Int = 0xFF15141A.toInt(),
     isInPipMode: Boolean = false,
@@ -1325,7 +1324,7 @@ fun RufoxAppRoot(
                     canSwipePrevTab = engineState.canSwipePrevTab,
                     canSwipeNextTab = engineState.canSwipeNextTab,
                     collapseToolbarOnScroll = stored.settings.collapseToolbarOnScroll,
-                    activeScrollY = activeScrollY,
+                    activeScrollYFlow = tabController.activeScrollY,
                     isActiveBrowserRoute = browserRouteActive,
                     settledImeBottomPx = settledImeBottomPx,
                     surfaceColorArgb = surfaceColorArgb,
@@ -1728,6 +1727,7 @@ fun RufoxAppRoot(
                                     activePage = activeTabsPage,
                                     hapticsEnabled = stored.settings.hapticsEnabled,
                                     hasUndoBanner = tabsUndoVisible,
+                                    recentlyClosedTabs = engineState.recentlyClosedTabs,
                                     onSelectPage = { activeTabsPage = it },
                                     onSelectTab = { id ->
                                         pendingHomeGroupId = null
@@ -1747,6 +1747,16 @@ fun RufoxAppRoot(
                                         ids.forEach { RufoxTabThumbnailCache.remove(it) }
                                         tabController.closeTabs(ids)
                                     },
+                                    onCloseAllTabsOnPage = { page ->
+                                        engineState.tabs.filter { t ->
+                                            when (page) {
+                                                TabsPage.NORMAL -> !t.isPrivate && t.contextId == null
+                                                TabsPage.INCOGNITO -> t.isPrivate
+                                                TabsPage.CONTAINERS -> !t.isPrivate && t.contextId != null
+                                            }
+                                        }.forEach { RufoxTabThumbnailCache.remove(it.id) }
+                                        tabController.closeAllTabsOnPage(page)
+                                    },
                                     onCreateTab = { isPriv, ctxId ->
                                         pendingHomeGroupId = null
                                         homeIsPrivate = isPriv
@@ -1764,6 +1774,7 @@ fun RufoxAppRoot(
                                     },
                                     onCreateGroupForTab = { tid -> tabController.createGroupForTab(tid) },
                                     onCreateGroupFromTabs = { dragId, targetId -> tabController.createGroupFromTabs(dragId, targetId) },
+                                    onCreateGroupFromSelection = { ids -> tabController.createGroupFromSelection(ids) },
                                     onMoveTabToGroup = { tid, gid -> tabController.addTabToGroup(tid, gid) },
                                     onRemoveTabsFromGroup = { ids -> tabController.removeTabsFromGroup(ids) },
                                     onReorderTab = { dragId, targetId, after -> tabController.reorderTab(dragId, targetId, after) },
@@ -1771,6 +1782,12 @@ fun RufoxAppRoot(
                                     onRecolorGroup = { gid, colorArgb -> tabController.recolorGroup(gid, colorArgb) },
                                     onUngroup = { gid -> tabController.ungroup(gid) },
                                     onDeleteGroup = { gid -> tabController.deleteGroupAndTabs(gid) },
+                                    onRestoreRecentlyClosedTab = { snap ->
+                                        pendingHomeGroupId = null
+                                        tabController.restoreRecentlyClosedTab(snap, select = true)
+                                        navigate(AppRoute.Browser)
+                                    },
+                                    onClearRecentlyClosedTabs = { tabController.clearRecentlyClosedTabs() },
                                     onCopyTabUrl = { copyToClipboard(it) },
                                     onShareTabUrl = { shareText(it) }
                                 )

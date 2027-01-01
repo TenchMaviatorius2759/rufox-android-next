@@ -397,4 +397,71 @@ class DomainLogicTest {
         )
         assertEquals(listOf(TranslatorProvider.GOOGLE, TranslatorProvider.YANDEX), TranslatorProvider.entries)
     }
+
+    @Test
+    fun recentlyClosedTabsDeduplicateCapAndSkipPrivate() {
+        val priv = ClosedTabSnapshot(RufoxTab("p1", "https://secret.example", "P", isPrivate = true), null, 100L)
+        val blank = ClosedTabSnapshot(RufoxTab("b1", "about:blank", "Blank"), null, 101L)
+        assertTrue(RecentlyClosedTabsLogic.record(emptyList(), priv).isEmpty())
+        assertTrue(RecentlyClosedTabsLogic.record(emptyList(), blank).isEmpty())
+
+        var list = emptyList<ClosedTabSnapshot>()
+        val s1 = ClosedTabSnapshot(RufoxTab("t1", "https://github.com/a#top", "GH1"), null, 200L)
+        val s2 = ClosedTabSnapshot(RufoxTab("t2", "https://habr.com/ru", "Habr"), null, 300L)
+        val s3 = ClosedTabSnapshot(RufoxTab("t3", "https://github.com/a#bottom", "GH2"), null, 400L)
+        list = RecentlyClosedTabsLogic.record(list, s1)
+        list = RecentlyClosedTabsLogic.record(list, s2)
+        list = RecentlyClosedTabsLogic.record(list, s3)
+        assertEquals(listOf("t3", "t2"), list.map { it.tab.id })
+
+        val removed = RecentlyClosedTabsLogic.remove(list, "t3", 400L)
+        assertEquals(listOf("t2"), removed.map { it.tab.id })
+
+        var capped = emptyList<ClosedTabSnapshot>()
+        for (i in 1..30) {
+            capped = RecentlyClosedTabsLogic.record(
+                capped,
+                ClosedTabSnapshot(RufoxTab("r$i", "https://site$i.example", "S$i"), null, 1000L + i)
+            )
+        }
+        assertEquals(RecentlyClosedTabsLogic.MAX_HISTORY_SIZE, capped.size)
+        assertEquals("r30", capped.first().tab.id)
+    }
+
+    @Test
+    fun tabsFocusResolvesActiveGroupOrStandaloneIndex() {
+        val groups = listOf(listOf("g1a", "g1b"), listOf("g2a", "g2b"))
+        val standalone = listOf("s1", "s2", "s3")
+        assertEquals(0, TabsFocusLogic.resolveActiveGridIndex(groups, standalone, "g1b"))
+        assertEquals(1, TabsFocusLogic.resolveActiveGridIndex(groups, standalone, "g2a"))
+        assertEquals(3, TabsFocusLogic.resolveActiveGridIndex(groups, standalone, "s2"))
+        assertEquals(-1, TabsFocusLogic.resolveActiveGridIndex(groups, standalone, "missing"))
+        assertEquals(-1, TabsFocusLogic.resolveActiveGridIndex(groups, standalone, null))
+    }
+
+    @Test
+    fun dynamicToolbarSnapVisualsAndUrlExpandLogic() {
+        assertEquals(200f, DynamicToolbarSnapLogic.resolveSnapTarget(24f, 200f, 520f, 24f, 6f), 0.01f)
+        assertEquals(0f, DynamicToolbarSnapLogic.resolveSnapTarget(176f, 200f, -520f, -24f, -6f), 0.01f)
+        assertEquals(200f, DynamicToolbarSnapLogic.resolveSnapTarget(140f, 200f, -120f, 90f, 4f), 0.01f)
+        assertEquals(0f, DynamicToolbarSnapLogic.resolveSnapTarget(60f, 200f, 120f, -90f, -4f), 0.01f)
+
+        val fullyHidden = DynamicToolbarSnapLogic.computeVisualState(199f, 200f, canCollapse = true)
+        assertTrue(fullyHidden.fullyHidden)
+        assertEquals(0f, fullyHidden.alpha, 0.001f)
+        assertEquals(212f, fullyHidden.offsetPx, 0.01f)
+
+        val fadingOut = DynamicToolbarSnapLogic.computeVisualState(180f, 200f, canCollapse = true)
+        assertFalse(fadingOut.fullyHidden)
+        assertTrue(fadingOut.alpha in 0.45f..0.55f)
+
+        val expanded = DynamicToolbarSnapLogic.computeVisualState(0f, 200f, canCollapse = true)
+        assertFalse(expanded.fullyHidden)
+        assertEquals(1f, expanded.alpha, 0.001f)
+
+        assertFalse(DynamicToolbarSnapLogic.shouldExpandOnUrlChange("https://m.youtube.com/watch?v=1", "https://m.youtube.com/watch?v=1#comments"))
+        assertFalse(DynamicToolbarSnapLogic.shouldExpandOnUrlChange("https://habr.com/ru/feed/?page=1", "https://habr.com/ru/feed/?page=2"))
+        assertTrue(DynamicToolbarSnapLogic.shouldExpandOnUrlChange("https://habr.com/ru/feed/", "https://habr.com/ru/articles/123/"))
+        assertTrue(DynamicToolbarSnapLogic.shouldExpandOnUrlChange("https://habr.com/ru/feed/", "https://github.com/"))
+    }
 }

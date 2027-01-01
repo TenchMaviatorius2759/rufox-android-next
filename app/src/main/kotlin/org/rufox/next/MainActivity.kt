@@ -99,7 +99,6 @@ class MainActivity : ComponentActivity() {
     private var pendingWebPrompt by mutableStateOf<WebPromptRequest?>(null)
     private var pendingExtensionOptionsUrl by mutableStateOf<String?>(null)
     private var popupRouteRequest by mutableIntStateOf(0)
-    private var activeScrollY by mutableIntStateOf(0)
     private var settledImeBottomPx by mutableIntStateOf(0)
     private var imeAnimationRunning: Boolean = false
     private val imeSafetyWatchdog = Runnable {
@@ -193,9 +192,6 @@ class MainActivity : ComponentActivity() {
                     mediaState,
                     tabController.currentMediaArtwork()
                 )
-            },
-            onActiveScrollChanged = { scrollY ->
-                activeScrollY = scrollY
             },
             onRequestNotificationPermission = {
                 runOnUiThread { requestPostNotificationsIfNeeded(force = true) }
@@ -455,7 +451,6 @@ class MainActivity : ComponentActivity() {
                 siteCleaner = siteCleaner,
                 activeExtensionPopup = activeExtensionPopup,
                 externalTranslation = externalTranslation,
-                activeScrollY = activeScrollY,
                 settledImeBottomPx = settledImeBottomPx,
                 surfaceColorArgb = currentSurfaceColorArgb,
                 isInPipMode = isInPipMode,

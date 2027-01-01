@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -93,8 +94,10 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import org.mozilla.geckoview.GeckoSession
 import org.rufox.next.core.design.LocalRufoxColors
@@ -108,6 +111,7 @@ import org.rufox.next.core.design.rufoxPressScale
 import org.rufox.next.core.gecko.RufoxGeckoCaptureHandle
 import org.rufox.next.core.gecko.RufoxGeckoSurface
 import org.rufox.next.core.gecko.RufoxToolbarClipController
+import org.rufox.next.core.model.DynamicToolbarSnapLogic
 import org.rufox.next.core.model.PageTranslationState
 import org.rufox.next.core.model.RufoxContainer
 import org.rufox.next.core.model.RufoxTab
@@ -130,7 +134,7 @@ fun BrowserScreen(
     canSwipePrevTab: Boolean = false,
     canSwipeNextTab: Boolean = false,
     collapseToolbarOnScroll: Boolean = true,
-    activeScrollY: Int = 0,
+    activeScrollYFlow: StateFlow<Int>? = null,
     isActiveBrowserRoute: Boolean = true,
     settledImeBottomPx: Int = 0,
     surfaceColorArgb: Int = 0xFF15141A.toInt(),
@@ -191,10 +195,11 @@ fun BrowserScreen(
     val toolbarClipController = remember { RufoxToolbarClipController() }
     var toolbarSnapJob by remember { mutableStateOf<Job?>(null) }
     var isDraggingToolbar by remember { mutableStateOf(false) }
-    var prevScrollY by remember { mutableIntStateOf(0) }
+    var lastObservedUrl by remember { mutableStateOf<String?>(null) }
 
     val canCollapse = dynamicOverlayMode && !findBarOpen && toolbarHeightPx > 0
     val geckoDynamicMaxHeight = if (dynamicOverlayMode && toolbarHeightPx > 0) toolbarHeightPx else 0
+    val navBottomPx = WindowInsets.navigationBars.getBottom(density)
 
     fun applyToolbarOffset(rawPx: Float) {
         val maxH = if (canCollapse) toolbarHeightPx.toFloat().coerceAtLeast(0f) else 0f
@@ -219,7 +224,8 @@ fun BrowserScreen(
                 targetValue = clampedTarget,
                 animationSpec = spring(
                     dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow
+                    stiffness = 700f,
+                    visibilityThreshold = 0.5f
                 ),
                 initialVelocity = initialVelocityPx.coerceIn(-4500f, 4500f)
             ) {
@@ -233,13 +239,12 @@ fun BrowserScreen(
         toolbarSnapJob?.cancel()
         toolbarSnapJob = null
         isDraggingToolbar = false
-        prevScrollY = 0
+        lastObservedUrl = activeTab?.url
         applyToolbarOffset(0f)
     }
 
-    LaunchedEffect(activeTab?.url, findBarOpen, collapseToolbarOnScroll, hideChrome, isExtensionOrInternalPage, hideBottomToolbarForIme) {
+    LaunchedEffect(findBarOpen, collapseToolbarOnScroll, hideChrome, isExtensionOrInternalPage, hideBottomToolbarForIme) {
         isDraggingToolbar = false
-        prevScrollY = activeScrollY
         if (hiddenOffsetState.floatValue > 0.5f) {
             animateToolbarTo(0f)
         } else {
@@ -247,26 +252,38 @@ fun BrowserScreen(
         }
     }
 
-    LaunchedEffect(toolbarHeightPx, geckoDynamicMaxHeight) {
-        toolbarClipController.updateDynamicMaxHeight(geckoDynamicMaxHeight)
-        if (!isDraggingToolbar && toolbarHeightPx > 0 && hiddenOffsetState.floatValue > toolbarHeightPx.toFloat()) {
-            applyToolbarOffset(0f)
+    LaunchedEffect(activeTab?.url) {
+        val nextUrl = activeTab?.url
+        val shouldExpand = DynamicToolbarSnapLogic.shouldExpandOnUrlChange(lastObservedUrl, nextUrl)
+        lastObservedUrl = nextUrl
+        if (shouldExpand && !isDraggingToolbar && hiddenOffsetState.floatValue > 0.5f) {
+            animateToolbarTo(0f)
         }
     }
 
-    LaunchedEffect(activeScrollY, canCollapse, isDraggingToolbar) {
+    LaunchedEffect(toolbarHeightPx, geckoDynamicMaxHeight) {
+        toolbarClipController.updateDynamicMaxHeight(geckoDynamicMaxHeight)
+        if (!isDraggingToolbar && toolbarHeightPx > 0 && hiddenOffsetState.floatValue > toolbarHeightPx.toFloat()) {
+            applyToolbarOffset(toolbarHeightPx.toFloat())
+        }
+    }
+
+    LaunchedEffect(activeScrollYFlow, canCollapse) {
         if (!canCollapse) {
-            prevScrollY = activeScrollY
             if (hiddenOffsetState.floatValue > 0f) {
                 toolbarSnapJob?.cancel()
                 applyToolbarOffset(0f)
             }
             return@LaunchedEffect
         }
-        if (!isDraggingToolbar && prevScrollY > 24 && activeScrollY <= 4 && hiddenOffsetState.floatValue > 1f) {
-            animateToolbarTo(0f)
+        val flow = activeScrollYFlow ?: return@LaunchedEffect
+        var prevY = flow.value
+        flow.collect { scrollY ->
+            if (!isDraggingToolbar && scrollY <= 4 && prevY > 4 && hiddenOffsetState.floatValue > 0.5f) {
+                animateToolbarTo(0f)
+            }
+            prevY = scrollY
         }
-        prevScrollY = activeScrollY
     }
 
     val toolbarSurfaceColor = MaterialTheme.colorScheme.surfaceContainerLowest
@@ -352,17 +369,17 @@ fun BrowserScreen(
                         applyToolbarOffset(hiddenOffsetState.floatValue + deltaPx)
                     }
                 },
-                onVerticalDragEnd = { velocityPxPerSec ->
+                onVerticalDragEnd = { velocityPxPerSec, netDragPx, lastSigDeltaPx ->
                     if (canCollapse) {
                         isDraggingToolbar = false
                         val maxH = toolbarHeightPx.toFloat()
-                        val cur = hiddenOffsetState.floatValue
-                        val snapTarget = when {
-                            velocityPxPerSec >= 320f && cur > maxH * 0.08f -> maxH
-                            velocityPxPerSec <= -320f && cur < maxH * 0.92f -> 0f
-                            cur >= maxH * 0.45f -> maxH
-                            else -> 0f
-                        }
+                        val snapTarget = DynamicToolbarSnapLogic.resolveSnapTarget(
+                            currentOffsetPx = hiddenOffsetState.floatValue,
+                            maxHeightPx = maxH,
+                            velocityPxPerSec = velocityPxPerSec,
+                            netDragPx = netDragPx,
+                            lastSignificantDeltaPx = lastSigDeltaPx
+                        )
                         animateToolbarTo(snapTarget, initialVelocityPx = velocityPxPerSec)
                     } else {
                         isDraggingToolbar = false
@@ -374,15 +391,18 @@ fun BrowserScreen(
             )
 
             if (dynamicOverlayMode) {
-                Column(
+                Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .graphicsLayer {
+                        .offset {
                             val maxH = toolbarHeightPx.toFloat().coerceAtLeast(0f)
-                            val offset = if (canCollapse) hiddenOffsetState.floatValue.coerceIn(0f, maxH) else 0f
-                            translationY = offset
-                            alpha = if (canCollapse && maxH > 0f && offset >= maxH - 1f) 0f else 1f
+                            val visibleToolbarH = if (canCollapse) {
+                                (maxH - hiddenOffsetState.floatValue.coerceIn(0f, maxH)).coerceAtLeast(navBottomPx.toFloat())
+                            } else {
+                                maxH
+                            }
+                            IntOffset(0, -visibleToolbarH.roundToInt())
                         }
                 ) {
                     RufoxTranslationBanner(
@@ -394,18 +414,45 @@ fun BrowserScreen(
                         onRetry = onRetryTranslation,
                         onDismiss = onDismissTranslationBanner
                     )
-                    Surface(
-                        color = toolbarSurfaceColor,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onSizeChanged { size ->
-                                if (size.height > 0) {
-                                    toolbarHeightPx = size.height
+                }
+
+                Surface(
+                    color = toolbarSurfaceColor,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .offset {
+                            val maxH = toolbarHeightPx.toFloat().coerceAtLeast(0f)
+                            val visual = DynamicToolbarSnapLogic.computeVisualState(
+                                offsetPx = hiddenOffsetState.floatValue,
+                                maxHeightPx = maxH,
+                                canCollapse = canCollapse
+                            )
+                            IntOffset(0, visual.offsetPx.roundToInt())
+                        }
+                        .graphicsLayer {
+                            val maxH = toolbarHeightPx.toFloat().coerceAtLeast(0f)
+                            val visual = DynamicToolbarSnapLogic.computeVisualState(
+                                offsetPx = hiddenOffsetState.floatValue,
+                                maxHeightPx = maxH,
+                                canCollapse = canCollapse
+                            )
+                            alpha = visual.alpha
+                        }
+                        .onSizeChanged { size ->
+                            if (size.height > 0 && size.height != toolbarHeightPx) {
+                                val prevH = toolbarHeightPx
+                                val wasCollapsed = prevH > 0 && hiddenOffsetState.floatValue >= prevH - 2f
+                                toolbarHeightPx = size.height
+                                if (wasCollapsed) {
+                                    applyToolbarOffset(size.height.toFloat())
+                                } else if (hiddenOffsetState.floatValue > size.height.toFloat()) {
+                                    applyToolbarOffset(size.height.toFloat())
                                 }
                             }
-                    ) {
-                        renderToolbarContent()
-                    }
+                        }
+                ) {
+                    renderToolbarContent()
                 }
             }
 

@@ -1069,3 +1069,113 @@ object RufoxDownloadClassifier {
         }
     }
 }
+
+object RecentlyClosedTabsLogic {
+    const val MAX_HISTORY_SIZE: Int = 25
+
+    fun record(
+        history: List<ClosedTabSnapshot>,
+        snapshot: ClosedTabSnapshot,
+        maxSize: Int = MAX_HISTORY_SIZE
+    ): List<ClosedTabSnapshot> {
+        val url = snapshot.tab.url.trim()
+        if (snapshot.tab.isPrivate || url.isEmpty() || url == "about:blank" || !RufoxUrlResolver.isSafeNavigableUrl(url)) {
+            return history
+        }
+        val canon = TabHistoryNavigationLogic.canonicalDocumentUrl(url)
+        val filtered = history.filterNot {
+            TabHistoryNavigationLogic.canonicalDocumentUrl(it.tab.url) == canon
+        }
+        val next = listOf(snapshot) + filtered
+        return if (next.size > maxSize) next.take(maxSize) else next
+    }
+
+    fun remove(
+        history: List<ClosedTabSnapshot>,
+        tabId: String,
+        closedAtMillis: Long
+    ): List<ClosedTabSnapshot> {
+        return history.filterNot { it.tab.id == tabId && it.closedAtMillis == closedAtMillis }
+    }
+}
+
+object TabsFocusLogic {
+    fun resolveActiveGridIndex(
+        groupMemberIds: List<List<String>>,
+        standaloneTabIds: List<String>,
+        activeTabId: String?
+    ): Int {
+        if (activeTabId.isNullOrBlank()) return -1
+        val groupIdx = groupMemberIds.indexOfFirst { members -> activeTabId in members }
+        if (groupIdx >= 0) return groupIdx
+        val tabIdx = standaloneTabIds.indexOf(activeTabId)
+        return if (tabIdx >= 0) groupMemberIds.size + tabIdx else -1
+    }
+}
+
+data class ToolbarVisualState(
+    val offsetPx: Float,
+    val alpha: Float,
+    val fullyHidden: Boolean
+)
+
+object DynamicToolbarSnapLogic {
+    fun resolveSnapTarget(
+        currentOffsetPx: Float,
+        maxHeightPx: Float,
+        velocityPxPerSec: Float,
+        netDragPx: Float,
+        lastSignificantDeltaPx: Float
+    ): Float {
+        if (maxHeightPx <= 0f) return 0f
+        val cur = currentOffsetPx.coerceIn(0f, maxHeightPx)
+        val strongHideFlick = velocityPxPerSec >= 240f && (netDragPx > 10f || cur > maxHeightPx * 0.04f)
+        val strongRevealFlick = velocityPxPerSec <= -240f && (netDragPx < -10f || cur < maxHeightPx * 0.96f)
+        val contradictsNetDown = netDragPx > 32f && velocityPxPerSec < 0f && velocityPxPerSec > -480f
+        val contradictsNetUp = netDragPx < -32f && velocityPxPerSec > 0f && velocityPxPerSec < 480f
+        return when {
+            strongHideFlick && !contradictsNetUp -> maxHeightPx
+            strongRevealFlick && !contradictsNetDown -> 0f
+            lastSignificantDeltaPx > 0f && cur >= maxHeightPx * 0.35f -> maxHeightPx
+            lastSignificantDeltaPx < 0f && cur <= maxHeightPx * 0.65f -> 0f
+            cur >= maxHeightPx * 0.5f -> maxHeightPx
+            else -> 0f
+        }
+    }
+
+    fun computeVisualState(
+        offsetPx: Float,
+        maxHeightPx: Float,
+        canCollapse: Boolean
+    ): ToolbarVisualState {
+        if (!canCollapse || maxHeightPx <= 0f) {
+            return ToolbarVisualState(offsetPx = 0f, alpha = 1f, fullyHidden = false)
+        }
+        val clamped = offsetPx.coerceIn(0f, maxHeightPx)
+        val fraction = (clamped / maxHeightPx).coerceIn(0f, 1f)
+        if (fraction >= 0.992f) {
+            return ToolbarVisualState(offsetPx = maxHeightPx + 12f, alpha = 0f, fullyHidden = true)
+        }
+        val alpha = if (fraction > 0.80f) {
+            ((1f - fraction) / 0.20f).coerceIn(0f, 1f)
+        } else {
+            1f
+        }
+        return ToolbarVisualState(offsetPx = clamped, alpha = alpha, fullyHidden = false)
+    }
+
+    fun shouldExpandOnUrlChange(previousUrl: String?, nextUrl: String?): Boolean {
+        val prev = previousUrl?.trim().orEmpty()
+        val next = nextUrl?.trim().orEmpty()
+        if (prev.isEmpty() || next.isEmpty()) return false
+        val prevCanon = TabHistoryNavigationLogic.canonicalDocumentUrl(prev)
+        val nextCanon = TabHistoryNavigationLogic.canonicalDocumentUrl(next)
+        if (prevCanon == nextCanon) return false
+        val prevHost = RufoxUrlResolver.extractHost(prevCanon)
+        val nextHost = RufoxUrlResolver.extractHost(nextCanon)
+        if (prevHost != nextHost) return true
+        val prevPath = prevCanon.substringBefore('?')
+        val nextPath = nextCanon.substringBefore('?')
+        return prevPath != nextPath
+    }
+}
