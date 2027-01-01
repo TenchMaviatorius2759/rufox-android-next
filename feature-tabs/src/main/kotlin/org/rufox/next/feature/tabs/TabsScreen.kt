@@ -144,6 +144,7 @@ import org.rufox.next.core.design.RufoxFaviconIcon
 import org.rufox.next.core.design.RufoxFloatingMenuOverlay
 import org.rufox.next.core.design.RufoxFloatingMenuRow
 import org.rufox.next.core.design.RufoxGlassRole
+import org.rufox.next.core.design.RufoxGlassStatusBarOverlay
 import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.design.RufoxIcons
 import org.rufox.next.core.design.RufoxLiquidBackdropState
@@ -390,6 +391,14 @@ fun TabsScreen(
                 )
             }
         }
+
+        RufoxGlassStatusBarOverlay(
+            backdrop = liquidBackdrop,
+            redrawSignal = glassRedrawSignal,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .zIndex(15f)
+        )
 
         Box(
             modifier = Modifier
@@ -1090,11 +1099,14 @@ fun RufoxTabGroupDialog(
                     if (overflowOpen) overflowOpen = false
                 }
 
+            val dialogContentBackdrop = rememberRufoxLiquidBackdropState()
+            val popoverSpec = remember { RufoxGlassRole.POPOVER.spec() }
             val renderDialogContent: @Composable () -> Unit = {
                 Box(modifier = Modifier.fillMaxSize()) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
+                            .rufoxLiquidBackdropSource(dialogContentBackdrop)
                             .padding(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         Row(
@@ -1514,22 +1526,61 @@ fun RufoxTabGroupDialog(
 
                     AnimatedVisibility(
                         visible = overflowOpen,
-                        enter = fadeIn(RufoxMotion.effectsSpec(140)) + scaleIn(RufoxMotion.fastSpatialSpec(), initialScale = 0.92f),
-                        exit = fadeOut(RufoxMotion.effectsSpec(110)) + scaleOut(RufoxMotion.effectsSpec(110), targetScale = 0.94f),
+                        enter = fadeIn(RufoxMotion.effectsSpec(140)),
+                        exit = fadeOut(RufoxMotion.effectsSpec(110)),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(9f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(ext.scrim.copy(alpha = 0.44f))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { overflowOpen = false }
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = overflowOpen,
+                        enter = fadeIn(RufoxMotion.effectsSpec(140)) + scaleIn(
+                            animationSpec = RufoxMotion.fastSpatialSpec(),
+                            initialScale = 0.90f,
+                            transformOrigin = TransformOrigin(0.90f, 0f)
+                        ),
+                        exit = fadeOut(RufoxMotion.effectsSpec(110)) + scaleOut(
+                            animationSpec = RufoxMotion.effectsSpec(110),
+                            targetScale = 0.94f,
+                            transformOrigin = TransformOrigin(0.90f, 0f)
+                        ),
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(top = 52.dp, end = 12.dp)
+                            .padding(top = 54.dp, end = 12.dp)
                             .zIndex(10f)
                     ) {
-                        RufoxAdaptiveGlassSurface(
+                        RufoxLiquidGlassSurface(
+                            backdrop = dialogContentBackdrop,
                             shape = RoundedCornerShape(22.dp),
                             tintColor = glass.popoverTint,
+                            fallbackColor = glass.popoverFallback,
+                            blurRadius = popoverSpec.blurRadius,
+                            refractionHeight = popoverSpec.refractionHeight,
+                            dispersion = popoverSpec.dispersion,
+                            vibrancy = popoverSpec.vibrancy,
                             specularColor = glass.specularHighlight,
-                            specularAlpha = glass.specularAlpha,
+                            specularAlpha = (glass.specularAlpha * 1.25f).coerceAtMost(0.86f),
                             innerGlowColor = glass.innerGlowColor,
                             innerGlowAlpha = glass.innerGlowAlpha,
-                            shadowElevation = 10.dp,
-                            modifier = Modifier.width(248.dp)
+                            shadowElevation = 14.dp,
+                            redrawSignal = { thumbRev + groupTabs.size + (if (overflowOpen) 1 else 0) },
+                            modifier = Modifier
+                                .widthIn(min = 264.dp, max = 300.dp)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {}
                         ) {
                             Column(
                                 modifier = Modifier.padding(6.dp),

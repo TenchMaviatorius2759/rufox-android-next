@@ -363,6 +363,7 @@ fun RufoxSwitchRow(
     checked: Boolean,
     shape: Shape = RufoxShapes.Card,
     icon: ImageVector? = null,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
     hapticsEnabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit
 ) {
@@ -373,7 +374,7 @@ fun RufoxSwitchRow(
         icon = icon,
         iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
         iconBackground = MaterialTheme.colorScheme.surfaceContainerHigh,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        containerColor = containerColor,
         hapticsEnabled = hapticsEnabled,
         onClick = { onCheckedChange(!checked) },
         trailing = {

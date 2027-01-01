@@ -1,6 +1,8 @@
 package org.rufox.next.core.design
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
 import android.graphics.RenderEffect as AndroidRenderEffect
 import android.graphics.RuntimeShader
 import android.graphics.Shader
@@ -8,6 +10,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -20,11 +23,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CornerBasedShape
@@ -47,14 +53,20 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
@@ -94,21 +106,21 @@ data class RufoxGlassSpec(
 
 fun RufoxGlassRole.spec(): RufoxGlassSpec = when (this) {
     RufoxGlassRole.FLOATING_BAR -> RufoxGlassSpec(
-        blurRadius = 18.dp,
+        blurRadius = 22.dp,
         refractionHeight = 16.dp,
         dispersion = 1.8.dp,
         vibrancy = 1.24f,
         shadowElevation = 10.dp
     )
     RufoxGlassRole.POPOVER -> RufoxGlassSpec(
-        blurRadius = 20.dp,
+        blurRadius = 24.dp,
         refractionHeight = 12.dp,
         dispersion = 1.2.dp,
         vibrancy = 1.20f,
         shadowElevation = 12.dp
     )
     RufoxGlassRole.MODAL_SHEET -> RufoxGlassSpec(
-        blurRadius = 24.dp,
+        blurRadius = 26.dp,
         refractionHeight = 14.dp,
         dispersion = 1.2.dp,
         vibrancy = 1.18f,
@@ -348,6 +360,153 @@ private fun resolveCachedGlassEffect(
     return built
 }
 
+private fun Modifier.rufoxOuterGlassShadow(
+    shape: Shape,
+    elevation: Dp,
+    scratchPath: Path
+): Modifier {
+    if (elevation <= 0.dp) return this
+    return drawBehind {
+        val elevPx = elevation.toPx()
+        if (elevPx <= 0.5f) return@drawBehind
+        val outline = shape.createOutline(size, layoutDirection, this)
+        scratchPath.reset()
+        scratchPath.addOutline(outline)
+        clipPath(scratchPath, clipOp = ClipOp.Difference) {
+            val steps = 3
+            for (i in 1..steps) {
+                val spread = elevPx * (i.toFloat() / steps) * 0.65f
+                val shadowAlpha = (0.055f / i).coerceAtLeast(0.012f)
+                translate(top = elevPx * 0.14f) {
+                    drawOutline(
+                        outline = outline,
+                        color = Color.Black.copy(alpha = shadowAlpha),
+                        style = Stroke(width = spread * 2f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+fun computeTopBarLuminance(bitmap: ImageBitmap?): Float? {
+    val bmp = bitmap ?: return null
+    return runCatching {
+        val raw = bmp.asAndroidBitmap()
+        if (raw.isRecycled || raw.width <= 0 || raw.height <= 0) return null
+        val readable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && raw.config == Bitmap.Config.HARDWARE) {
+            raw.copy(Bitmap.Config.ARGB_8888, false) ?: return null
+        } else {
+            raw
+        }
+        val shouldRecycle = readable !== raw
+        try {
+            val cols = 10
+            val rows = 3
+            val maxBandY = (readable.height * 0.065f).toInt().coerceIn(1, readable.height - 1)
+            var sum = 0f
+            var count = 0
+            for (r in 0 until rows) {
+                val y = ((r + 0.5f) / rows * maxBandY).toInt().coerceIn(0, readable.height - 1)
+                for (c in 0 until cols) {
+                    val x = ((c + 0.5f) / cols * readable.width).toInt().coerceIn(0, readable.width - 1)
+                    val px = readable.getPixel(x, y)
+                    val luma = (0.299f * AndroidColor.red(px) + 0.587f * AndroidColor.green(px) + 0.114f * AndroidColor.blue(px)) / 255f
+                    sum += luma
+                    count++
+                }
+            }
+            if (count > 0) (sum / count).coerceIn(0f, 1f) else null
+        } finally {
+            if (shouldRecycle) readable.recycle()
+        }
+    }.getOrNull()
+}
+
+@Composable
+fun RufoxGlassStatusBarOverlay(
+    backdrop: RufoxLiquidBackdropState? = null,
+    redrawSignal: () -> Int = { 0 },
+    modifier: Modifier = Modifier
+) {
+    val statusTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    if (statusTopDp <= 0.dp) return
+    val glass = LocalRufoxColors.current.glass
+    val barTint by animateColorAsState(
+        targetValue = if (backdrop != null) glass.barTint else glass.adaptiveUrlBarBg,
+        animationSpec = RufoxMotion.effectsSpec(220),
+        label = "statusBarGlassTint"
+    )
+    val barFallback by animateColorAsState(
+        targetValue = glass.barFallback,
+        animationSpec = RufoxMotion.effectsSpec(220),
+        label = "statusBarGlassFallback"
+    )
+    val specularColor by animateColorAsState(
+        targetValue = glass.specularHighlight,
+        animationSpec = RufoxMotion.effectsSpec(220),
+        label = "statusBarGlassSpecular"
+    )
+    val glowColor by animateColorAsState(
+        targetValue = glass.innerGlowColor,
+        animationSpec = RufoxMotion.effectsSpec(220),
+        label = "statusBarGlassGlow"
+    )
+    val barMod = modifier
+        .fillMaxWidth()
+        .height(statusTopDp)
+
+    if (backdrop != null) {
+        RufoxLiquidGlassSurface(
+            backdrop = backdrop,
+            shape = RectangleShape,
+            tintColor = barTint,
+            fallbackColor = barFallback,
+            blurRadius = 22.dp,
+            refractionHeight = 6.dp,
+            dispersion = 0.8.dp,
+            vibrancy = 1.18f,
+            specularColor = specularColor,
+            specularAlpha = 0f,
+            innerGlowColor = glowColor,
+            innerGlowAlpha = glass.innerGlowAlpha * 0.7f,
+            shadowElevation = 0.dp,
+            redrawSignal = redrawSignal,
+            modifier = barMod
+        ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(0.8.dp)
+                    .background(specularColor.copy(alpha = glass.specularAlpha * 0.42f))
+            )
+        }
+    } else {
+        Box(
+            modifier = barMod
+                .background(barTint)
+                .drawBehind {
+                    if (glass.innerGlowAlpha > 0.005f) {
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                0f to glowColor.copy(alpha = glass.innerGlowAlpha * 0.85f),
+                                0.7f to Color.Transparent,
+                                1f to specularColor.copy(alpha = glass.specularAlpha * 0.14f)
+                            )
+                        )
+                    }
+                    val seamH = 0.8.dp.toPx()
+                    drawRect(
+                        color = specularColor.copy(alpha = glass.specularAlpha * 0.36f),
+                        topLeft = Offset(0f, size.height - seamH),
+                        size = Size(size.width, seamH)
+                    )
+                }
+        )
+    }
+}
+
 @Composable
 fun RufoxLiquidGlassSurface(
     backdrop: RufoxLiquidBackdropState,
@@ -355,7 +514,7 @@ fun RufoxLiquidGlassSurface(
     tintColor: Color,
     fallbackColor: Color,
     modifier: Modifier = Modifier,
-    blurRadius: Dp = 18.dp,
+    blurRadius: Dp = 20.dp,
     refractionHeight: Dp = 18.dp,
     dispersion: Dp = 2.2.dp,
     vibrancy: Float = 1.24f,
@@ -370,6 +529,7 @@ fun RufoxLiquidGlassSurface(
 ) {
     val widgetOriginHolder = remember { GlassOffsetHolder() }
     val effectCache = remember { GlassEffectCache() }
+    val shadowPath = remember { Path() }
     val useBackdrop = backdrop.tier != RufoxLiquidGlassTier.TONAL_FALLBACK
     val currentLayoutDirection = LocalLayoutDirection.current
 
@@ -378,10 +538,11 @@ fun RufoxLiquidGlassSurface(
             .onGloballyPositioned { coords ->
                 widgetOriginHolder.offset = coords.positionInRoot()
             }
+            .rufoxOuterGlassShadow(shape, shadowElevation, shadowPath)
             .graphicsLayer {
                 this.shape = shape
                 this.clip = true
-                this.shadowElevation = shadowElevation.toPx()
+                this.shadowElevation = 0f
             },
         contentAlignment = contentAlignment
     ) {
@@ -465,12 +626,14 @@ fun RufoxAdaptiveGlassSurface(
     contentAlignment: Alignment = Alignment.Center,
     content: @Composable BoxScope.() -> Unit
 ) {
+    val shadowPath = remember { Path() }
     Box(
         modifier = modifier
+            .rufoxOuterGlassShadow(shape, shadowElevation, shadowPath)
             .graphicsLayer {
                 this.shape = shape
                 this.clip = true
-                this.shadowElevation = shadowElevation.toPx()
+                this.shadowElevation = 0f
             }
             .drawBehind {
                 drawRect(tintColor)

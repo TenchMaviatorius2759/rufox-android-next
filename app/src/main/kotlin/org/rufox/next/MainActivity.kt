@@ -107,6 +107,8 @@ class MainActivity : ComponentActivity() {
         }
     }
     private var currentSurfaceColorArgb by mutableIntStateOf(Color.parseColor("#15141A"))
+    private var lightStatusBarActive by mutableStateOf(false)
+    private var lightNavBarActive by mutableStateOf(false)
     private var isInPipMode by mutableStateOf(false)
     private var latestMediaState by mutableStateOf(MediaPlaybackState())
     private var notifPermissionRequested: Boolean = false
@@ -401,6 +403,9 @@ class MainActivity : ComponentActivity() {
                     window.isNavigationBarContrastEnforced = false
                     window.isStatusBarContrastEnforced = false
                 }
+                val barController = WindowCompat.getInsetsController(window, window.decorView)
+                barController.isAppearanceLightStatusBars = lightStatusBarActive
+                barController.isAppearanceLightNavigationBars = lightNavBarActive
                 tabController.updateSurfaceClearColor(bgInt)
                 if (!stored.isLoaded) return@LaunchedEffect
                 RufoxGeckoRuntime.applyRuntimeSettings(runtime, stored.settings)
@@ -491,6 +496,13 @@ class MainActivity : ComponentActivity() {
                     } else if (!secure && isCurrentlySecure) {
                         window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     }
+                },
+                onUpdateSystemBars = { lightStatusBar, lightNavBar ->
+                    lightStatusBarActive = lightStatusBar
+                    lightNavBarActive = lightNavBar
+                    val controller = WindowCompat.getInsetsController(window, window.decorView)
+                    controller.isAppearanceLightStatusBars = lightStatusBar
+                    controller.isAppearanceLightNavigationBars = lightNavBar
                 }
             )
         }

@@ -127,6 +127,7 @@ import org.rufox.next.core.design.RufoxSwitchRow
 import org.rufox.next.core.design.RufoxTabCountIcon
 import org.rufox.next.core.design.RufoxTabThumbnailCache
 import org.rufox.next.core.design.RufoxTheme
+import org.rufox.next.core.design.computeTopBarLuminance
 import org.rufox.next.core.design.rememberDisplayCornerShape
 import org.rufox.next.core.gecko.ActiveExtensionPopup
 import org.rufox.next.core.gecko.BrowserEngineState
@@ -170,6 +171,7 @@ import org.rufox.next.core.model.TabHistoryEntry
 import org.rufox.next.core.model.TabHistoryNavigationLogic
 import org.rufox.next.core.model.TabPartitionLogic
 import org.rufox.next.core.model.TabsPage
+import org.rufox.next.core.model.ThemeMode
 import org.rufox.next.core.model.TrackingProtectionLevel
 import org.rufox.next.core.model.TranslationPhase
 import org.rufox.next.core.model.TranslatorProvider
@@ -272,7 +274,8 @@ fun RufoxAppRoot(
     onClearExtensionOptionsUrl: () -> Unit,
     onOpenSystemNotifications: () -> Unit,
     onInstallMinistryRootCa: () -> Unit = {},
-    onUpdateSecureScreen: (Boolean) -> Unit
+    onUpdateSecureScreen: (Boolean) -> Unit,
+    onUpdateSystemBars: (lightStatusBar: Boolean, lightNavBar: Boolean) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -1264,9 +1267,9 @@ fun RufoxAppRoot(
     ) {
         val geckoCaptureHandle = remember { RufoxGeckoCaptureHandle() }
         var modalBackdropBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
-        val needsBrowserModalBackdrop = !isInPipMode &&
-            currentRoute == AppRoute.Browser &&
-            (menuOpen || activeGroupMenuOpen || tabButtonMenuCanClose != null || contextMenuData != null)
+        val hasBrowserModalOverlay = !isInPipMode &&
+            (menuOpen || siteInfoOpen || activeGroupMenuOpen || tabButtonMenuCanClose != null || contextMenuData != null || activeExtensionPopup != null)
+        val needsBrowserModalBackdrop = currentRoute == AppRoute.Browser && hasBrowserModalOverlay
 
         LaunchedEffect(needsBrowserModalBackdrop) {
             if (needsBrowserModalBackdrop) {
@@ -1276,6 +1279,22 @@ fun RufoxAppRoot(
             } else {
                 modalBackdropBitmap = null
             }
+        }
+
+        val topBackdropLuma = remember(modalBackdropBitmap) {
+            computeTopBarLuminance(modalBackdropBitmap)
+        }
+        val baseLightBars = !effectivePrivate && stored.settings.themeMode == ThemeMode.LIGHT
+        val effectiveLightStatusBar = when {
+            !baseLightBars -> false
+            !hasBrowserModalOverlay -> true
+            topBackdropLuma != null -> (topBackdropLuma * 0.60f + 0.08f * 0.40f) >= 0.48f
+            contextMenuData != null -> false
+            else -> true
+        }
+        val effectiveLightNavBar = baseLightBars
+        LaunchedEffect(effectiveLightStatusBar, effectiveLightNavBar, stored.settings.themeMode, effectivePrivate) {
+            onUpdateSystemBars(effectiveLightStatusBar, effectiveLightNavBar)
         }
 
         LaunchedEffect(isInPipMode) {
@@ -2649,6 +2668,7 @@ fun RufoxAppRoot(
             RufoxExtensionPopupOverlay(
                 popup = activeExtensionPopup,
                 hapticsEnabled = stored.settings.hapticsEnabled,
+                backdropBitmap = if (currentRoute == AppRoute.Browser) modalBackdropBitmap else null,
                 onOpenOptionsPage = { optUrl ->
                     RufoxWebExtensionManager.closePopup()
                     openUrlInContext(optUrl, isPrivate = false, contextId = null, allowExtensionUrl = true)
@@ -2761,90 +2781,91 @@ fun RufoxAppRoot(
             onOpenSettings = { navigate(AppRoute.Settings(SettingsDestination.HUB)) }
         )
 
-        if (siteInfoOpen && activeTab != null && !isInPipMode) {
-            val trackingLabel = when (stored.settings.trackingLevel) {
-                TrackingProtectionLevel.OFF -> "Отключена"
-                TrackingProtectionLevel.STANDARD -> "Стандартная"
-                TrackingProtectionLevel.STRICT -> "Строгая"
-                TrackingProtectionLevel.CUSTOM -> "Персональная"
-            }
-            val currentHost = RufoxUrlResolver.extractHost(activeTab.url)
-            val isException = currentHost.isNotEmpty() && stored.settings.trackingProtectionExceptions.any {
-                MinistryCertPolicy.normalizeInput(it) == currentHost
-            }
-            val trackingOnSite = stored.settings.trackingLevel != TrackingProtectionLevel.OFF && !isException
-            RufoxSiteInfoSheet(
-                tab = activeTab,
-                trackingLabel = trackingLabel,
-                trackingEnabledOnSite = trackingOnSite,
-                sitePermissions = stored.settings.sitePermissions,
-                ministryConfig = stored.settings.ministryCert,
-                hapticsEnabled = stored.settings.hapticsEnabled,
-                onDismiss = { siteInfoOpen = false },
-                onToggleTrackingForSite = { enable ->
-                    if (currentHost.isNotEmpty()) {
-                        scope.launch {
-                            repository.updateSettings { cur ->
-                                val nextExceptions = if (enable) {
-                                    cur.trackingProtectionExceptions.filterNot {
-                                        MinistryCertPolicy.normalizeInput(it) == currentHost
-                                    }
-                                } else {
-                                    (cur.trackingProtectionExceptions + currentHost).distinct()
-                                }
-                                val nextLevel = if (enable && cur.trackingLevel == TrackingProtectionLevel.OFF) {
-                                    TrackingProtectionLevel.STANDARD
-                                } else {
-                                    cur.trackingLevel
-                                }
-                                cur.copy(
-                                    trackingLevel = nextLevel,
-                                    trackingProtectionExceptions = nextExceptions
-                                )
-                            }
-                            tabController.applyTrackingForActiveTab(reload = true, overrideEnabled = enable)
-                        }
-                    }
-                },
-                onUpdateHostPermissions = { host, updated ->
-                    val nextNotif = updated?.notifications ?: stored.settings.sitePermissions.notifications
-                    tabController.syncHostNotificationPermission(
-                        host = host,
-                        policy = nextNotif,
-                        contextId = activeTab.contextId,
-                        isPrivate = activeTab.isPrivate
-                    )
-                    scope.launch {
-                        repository.updateSettings { cur ->
-                            val nextMap = cur.sitePermissions.hostOverrides.toMutableMap()
-                            if (updated == null) {
-                                nextMap.remove(host)
-                            } else {
-                                nextMap[host] = updated
-                            }
-                            cur.copy(sitePermissions = cur.sitePermissions.copy(hostOverrides = nextMap))
-                        }
-                    }
-                },
-                onToggleMinistryHost = { host, enable ->
-                    scope.launch {
-                        repository.updateSettings { cur ->
-                            val nextList = if (enable) {
-                                when (val res = MinistryCertPolicy.validateNewDomain(host, cur.ministryCert)) {
-                                    is MinistryCertPolicy.DomainValidation.Valid -> cur.ministryCert.customDomains + res.normalized
-                                    is MinistryCertPolicy.DomainValidation.Invalid -> cur.ministryCert.customDomains
-                                }
-                            } else {
-                                cur.ministryCert.customDomains.filterNot { MinistryCertPolicy.normalizeInput(it) == host }
-                            }
-                            cur.copy(ministryCert = cur.ministryCert.copy(customDomains = nextList))
-                        }
-                    }
-                },
-                onOpenGlobalPermissions = { navigate(AppRoute.Settings(SettingsDestination.SITE_PERMISSIONS)) },
-                onOpenGlobalMinistry = { navigate(AppRoute.Settings(SettingsDestination.MINISTRY)) }
-            )
+        val trackingLabel = when (stored.settings.trackingLevel) {
+            TrackingProtectionLevel.OFF -> "Отключена"
+            TrackingProtectionLevel.STANDARD -> "Стандартная"
+            TrackingProtectionLevel.STRICT -> "Строгая"
+            TrackingProtectionLevel.CUSTOM -> "Персональная"
         }
+        val currentHost = activeTab?.let { RufoxUrlResolver.extractHost(it.url) }.orEmpty()
+        val isException = currentHost.isNotEmpty() && stored.settings.trackingProtectionExceptions.any {
+            MinistryCertPolicy.normalizeInput(it) == currentHost
+        }
+        val trackingOnSite = stored.settings.trackingLevel != TrackingProtectionLevel.OFF && !isException
+        RufoxSiteInfoSheet(
+            visible = siteInfoOpen && activeTab != null && !isInPipMode,
+            tab = activeTab,
+            trackingLabel = trackingLabel,
+            trackingEnabledOnSite = trackingOnSite,
+            sitePermissions = stored.settings.sitePermissions,
+            ministryConfig = stored.settings.ministryCert,
+            hapticsEnabled = stored.settings.hapticsEnabled,
+            backdropBitmap = if (currentRoute == AppRoute.Browser) modalBackdropBitmap else null,
+            onDismiss = { siteInfoOpen = false },
+            onToggleTrackingForSite = { enable ->
+                if (currentHost.isNotEmpty()) {
+                    scope.launch {
+                        repository.updateSettings { cur ->
+                            val nextExceptions = if (enable) {
+                                cur.trackingProtectionExceptions.filterNot {
+                                    MinistryCertPolicy.normalizeInput(it) == currentHost
+                                }
+                            } else {
+                                (cur.trackingProtectionExceptions + currentHost).distinct()
+                            }
+                            val nextLevel = if (enable && cur.trackingLevel == TrackingProtectionLevel.OFF) {
+                                TrackingProtectionLevel.STANDARD
+                            } else {
+                                cur.trackingLevel
+                            }
+                            cur.copy(
+                                trackingLevel = nextLevel,
+                                trackingProtectionExceptions = nextExceptions
+                            )
+                        }
+                        tabController.applyTrackingForActiveTab(reload = true, overrideEnabled = enable)
+                    }
+                }
+            },
+            onUpdateHostPermissions = { host, updated ->
+                val tab = activeTab ?: return@RufoxSiteInfoSheet
+                val nextNotif = updated?.notifications ?: stored.settings.sitePermissions.notifications
+                tabController.syncHostNotificationPermission(
+                    host = host,
+                    policy = nextNotif,
+                    contextId = tab.contextId,
+                    isPrivate = tab.isPrivate
+                )
+                scope.launch {
+                    repository.updateSettings { cur ->
+                        val nextMap = cur.sitePermissions.hostOverrides.toMutableMap()
+                        if (updated == null) {
+                            nextMap.remove(host)
+                        } else {
+                            nextMap[host] = updated
+                        }
+                        cur.copy(sitePermissions = cur.sitePermissions.copy(hostOverrides = nextMap))
+                    }
+                }
+            },
+            onToggleMinistryHost = { host, enable ->
+                scope.launch {
+                    repository.updateSettings { cur ->
+                        val nextList = if (enable) {
+                            when (val res = MinistryCertPolicy.validateNewDomain(host, cur.ministryCert)) {
+                                is MinistryCertPolicy.DomainValidation.Valid -> cur.ministryCert.customDomains + res.normalized
+                                is MinistryCertPolicy.DomainValidation.Invalid -> cur.ministryCert.customDomains
+                            }
+                        } else {
+                            cur.ministryCert.customDomains.filterNot { MinistryCertPolicy.normalizeInput(it) == host }
+                        }
+                        cur.copy(ministryCert = cur.ministryCert.copy(customDomains = nextList))
+                    }
+                }
+            },
+            onOpenGlobalPermissions = { navigate(AppRoute.Settings(SettingsDestination.SITE_PERMISSIONS)) },
+            onOpenGlobalMinistry = { navigate(AppRoute.Settings(SettingsDestination.MINISTRY)) }
+        )
 
         if (contextMenuData != null && !isInPipMode) {
             RufoxContextMenuSheet(

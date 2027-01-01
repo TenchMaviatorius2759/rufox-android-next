@@ -63,12 +63,9 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Translate
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -985,15 +982,16 @@ private data class SitePermPickerState(
     val choices: List<SitePermChoice>
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RufoxSiteInfoSheet(
-    tab: RufoxTab,
+    visible: Boolean = true,
+    tab: RufoxTab?,
     trackingLabel: String,
     trackingEnabledOnSite: Boolean,
     sitePermissions: SitePermissionsConfig,
     ministryConfig: MinistryCertConfig,
     hapticsEnabled: Boolean,
+    backdropBitmap: ImageBitmap? = null,
     onDismiss: () -> Unit,
     onToggleTrackingForSite: (Boolean) -> Unit,
     onUpdateHostPermissions: (host: String, updated: SiteHostPermissions?) -> Unit,
@@ -1001,13 +999,47 @@ fun RufoxSiteInfoSheet(
     onOpenGlobalPermissions: () -> Unit,
     onOpenGlobalMinistry: () -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val host = RufoxUrlResolver.extractHost(tab.url).ifEmpty { tab.url }
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val ext = LocalRufoxColors.current
+    val glass = ext.glass
+    val modalSpec = remember { RufoxGlassRole.MODAL_SHEET.spec() }
+    val localBackdrop = rememberRufoxLiquidBackdropState()
+    var cachedBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    var cachedTab by remember { mutableStateOf<RufoxTab?>(null) }
+    val dragOffsetY = remember { Animatable(0f) }
+    val dismissThresholdPx = with(density) { 92.dp.toPx() }
+
+    if (visible && tab != null) {
+        cachedTab = tab
+    }
+    if (visible && backdropBitmap != null) {
+        cachedBitmap = backdropBitmap
+    }
+    LaunchedEffect(visible) {
+        if (visible) {
+            dragOffsetY.snapTo(0f)
+        } else {
+            delay(220L)
+            cachedBitmap = null
+        }
+    }
+
+    val activeTab = if (visible) (tab ?: cachedTab) else cachedTab
+    val activeBitmap = if (visible) (backdropBitmap ?: cachedBitmap) else cachedBitmap
+    val useBitmapGlass = activeBitmap != null
+    val effectiveVisible = visible && activeTab != null
+    val innerCardBg = glass.modalInnerCard
+
+    val host = remember(activeTab?.url) {
+        val url = activeTab?.url.orEmpty()
+        RufoxUrlResolver.extractHost(url).ifEmpty { url }
+    }
     val validHost = host.contains('.') && !host.startsWith("about:")
     val hostPerms = sitePermissions.hostOverrides[host] ?: SiteHostPermissions()
     val overrideCount = hostPerms.overrideCount()
-    var page by remember(tab.id) { mutableStateOf(0) }
-    var activePicker by remember(tab.id) { mutableStateOf<SitePermPickerState?>(null) }
+    var page by remember(activeTab?.id, visible) { mutableStateOf(0) }
+    var activePicker by remember(activeTab?.id, visible) { mutableStateOf<SitePermPickerState?>(null) }
 
     val coveringMinistry = remember(host, ministryConfig) {
         if (validHost) MinistryCertPolicy.coveringRules(host, ministryConfig) else emptyList()
@@ -1093,365 +1125,505 @@ fun RufoxSiteInfoSheet(
         page = 3
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        shape = RufoxShapes.SheetCompact
-    ) {
-        AnimatedContent(
-            targetState = page,
-            transitionSpec = {
-                RufoxMotion.sharedAxisX(forward = targetState > initialState, durationMillis = 360)
-                    .using(SizeTransform(clip = false))
-            },
-            label = "rufoxShieldPageTransition"
-        ) { activePage ->
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val maxSheetHeight = (maxHeight * 0.86f).coerceAtLeast(320.dp)
+
+        AnimatedVisibility(
+            visible = effectiveVisible,
+            enter = fadeIn(RufoxMotion.effectsSpec(180)),
+            exit = fadeOut(RufoxMotion.effectsSpec(140)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            val scrimMod = if (useBitmapGlass) {
+                Modifier
+                    .fillMaxSize()
+                    .rufoxLiquidBackdropSource(localBackdrop)
+            } else {
+                Modifier.fillMaxSize()
+            }
+            Box(
+                modifier = scrimMod.clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                )
             ) {
-                when (activePage) {
-                    0 -> {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RufoxShapes.Card)
-                                .background(MaterialTheme.colorScheme.surfaceContainer)
-                                .padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Shield,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(host, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(
-                                    text = if (tab.isSecure) "Защищённое HTTPS-соединение" else "Незащищённое соединение",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            RufoxStatusPill(
-                                text = if (tab.isSecure) "HTTPS" else "HTTP",
-                                tone = if (tab.isSecure) StatusTone.OK else StatusTone.WARN
-                            )
-                        }
+                if (activeBitmap != null) {
+                    RufoxBlurredPageBackdrop(
+                        bitmap = activeBitmap,
+                        blurRadius = 20.dp,
+                        alpha = 1f
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(ext.scrim.copy(alpha = if (activeBitmap != null) 0.40f else 0.52f))
+                )
+            }
+        }
 
-                        RufoxSegmentedGroup {
-                            RufoxSwitchRow(
-                                title = "Защита от отслеживания на сайте",
-                                subtitle = if (trackingEnabledOnSite) trackingLabel else "Отключена для $host",
-                                checked = trackingEnabledOnSite,
-                                shape = RufoxShapes.segmented(0, 3),
-                                hapticsEnabled = hapticsEnabled,
-                                onCheckedChange = { enabled ->
-                                    onToggleTrackingForSite(enabled)
-                                    onDismiss()
-                                }
-                            )
-                            RufoxSegmentedRow(
-                                title = "Разрешения для сайта",
-                                subtitle = if (overrideCount > 0) "Изменено правил: $overrideCount" else "По умолчанию для $host",
-                                shape = RufoxShapes.segmented(1, 3),
-                                showChevron = true,
-                                hapticsEnabled = hapticsEnabled,
-                                onClick = {
-                                    if (validHost) {
-                                        page = 1
-                                    } else {
-                                        onDismiss()
-                                        onOpenGlobalPermissions()
-                                    }
-                                }
-                            )
-                            RufoxSegmentedRow(
-                                title = "Сертификаты Минцифры",
-                                subtitle = when {
-                                    coveringMinistry.isNotEmpty() -> "Активно (${coveringMinistry.first()})"
-                                    isCustomMinistryHost -> "Активно (добавлен домен)"
-                                    else -> MinistryCertPolicy.summary(ministryConfig)
-                                },
-                                shape = RufoxShapes.segmented(2, 3),
-                                showChevron = true,
-                                hapticsEnabled = hapticsEnabled,
-                                onClick = {
-                                    if (validHost) {
-                                        page = 2
-                                    } else {
-                                        onDismiss()
-                                        onOpenGlobalMinistry()
-                                    }
-                                }
-                            )
-                        }
-                    }
+        AnimatedVisibility(
+            visible = effectiveVisible,
+            enter = slideInVertically(RufoxMotion.fastSpatialSpec()) { it } + fadeIn(RufoxMotion.effectsSpec(140)),
+            exit = slideOutVertically(RufoxMotion.effectsSpec(160)) { it } + fadeOut(RufoxMotion.effectsSpec(120)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+        ) {
+            val currentTab = activeTab ?: return@AnimatedVisibility
+            val sheetModifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = maxSheetHeight)
+                .offset { IntOffset(0, dragOffsetY.value.roundToInt().coerceAtLeast(0)) }
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {}
 
-                    1 -> {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            RufoxCircleButton(
-                                icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "Назад",
-                                hapticsEnabled = hapticsEnabled,
-                                onClick = { page = 0 }
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Разрешения сайта",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "$host · выберите разрешение",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-
-                        val autoplayOverride = hostPerms.autoplay
-                        val autoplayText = if (autoplayOverride == null) {
-                            "По умолчанию (${sitePermissions.autoplay.label})"
-                        } else {
-                            autoplayOverride.label
-                        }
-                        val siteRows = listOf(
-                            Triple("Автовоспроизведение", autoplayText, autoplayOverride != null) to {
-                                openAutoplayPicker(autoplayOverride)
-                            },
-                            Triple("Камера", policyStatusText(hostPerms.camera, sitePermissions.camera), hostPerms.camera != null) to {
-                                openPolicyPicker("Камера", hostPerms.camera, sitePermissions.camera) {
-                                    applyHostChange(hostPerms.copy(camera = it))
-                                }
-                            },
-                            Triple("Местоположение", policyStatusText(hostPerms.location, sitePermissions.location), hostPerms.location != null) to {
-                                openPolicyPicker("Местоположение", hostPerms.location, sitePermissions.location) {
-                                    applyHostChange(hostPerms.copy(location = it))
-                                }
-                            },
-                            Triple("Микрофон", policyStatusText(hostPerms.microphone, sitePermissions.microphone), hostPerms.microphone != null) to {
-                                openPolicyPicker("Микрофон", hostPerms.microphone, sitePermissions.microphone) {
-                                    applyHostChange(hostPerms.copy(microphone = it))
-                                }
-                            },
-                            Triple("Уведомления", policyStatusText(hostPerms.notifications, sitePermissions.notifications), hostPerms.notifications != null) to {
-                                openPolicyPicker("Уведомления", hostPerms.notifications, sitePermissions.notifications) {
-                                    applyHostChange(hostPerms.copy(notifications = it))
-                                }
-                            },
-                            Triple("Постоянное хранилище", policyStatusText(hostPerms.persistentStorage, sitePermissions.persistentStorage), hostPerms.persistentStorage != null) to {
-                                openPolicyPicker("Постоянное хранилище", hostPerms.persistentStorage, sitePermissions.persistentStorage) {
-                                    applyHostChange(hostPerms.copy(persistentStorage = it))
-                                }
-                            },
-                            Triple("Межсайтовые куки", policyStatusText(hostPerms.crossSiteCookies, sitePermissions.crossSiteCookies), hostPerms.crossSiteCookies != null) to {
-                                openPolicyPicker("Межсайтовые куки", hostPerms.crossSiteCookies, sitePermissions.crossSiteCookies) {
-                                    applyHostChange(hostPerms.copy(crossSiteCookies = it))
-                                }
-                            },
-                            Triple("Защищённое содержимое (DRM)", policyStatusText(hostPerms.drmContent, sitePermissions.drmContent), hostPerms.drmContent != null) to {
-                                openPolicyPicker("Защищённое содержимое (DRM)", hostPerms.drmContent, sitePermissions.drmContent) {
-                                    applyHostChange(hostPerms.copy(drmContent = it))
-                                }
-                            },
-                            Triple("Приложения и службы", policyStatusText(hostPerms.deviceAppsAndServices, sitePermissions.deviceAppsAndServices), hostPerms.deviceAppsAndServices != null) to {
-                                openPolicyPicker("Приложения и службы", hostPerms.deviceAppsAndServices, sitePermissions.deviceAppsAndServices) {
-                                    applyHostChange(hostPerms.copy(deviceAppsAndServices = it))
-                                }
-                            },
-                            Triple("Устройства локальной сети", policyStatusText(hostPerms.localNetworkDevices, sitePermissions.localNetworkDevices), hostPerms.localNetworkDevices != null) to {
-                                openPolicyPicker("Устройства локальной сети", hostPerms.localNetworkDevices, sitePermissions.localNetworkDevices) {
-                                    applyHostChange(hostPerms.copy(localNetworkDevices = it))
-                                }
-                            }
-                        )
-
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 360.dp)
-                                .verticalScroll(rememberScrollState())
-                        ) {
-                            RufoxSegmentedGroup {
-                                siteRows.forEachIndexed { idx, (meta, onRowClick) ->
-                                    val (label, valueText, isOverridden) = meta
-                                    RufoxSegmentedRow(
-                                        title = label,
-                                        subtitle = valueText,
-                                        shape = RufoxShapes.segmented(idx, siteRows.size),
-                                        hapticsEnabled = hapticsEnabled,
-                                        onClick = onRowClick,
-                                        trailing = if (isOverridden) {
-                                            {
-                                                RufoxStatusPill(text = "Своё", tone = StatusTone.PRIMARY)
-                                            }
+            val renderSheetBody: @Composable () -> Unit = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(28.dp)
+                            .pointerInput(dismissThresholdPx) {
+                                detectVerticalDragGestures(
+                                    onDragEnd = {
+                                        if (dragOffsetY.value >= dismissThresholdPx) {
+                                            onDismiss()
                                         } else {
-                                            null
+                                            scope.launch {
+                                                dragOffsetY.animateTo(0f, RufoxMotion.fastSpatialSpec())
+                                            }
                                         }
-                                    )
-                                }
-                            }
-                        }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (overrideCount > 0) {
-                                RufoxPillButton(
-                                    text = "Сбросить для сайта",
-                                    primary = false,
-                                    danger = true,
-                                    hapticsEnabled = hapticsEnabled,
-                                    onClick = { onUpdateHostPermissions(host, null) }
+                                    },
+                                    onDragCancel = {
+                                        scope.launch {
+                                            dragOffsetY.animateTo(0f, RufoxMotion.fastSpatialSpec())
+                                        }
+                                    },
+                                    onVerticalDrag = { _, delta ->
+                                        val next = (dragOffsetY.value + delta).coerceAtLeast(0f)
+                                        scope.launch { dragOffsetY.snapTo(next) }
+                                    }
                                 )
-                            }
-                            RufoxPillButton(
-                                text = "Общие настройки",
-                                primary = false,
-                                hapticsEnabled = hapticsEnabled,
-                                onClick = {
-                                    onDismiss()
-                                    onOpenGlobalPermissions()
-                                }
-                            )
-                        }
-                    }
-
-                    2 -> {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            RufoxCircleButton(
-                                icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "Назад",
-                                hapticsEnabled = hapticsEnabled,
-                                onClick = { page = 0 }
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Сертификаты Минцифры",
-                                    style = MaterialTheme.typography.titleMedium
-                                )
-                                Text(
-                                    text = host,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-
-                        Column(
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RufoxShapes.Card)
-                                .background(MaterialTheme.colorScheme.surfaceContainer)
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            RufoxStatusPill(
-                                text = if (ministryActiveForHost) "Доверие активно для $host" else "Не применяется для $host",
-                                tone = if (ministryActiveForHost) StatusTone.OK else StatusTone.PRIMARY
-                            )
-                            Text(
-                                text = when {
-                                    coveringMinistry.isNotEmpty() -> "Покрывается правилом: ${coveringMinistry.joinToString(", ")}."
-                                    isCustomMinistryHost -> "Домен добавлен в персональный список доверия Минцифры."
-                                    else -> "Домен вне включённых зон (.ru/.рф/.su). Можно добавить его точечно ниже."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        if (coveringMinistry.isEmpty()) {
-                            RufoxSwitchRow(
-                                title = "Доверять Минцифре для $host",
-                                checked = isCustomMinistryHost,
-                                shape = RufoxShapes.Card,
-                                hapticsEnabled = hapticsEnabled,
-                                onCheckedChange = { enable -> onToggleMinistryHost(host, enable) }
-                            )
-                        }
-
-                        RufoxPillButton(
-                            text = "Все настройки Минцифры",
-                            primary = false,
-                            hapticsEnabled = hapticsEnabled,
-                            onClick = {
-                                onDismiss()
-                                onOpenGlobalMinistry()
-                            }
+                                .size(width = 40.dp, height = 4.dp)
+                                .clip(CircleShape)
+                                .background(glass.specularHighlight.copy(alpha = 0.36f))
                         )
                     }
 
-                    3 -> {
-                        val picker = activePicker
-                        if (picker != null) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                RufoxCircleButton(
-                                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = "Назад",
-                                    hapticsEnabled = hapticsEnabled,
-                                    onClick = {
-                                        page = 1
-                                        activePicker = null
-                                    }
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = picker.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = host,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-
-                            RufoxSegmentedGroup {
-                                picker.choices.forEachIndexed { idx, choice ->
-                                    RufoxSegmentedRow(
-                                        title = choice.label,
-                                        shape = RufoxShapes.segmented(idx, picker.choices.size),
-                                        hapticsEnabled = hapticsEnabled,
-                                        onClick = choice.onSelect,
-                                        trailing = {
-                                            Icon(
-                                                imageVector = if (choice.selected) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
-                                                contentDescription = null,
-                                                tint = if (choice.selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    AnimatedContent(
+                        targetState = page,
+                        transitionSpec = {
+                            RufoxMotion.sharedAxisX(forward = targetState > initialState, durationMillis = 360)
+                                .using(SizeTransform(clip = false))
+                        },
+                        label = "rufoxShieldPageTransition"
+                    ) { activePage ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            when (activePage) {
+                                0 -> {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RufoxShapes.Card)
+                                            .background(innerCardBg)
+                                            .padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Shield,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(host, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(
+                                                text = if (currentTab.isSecure) "Защищённое HTTPS-соединение" else "Незащищённое соединение",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
+                                        RufoxStatusPill(
+                                            text = if (currentTab.isSecure) "HTTPS" else "HTTP",
+                                            tone = if (currentTab.isSecure) StatusTone.OK else StatusTone.WARN
+                                        )
+                                    }
+
+                                    RufoxSegmentedGroup {
+                                        RufoxSwitchRow(
+                                            title = "Защита от отслеживания на сайте",
+                                            subtitle = if (trackingEnabledOnSite) trackingLabel else "Отключена для $host",
+                                            checked = trackingEnabledOnSite,
+                                            shape = RufoxShapes.segmented(0, 3),
+                                            containerColor = innerCardBg,
+                                            hapticsEnabled = hapticsEnabled,
+                                            onCheckedChange = { enabled ->
+                                                onToggleTrackingForSite(enabled)
+                                                onDismiss()
+                                            }
+                                        )
+                                        RufoxSegmentedRow(
+                                            title = "Разрешения для сайта",
+                                            subtitle = if (overrideCount > 0) "Изменено правил: $overrideCount" else "По умолчанию для $host",
+                                            shape = RufoxShapes.segmented(1, 3),
+                                            containerColor = innerCardBg,
+                                            showChevron = true,
+                                            hapticsEnabled = hapticsEnabled,
+                                            onClick = {
+                                                if (validHost) {
+                                                    page = 1
+                                                } else {
+                                                    onDismiss()
+                                                    onOpenGlobalPermissions()
+                                                }
+                                            }
+                                        )
+                                        RufoxSegmentedRow(
+                                            title = "Сертификаты Минцифры",
+                                            subtitle = when {
+                                                coveringMinistry.isNotEmpty() -> "Активно (${coveringMinistry.first()})"
+                                                isCustomMinistryHost -> "Активно (добавлен домен)"
+                                                else -> MinistryCertPolicy.summary(ministryConfig)
+                                            },
+                                            shape = RufoxShapes.segmented(2, 3),
+                                            containerColor = innerCardBg,
+                                            showChevron = true,
+                                            hapticsEnabled = hapticsEnabled,
+                                            onClick = {
+                                                if (validHost) {
+                                                    page = 2
+                                                } else {
+                                                    onDismiss()
+                                                    onOpenGlobalMinistry()
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+
+                                1 -> {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        RufoxCircleButton(
+                                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                                            contentDescription = "Назад",
+                                            containerColor = glass.modalInnerCardElevated,
+                                            hapticsEnabled = hapticsEnabled,
+                                            onClick = { page = 0 }
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Разрешения сайта",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "$host · выберите разрешение",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+
+                                    val autoplayOverride = hostPerms.autoplay
+                                    val autoplayText = if (autoplayOverride == null) {
+                                        "По умолчанию (${sitePermissions.autoplay.label})"
+                                    } else {
+                                        autoplayOverride.label
+                                    }
+                                    val siteRows = listOf(
+                                        Triple("Автовоспроизведение", autoplayText, autoplayOverride != null) to {
+                                            openAutoplayPicker(autoplayOverride)
+                                        },
+                                        Triple("Камера", policyStatusText(hostPerms.camera, sitePermissions.camera), hostPerms.camera != null) to {
+                                            openPolicyPicker("Камера", hostPerms.camera, sitePermissions.camera) {
+                                                applyHostChange(hostPerms.copy(camera = it))
+                                            }
+                                        },
+                                        Triple("Местоположение", policyStatusText(hostPerms.location, sitePermissions.location), hostPerms.location != null) to {
+                                            openPolicyPicker("Местоположение", hostPerms.location, sitePermissions.location) {
+                                                applyHostChange(hostPerms.copy(location = it))
+                                            }
+                                        },
+                                        Triple("Микрофон", policyStatusText(hostPerms.microphone, sitePermissions.microphone), hostPerms.microphone != null) to {
+                                            openPolicyPicker("Микрофон", hostPerms.microphone, sitePermissions.microphone) {
+                                                applyHostChange(hostPerms.copy(microphone = it))
+                                            }
+                                        },
+                                        Triple("Уведомления", policyStatusText(hostPerms.notifications, sitePermissions.notifications), hostPerms.notifications != null) to {
+                                            openPolicyPicker("Уведомления", hostPerms.notifications, sitePermissions.notifications) {
+                                                applyHostChange(hostPerms.copy(notifications = it))
+                                            }
+                                        },
+                                        Triple("Постоянное хранилище", policyStatusText(hostPerms.persistentStorage, sitePermissions.persistentStorage), hostPerms.persistentStorage != null) to {
+                                            openPolicyPicker("Постоянное хранилище", hostPerms.persistentStorage, sitePermissions.persistentStorage) {
+                                                applyHostChange(hostPerms.copy(persistentStorage = it))
+                                            }
+                                        },
+                                        Triple("Межсайтовые куки", policyStatusText(hostPerms.crossSiteCookies, sitePermissions.crossSiteCookies), hostPerms.crossSiteCookies != null) to {
+                                            openPolicyPicker("Межсайтовые куки", hostPerms.crossSiteCookies, sitePermissions.crossSiteCookies) {
+                                                applyHostChange(hostPerms.copy(crossSiteCookies = it))
+                                            }
+                                        },
+                                        Triple("Защищённое содержимое (DRM)", policyStatusText(hostPerms.drmContent, sitePermissions.drmContent), hostPerms.drmContent != null) to {
+                                            openPolicyPicker("Защищённое содержимое (DRM)", hostPerms.drmContent, sitePermissions.drmContent) {
+                                                applyHostChange(hostPerms.copy(drmContent = it))
+                                            }
+                                        },
+                                        Triple("Приложения и службы", policyStatusText(hostPerms.deviceAppsAndServices, sitePermissions.deviceAppsAndServices), hostPerms.deviceAppsAndServices != null) to {
+                                            openPolicyPicker("Приложения и службы", hostPerms.deviceAppsAndServices, sitePermissions.deviceAppsAndServices) {
+                                                applyHostChange(hostPerms.copy(deviceAppsAndServices = it))
+                                            }
+                                        },
+                                        Triple("Устройства локальной сети", policyStatusText(hostPerms.localNetworkDevices, sitePermissions.localNetworkDevices), hostPerms.localNetworkDevices != null) to {
+                                            openPolicyPicker("Устройства локальной сети", hostPerms.localNetworkDevices, sitePermissions.localNetworkDevices) {
+                                                applyHostChange(hostPerms.copy(localNetworkDevices = it))
+                                            }
+                                        }
                                     )
+
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 360.dp)
+                                            .verticalScroll(rememberScrollState())
+                                    ) {
+                                        RufoxSegmentedGroup {
+                                            siteRows.forEachIndexed { idx, (meta, onRowClick) ->
+                                                val (label, valueText, isOverridden) = meta
+                                                RufoxSegmentedRow(
+                                                    title = label,
+                                                    subtitle = valueText,
+                                                    shape = RufoxShapes.segmented(idx, siteRows.size),
+                                                    containerColor = innerCardBg,
+                                                    hapticsEnabled = hapticsEnabled,
+                                                    onClick = onRowClick,
+                                                    trailing = if (isOverridden) {
+                                                        {
+                                                            RufoxStatusPill(text = "Своё", tone = StatusTone.PRIMARY)
+                                                        }
+                                                    } else {
+                                                        null
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (overrideCount > 0) {
+                                            RufoxPillButton(
+                                                text = "Сбросить для сайта",
+                                                primary = false,
+                                                danger = true,
+                                                hapticsEnabled = hapticsEnabled,
+                                                onClick = { onUpdateHostPermissions(host, null) }
+                                            )
+                                        }
+                                        RufoxPillButton(
+                                            text = "Общие настройки",
+                                            primary = false,
+                                            hapticsEnabled = hapticsEnabled,
+                                            onClick = {
+                                                onDismiss()
+                                                onOpenGlobalPermissions()
+                                            }
+                                        )
+                                    }
+                                }
+
+                                2 -> {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        RufoxCircleButton(
+                                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                                            contentDescription = "Назад",
+                                            containerColor = glass.modalInnerCardElevated,
+                                            hapticsEnabled = hapticsEnabled,
+                                            onClick = { page = 0 }
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Сертификаты Минцифры",
+                                                style = MaterialTheme.typography.titleMedium
+                                            )
+                                            Text(
+                                                text = host,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RufoxShapes.Card)
+                                            .background(innerCardBg)
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        RufoxStatusPill(
+                                            text = if (ministryActiveForHost) "Доверие активно для $host" else "Не применяется для $host",
+                                            tone = if (ministryActiveForHost) StatusTone.OK else StatusTone.PRIMARY
+                                        )
+                                        Text(
+                                            text = when {
+                                                coveringMinistry.isNotEmpty() -> "Покрывается правилом: ${coveringMinistry.joinToString(", ")}."
+                                                isCustomMinistryHost -> "Домен добавлен в персональный список доверия Минцифры."
+                                                else -> "Домен вне включённых зон (.ru/.рф/.su). Можно добавить его точечно ниже."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+
+                                    if (coveringMinistry.isEmpty()) {
+                                        RufoxSwitchRow(
+                                            title = "Доверять Минцифре для $host",
+                                            checked = isCustomMinistryHost,
+                                            shape = RufoxShapes.Card,
+                                            containerColor = innerCardBg,
+                                            hapticsEnabled = hapticsEnabled,
+                                            onCheckedChange = { enable -> onToggleMinistryHost(host, enable) }
+                                        )
+                                    }
+
+                                    RufoxPillButton(
+                                        text = "Все настройки Минцифры",
+                                        primary = false,
+                                        hapticsEnabled = hapticsEnabled,
+                                        onClick = {
+                                            onDismiss()
+                                            onOpenGlobalMinistry()
+                                        }
+                                    )
+                                }
+
+                                3 -> {
+                                    val picker = activePicker
+                                    if (picker != null) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            RufoxCircleButton(
+                                                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                                                contentDescription = "Назад",
+                                                containerColor = glass.modalInnerCardElevated,
+                                                hapticsEnabled = hapticsEnabled,
+                                                onClick = {
+                                                    page = 1
+                                                    activePicker = null
+                                                }
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = picker.title,
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = host,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+
+                                        RufoxSegmentedGroup {
+                                            picker.choices.forEachIndexed { idx, choice ->
+                                                RufoxSegmentedRow(
+                                                    title = choice.label,
+                                                    shape = RufoxShapes.segmented(idx, picker.choices.size),
+                                                    containerColor = innerCardBg,
+                                                    hapticsEnabled = hapticsEnabled,
+                                                    onClick = choice.onSelect,
+                                                    trailing = {
+                                                        Icon(
+                                                            imageVector = if (choice.selected) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
+                                                            contentDescription = null,
+                                                            tint = if (choice.selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
+                }
+            }
+
+            if (useBitmapGlass) {
+                RufoxLiquidGlassSurface(
+                    backdrop = localBackdrop,
+                    shape = RufoxShapes.SheetCompact,
+                    tintColor = glass.modalTint,
+                    fallbackColor = glass.modalFallback,
+                    blurRadius = modalSpec.blurRadius,
+                    refractionHeight = modalSpec.refractionHeight,
+                    dispersion = modalSpec.dispersion,
+                    vibrancy = modalSpec.vibrancy,
+                    specularColor = glass.specularHighlight,
+                    specularAlpha = glass.specularAlpha,
+                    innerGlowColor = glass.innerGlowColor,
+                    innerGlowAlpha = glass.innerGlowAlpha,
+                    shadowElevation = modalSpec.shadowElevation,
+                    redrawSignal = { (activeBitmap?.hashCode() ?: 0) + dragOffsetY.value.roundToInt() + page * 17 },
+                    contentAlignment = Alignment.TopCenter,
+                    modifier = sheetModifier
+                ) {
+                    renderSheetBody()
+                }
+            } else {
+                RufoxAdaptiveGlassSurface(
+                    shape = RufoxShapes.SheetCompact,
+                    tintColor = glass.modalTint,
+                    specularColor = glass.specularHighlight,
+                    specularAlpha = glass.specularAlpha,
+                    innerGlowColor = glass.innerGlowColor,
+                    innerGlowAlpha = glass.innerGlowAlpha,
+                    shadowElevation = modalSpec.shadowElevation,
+                    contentAlignment = Alignment.TopCenter,
+                    modifier = sheetModifier
+                ) {
+                    renderSheetBody()
                 }
             }
         }

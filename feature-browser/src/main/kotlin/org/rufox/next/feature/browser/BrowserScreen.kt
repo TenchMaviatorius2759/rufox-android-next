@@ -39,7 +39,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -79,6 +78,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -105,6 +105,7 @@ import org.rufox.next.core.design.LocalRufoxColors
 import org.rufox.next.core.design.RufoxAdaptiveGlassSurface
 import org.rufox.next.core.design.RufoxAnimatedDownloadIcon
 import org.rufox.next.core.design.RufoxFaviconIcon
+import org.rufox.next.core.design.RufoxGlassStatusBarOverlay
 import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.design.RufoxIcons
 import org.rufox.next.core.design.RufoxMotion
@@ -352,7 +353,7 @@ fun BrowserScreen(
             .then(rootImeMod)
     ) {
         if (!hideChrome) {
-            Spacer(modifier = Modifier.statusBarsPadding())
+            RufoxGlassStatusBarOverlay()
         }
 
         Box(
@@ -446,6 +447,14 @@ fun BrowserScreen(
                             )
                             alpha = visual.alpha
                         }
+                        .background(
+                            brush = Brush.verticalGradient(
+                                0f to Color.Transparent,
+                                0.22f to toolbarFallbackSurfaceColor.copy(alpha = 0.56f),
+                                0.72f to toolbarFallbackSurfaceColor.copy(alpha = 0.78f),
+                                1f to toolbarFallbackSurfaceColor.copy(alpha = 0.88f)
+                            )
+                        )
                         .onSizeChanged { size ->
                             if (size.height > 0 && size.height != toolbarHeightPx) {
                                 val prevH = toolbarHeightPx
