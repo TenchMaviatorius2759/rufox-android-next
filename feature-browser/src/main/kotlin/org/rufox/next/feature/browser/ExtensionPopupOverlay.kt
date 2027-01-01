@@ -150,7 +150,7 @@ fun RufoxExtensionPopupOverlay(
                                 modifier = Modifier
                                     .size(width = 40.dp, height = 4.dp)
                                     .clip(CircleShape)
-                                    .background(glass.specularHighlight.copy(alpha = 0.36f))
+                                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f))
                             )
                         }
                         Row(

@@ -607,6 +607,7 @@ fun RufoxPillButton(
     primary: Boolean = true,
     danger: Boolean = false,
     hapticsEnabled: Boolean = true,
+    containerColor: Color? = null,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
@@ -614,6 +615,7 @@ fun RufoxPillButton(
     val ext = LocalRufoxColors.current
     val interactionSource = remember { MutableInteractionSource() }
     val bg = when {
+        containerColor != null -> containerColor
         danger -> ext.dangerSoft
         primary -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.surfaceContainerHigh

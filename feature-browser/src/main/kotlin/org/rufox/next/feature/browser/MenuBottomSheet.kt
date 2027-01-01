@@ -291,7 +291,7 @@ fun RufoxMenuBottomSheet(
                             modifier = Modifier
                                 .size(width = 40.dp, height = 4.dp)
                                 .clip(CircleShape)
-                                .background(glass.specularHighlight.copy(alpha = 0.36f))
+                                .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f))
                         )
                     }
 
@@ -1219,7 +1219,7 @@ fun RufoxSiteInfoSheet(
                             modifier = Modifier
                                 .size(width = 40.dp, height = 4.dp)
                                 .clip(CircleShape)
-                                .background(glass.specularHighlight.copy(alpha = 0.36f))
+                                .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f))
                         )
                     }
 
@@ -1254,7 +1254,13 @@ fun RufoxSiteInfoSheet(
                                             tint = MaterialTheme.colorScheme.primary
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(host, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(
+                                                text = host,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                             Text(
                                                 text = if (currentTab.isSecure) "Защищённое HTTPS-соединение" else "Незащищённое соединение",
                                                 style = MaterialTheme.typography.bodySmall,
@@ -1336,6 +1342,7 @@ fun RufoxSiteInfoSheet(
                                             Text(
                                                 text = "Разрешения сайта",
                                                 style = MaterialTheme.typography.titleMedium,
+                                                color = MaterialTheme.colorScheme.onSurface,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -1447,6 +1454,7 @@ fun RufoxSiteInfoSheet(
                                         RufoxPillButton(
                                             text = "Общие настройки",
                                             primary = false,
+                                            containerColor = glass.modalInnerCardElevated,
                                             hapticsEnabled = hapticsEnabled,
                                             onClick = {
                                                 onDismiss()
@@ -1472,7 +1480,8 @@ fun RufoxSiteInfoSheet(
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = "Сертификаты Минцифры",
-                                                style = MaterialTheme.typography.titleMedium
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = MaterialTheme.colorScheme.onSurface
                                             )
                                             Text(
                                                 text = host,
@@ -1521,6 +1530,7 @@ fun RufoxSiteInfoSheet(
                                     RufoxPillButton(
                                         text = "Все настройки Минцифры",
                                         primary = false,
+                                        containerColor = glass.modalInnerCardElevated,
                                         hapticsEnabled = hapticsEnabled,
                                         onClick = {
                                             onDismiss()
@@ -1551,6 +1561,7 @@ fun RufoxSiteInfoSheet(
                                                 Text(
                                                     text = picker.title,
                                                     style = MaterialTheme.typography.titleMedium,
+                                                    color = MaterialTheme.colorScheme.onSurface,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
