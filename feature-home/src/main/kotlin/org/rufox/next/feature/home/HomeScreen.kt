@@ -1,5 +1,6 @@
 package org.rufox.next.feature.home
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -38,7 +39,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -83,16 +83,22 @@ import org.rufox.next.core.design.RufoxCircleButton
 import org.rufox.next.core.design.RufoxFaviconIcon
 import org.rufox.next.core.design.RufoxFloatingMenuOverlay
 import org.rufox.next.core.design.RufoxFloatingMenuRow
+import org.rufox.next.core.design.RufoxGlassDialogOverlay
+import org.rufox.next.core.design.RufoxGlassRole
 import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.design.RufoxIcons
+import org.rufox.next.core.design.RufoxLiquidGlassSurface
 import org.rufox.next.core.design.RufoxMotion
 import org.rufox.next.core.design.RufoxPillButton
 import org.rufox.next.core.design.RufoxSegmentedGroup
 import org.rufox.next.core.design.RufoxSegmentedRow
 import org.rufox.next.core.design.RufoxShapes
 import org.rufox.next.core.design.RufoxTabCountIcon
+import org.rufox.next.core.design.rememberRufoxLiquidBackdropState
 import org.rufox.next.core.design.rufoxBlurLayer
+import org.rufox.next.core.design.rufoxLiquidBackdropSource
 import org.rufox.next.core.design.rufoxPressScale
+import org.rufox.next.core.design.spec
 import org.rufox.next.core.model.BrowserSettings
 import org.rufox.next.core.model.HomeFolder
 import org.rufox.next.core.model.HomeFolderLogic
@@ -143,6 +149,9 @@ fun HomeScreen(
 ) {
     val view = LocalView.current
     val ext = LocalRufoxColors.current
+    val glass = ext.glass
+    val modalSpec = remember { RufoxGlassRole.MODAL_SHEET.spec() }
+    val homeBackdrop = rememberRufoxLiquidBackdropState()
     val density = LocalDensity.current
     val touchSlop = LocalViewConfiguration.current.touchSlop
     val dragThresholdPx = with(density) { 12.dp.toPx() }
@@ -199,7 +208,8 @@ fun HomeScreen(
         settings.search.engines.filter { it.enabled }
     }
 
-    val blurActive = openFolderId != null && !folderDragEscaped
+    val anyDialogOpen = pendingCreateFolder != null || editingShortcut != null || editingFolder != null || showAddDialog
+    val blurActive = (openFolderId != null && !folderDragEscaped) || anyDialogOpen
     val animatedBlur by animateDpAsState(
         targetValue = if (blurActive) 18.dp else 0.dp,
         animationSpec = RufoxMotion.effectsSpec(180),
@@ -208,6 +218,30 @@ fun HomeScreen(
     val contentModifier = Modifier
         .fillMaxSize()
         .rufoxBlurLayer(animatedBlur)
+        .rufoxLiquidBackdropSource(homeBackdrop)
+
+    val homeGlassRedraw: () -> Int = {
+        shortcuts.size * 31 + folders.size * 17 +
+            (if (blurActive) 1 else 0) +
+            (if (showEngineMenu) 3 else 0) +
+            (if (showModeSheet) 5 else 0) +
+            (if (openFolderId != null) 7 else 0) +
+            (if (anyDialogOpen) 11 else 0)
+    }
+
+    BackHandler(
+        enabled = openFolderId != null || showEngineMenu || showModeSheet || anyDialogOpen
+    ) {
+        when {
+            pendingCreateFolder != null -> pendingCreateFolder = null
+            editingShortcut != null -> editingShortcut = null
+            editingFolder != null -> editingFolder = null
+            showAddDialog -> showAddDialog = false
+            showEngineMenu -> showEngineMenu = false
+            showModeSheet -> showModeSheet = false
+            openFolderId != null -> openFolderId = null
+        }
+    }
 
     fun updateDropHover(sourceId: String, currentCenter: Offset, excludeFolderId: String? = null) {
         var matchedFolder: String? = null
@@ -808,9 +842,21 @@ fun HomeScreen(
                         ) { openFolderId = null },
                     contentAlignment = Alignment.Center
                 ) {
-                    Surface(
+                    RufoxLiquidGlassSurface(
+                        backdrop = homeBackdrop,
                         shape = RufoxShapes.Dialog,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        tintColor = glass.modalTint,
+                        fallbackColor = glass.modalFallback,
+                        blurRadius = modalSpec.blurRadius,
+                        refractionHeight = modalSpec.refractionHeight,
+                        dispersion = modalSpec.dispersion,
+                        vibrancy = modalSpec.vibrancy,
+                        specularColor = glass.specularHighlight,
+                        specularAlpha = glass.specularAlpha,
+                        innerGlowColor = glass.innerGlowColor,
+                        innerGlowAlpha = glass.innerGlowAlpha,
+                        shadowElevation = modalSpec.shadowElevation,
+                        redrawSignal = homeGlassRedraw,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 24.dp)
@@ -978,7 +1024,8 @@ fun HomeScreen(
                                                 ) {
                                                     ShortcutTileView(
                                                         shortcut = sc,
-                                                        tileSizeDp = 56.dp
+                                                        tileSizeDp = 56.dp,
+                                                        tileBg = glass.modalInnerCard
                                                     )
                                                     if (inFolderInsert != null && !folderDragEscaped) {
                                                         Box(
@@ -1032,6 +1079,9 @@ fun HomeScreen(
             visible = showModeSheet,
             alignment = Alignment.TopEnd,
             bottomPadding = 16.dp,
+            backdrop = homeBackdrop,
+            redrawSignal = homeGlassRedraw,
+            modifier = Modifier.zIndex(45f),
             onDismiss = { showModeSheet = false }
         ) {
             Text(
@@ -1100,6 +1150,9 @@ fun HomeScreen(
             visible = showEngineMenu,
             alignment = Alignment.BottomStart,
             bottomPadding = 74.dp,
+            backdrop = homeBackdrop,
+            redrawSignal = homeGlassRedraw,
+            modifier = Modifier.zIndex(45f),
             onDismiss = { showEngineMenu = false }
         ) {
             Text(
@@ -1134,284 +1187,332 @@ fun HomeScreen(
                 )
             }
         }
-    }
 
-    pendingCreateFolder?.let { (draggedSc, targetSc) ->
-        val suggested = remember(folders) { HomeFolderLogic.suggestFolderName(folders) }
-        var nameField by remember(draggedSc.id, targetSc.id) {
+        val activeCreatePair = pendingCreateFolder
+        var cachedCreatePair by remember { mutableStateOf<Pair<HomeShortcut, HomeShortcut>?>(null) }
+        if (activeCreatePair != null) {
+            cachedCreatePair = activeCreatePair
+        }
+        val shownCreatePair = activeCreatePair ?: cachedCreatePair
+        val suggestedFolderName = remember(folders, activeCreatePair) { HomeFolderLogic.suggestFolderName(folders) }
+        var createFolderNameField by remember(shownCreatePair?.first?.id, shownCreatePair?.second?.id, activeCreatePair != null) {
             mutableStateOf(
                 TextFieldValue(
-                    text = suggested,
-                    selection = TextRange(0, suggested.length)
+                    text = suggestedFolderName,
+                    selection = TextRange(0, suggestedFolderName.length)
                 )
             )
         }
-        val focusRequester = remember { FocusRequester() }
-        LaunchedEffect(draggedSc.id, targetSc.id) {
-            focusRequester.requestFocus()
+        val createFolderFocus = remember { FocusRequester() }
+        LaunchedEffect(activeCreatePair) {
+            if (activeCreatePair != null) {
+                runCatching { createFolderFocus.requestFocus() }
+            }
         }
-        AlertDialog(
-            onDismissRequest = { pendingCreateFolder = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
-            title = { Text("Новая папка", style = MaterialTheme.typography.titleMedium) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        RufoxFaviconIcon(
-                            url = targetSc.url,
-                            fallbackText = targetSc.badgeText,
-                            fallbackColor = Color(targetSc.colorArgb),
-                            size = 32.dp,
-                            cornerRadius = 9.dp
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        RufoxFaviconIcon(
-                            url = draggedSc.url,
-                            fallbackText = draggedSc.badgeText,
-                            fallbackColor = Color(draggedSc.colorArgb),
-                            size = 32.dp,
-                            cornerRadius = 9.dp
-                        )
-                        Text(
-                            text = "${targetSc.title}, ${draggedSc.title}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    OutlinedTextField(
-                        value = nameField,
-                        onValueChange = { nameField = it },
-                        label = { Text("Название папки") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focusRequester)
-                    )
-                }
-            },
-            dismissButton = {
+        RufoxGlassDialogOverlay(
+            visible = activeCreatePair != null,
+            title = "Новая папка",
+            backdrop = homeBackdrop,
+            redrawSignal = homeGlassRedraw,
+            modifier = Modifier.zIndex(60f),
+            onDismiss = { pendingCreateFolder = null },
+            buttons = {
                 RufoxPillButton(
                     text = "Отмена",
                     primary = false,
+                    containerColor = glass.modalInnerCardElevated,
                     hapticsEnabled = settings.hapticsEnabled
                 ) {
                     pendingCreateFolder = null
                 }
-            },
-            confirmButton = {
                 RufoxPillButton(
                     text = "Создать",
                     hapticsEnabled = settings.hapticsEnabled
                 ) {
-                    val chosen = nameField.text.trim().ifEmpty { suggested }
-                    onCreateFolderFromShortcuts(draggedSc.id, targetSc.id, chosen)
+                    val pair = shownCreatePair
+                    if (pair != null) {
+                        val chosen = createFolderNameField.text.trim().ifEmpty { suggestedFolderName }
+                        onCreateFolderFromShortcuts(pair.first.id, pair.second.id, chosen)
+                    }
                     pendingCreateFolder = null
                 }
             }
-        )
-    }
-
-    editingShortcut?.let { target ->
-        var titleInput by remember(target.id) { mutableStateOf(target.title) }
-        var urlInput by remember(target.id) { mutableStateOf(target.url) }
-        var showFolderPicker by remember(target.id) { mutableStateOf(false) }
-        AlertDialog(
-            onDismissRequest = { editingShortcut = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
-            title = { Text("Редактировать ярлык", style = MaterialTheme.typography.titleMedium) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = titleInput,
-                        onValueChange = { titleInput = it },
-                        label = { Text("Название") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+        ) {
+            val pair = shownCreatePair
+            if (pair != null) {
+                val (draggedSc, targetSc) = pair
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    RufoxFaviconIcon(
+                        url = targetSc.url,
+                        fallbackText = targetSc.badgeText,
+                        fallbackColor = Color(targetSc.colorArgb),
+                        size = 32.dp,
+                        cornerRadius = 9.dp
                     )
-                    OutlinedTextField(
-                        value = urlInput,
-                        onValueChange = { urlInput = it },
-                        label = { Text("Адрес (URL)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
                     )
-                    if (target.folderId != null) {
-                        RufoxSegmentedRow(
-                            title = "Вынести из папки на главную",
-                            hapticsEnabled = settings.hapticsEnabled,
-                            onClick = {
-                                onMoveShortcutToFolder(target.id, null)
-                                editingShortcut = null
-                            }
-                        )
-                    } else if (folders.isNotEmpty()) {
-                        RufoxSegmentedRow(
-                            title = "Переместить в папку…",
-                            showChevron = true,
-                            hapticsEnabled = settings.hapticsEnabled,
-                            onClick = { showFolderPicker = !showFolderPicker }
-                        )
-                        if (showFolderPicker) {
-                            RufoxSegmentedGroup {
-                                folders.forEachIndexed { idx, folder ->
-                                    RufoxSegmentedRow(
-                                        title = folder.name,
-                                        shape = RufoxShapes.segmented(idx, folders.size),
-                                        hapticsEnabled = settings.hapticsEnabled,
-                                        onClick = {
-                                            onMoveShortcutToFolder(target.id, folder.id)
-                                            editingShortcut = null
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    RufoxFaviconIcon(
+                        url = draggedSc.url,
+                        fallbackText = draggedSc.badgeText,
+                        fallbackColor = Color(draggedSc.colorArgb),
+                        size = 32.dp,
+                        cornerRadius = 9.dp
+                    )
+                    Text(
+                        text = "${targetSc.title}, ${draggedSc.title}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
-            },
-            dismissButton = {
-                RufoxPillButton(text = "Удалить", primary = false, danger = true, hapticsEnabled = settings.hapticsEnabled) {
-                    onRemoveShortcut(target.id)
+            }
+            OutlinedTextField(
+                value = createFolderNameField,
+                onValueChange = { createFolderNameField = it },
+                label = { Text("Название папки") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(createFolderFocus)
+            )
+        }
+
+        val activeEditShortcut = editingShortcut
+        var cachedEditShortcut by remember { mutableStateOf<HomeShortcut?>(null) }
+        if (activeEditShortcut != null) {
+            cachedEditShortcut = activeEditShortcut
+        }
+        val shownEditShortcut = activeEditShortcut ?: cachedEditShortcut
+        var editShortcutTitle by remember(shownEditShortcut?.id, activeEditShortcut != null) {
+            mutableStateOf(shownEditShortcut?.title.orEmpty())
+        }
+        var editShortcutUrl by remember(shownEditShortcut?.id, activeEditShortcut != null) {
+            mutableStateOf(shownEditShortcut?.url.orEmpty())
+        }
+        var editShortcutFolderPicker by remember(shownEditShortcut?.id, activeEditShortcut != null) {
+            mutableStateOf(false)
+        }
+        RufoxGlassDialogOverlay(
+            visible = activeEditShortcut != null,
+            title = "Редактировать ярлык",
+            backdrop = homeBackdrop,
+            redrawSignal = homeGlassRedraw,
+            modifier = Modifier.zIndex(60f),
+            onDismiss = { editingShortcut = null },
+            buttons = {
+                RufoxPillButton(
+                    text = "Удалить",
+                    primary = false,
+                    danger = true,
+                    hapticsEnabled = settings.hapticsEnabled
+                ) {
+                    shownEditShortcut?.let { onRemoveShortcut(it.id) }
                     editingShortcut = null
                 }
-            },
-            confirmButton = {
-                RufoxPillButton(text = "Сохранить", hapticsEnabled = settings.hapticsEnabled) {
-                    if (urlInput.isNotBlank()) {
-                        onUpdateShortcut(target.id, titleInput.trim().ifEmpty { urlInput.trim() }, urlInput.trim())
+                RufoxPillButton(
+                    text = "Сохранить",
+                    hapticsEnabled = settings.hapticsEnabled
+                ) {
+                    val target = shownEditShortcut
+                    if (target != null && editShortcutUrl.isNotBlank()) {
+                        onUpdateShortcut(target.id, editShortcutTitle.trim().ifEmpty { editShortcutUrl.trim() }, editShortcutUrl.trim())
                         editingShortcut = null
                     }
                 }
             }
-        )
-    }
-
-    editingFolder?.let { folder ->
-        var nameInput by remember(folder.id) {
-            mutableStateOf(TextFieldValue(folder.name, TextRange(0, folder.name.length)))
-        }
-        val focusRequester = remember(folder.id) { FocusRequester() }
-        LaunchedEffect(folder.id) {
-            runCatching { focusRequester.requestFocus() }
-        }
-        AlertDialog(
-            onDismissRequest = { editingFolder = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
-            title = { Text("Редактировать папку", style = MaterialTheme.typography.titleMedium) },
-            text = {
-                OutlinedTextField(
-                    value = nameInput,
-                    onValueChange = { nameInput = it },
-                    label = { Text("Название папки") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(focusRequester)
+        ) {
+            val target = shownEditShortcut
+            OutlinedTextField(
+                value = editShortcutTitle,
+                onValueChange = { editShortcutTitle = it },
+                label = { Text("Название") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = editShortcutUrl,
+                onValueChange = { editShortcutUrl = it },
+                label = { Text("Адрес (URL)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (target != null && target.folderId != null) {
+                RufoxSegmentedRow(
+                    title = "Вынести из папки на главную",
+                    containerColor = glass.modalInnerCard,
+                    hapticsEnabled = settings.hapticsEnabled,
+                    onClick = {
+                        onMoveShortcutToFolder(target.id, null)
+                        editingShortcut = null
+                    }
                 )
-            },
-            dismissButton = {
-                RufoxPillButton(text = "Удалить", primary = false, danger = true) {
-                    onRemoveFolder(folder.id)
+            } else if (target != null && folders.isNotEmpty()) {
+                RufoxSegmentedRow(
+                    title = "Переместить в папку…",
+                    containerColor = glass.modalInnerCard,
+                    showChevron = true,
+                    hapticsEnabled = settings.hapticsEnabled,
+                    onClick = { editShortcutFolderPicker = !editShortcutFolderPicker }
+                )
+                if (editShortcutFolderPicker) {
+                    RufoxSegmentedGroup {
+                        folders.forEachIndexed { idx, folder ->
+                            RufoxSegmentedRow(
+                                title = folder.name,
+                                shape = RufoxShapes.segmented(idx, folders.size),
+                                containerColor = glass.modalInnerCard,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                onClick = {
+                                    onMoveShortcutToFolder(target.id, folder.id)
+                                    editingShortcut = null
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        val activeEditFolder = editingFolder
+        var cachedEditFolder by remember { mutableStateOf<HomeFolder?>(null) }
+        if (activeEditFolder != null) {
+            cachedEditFolder = activeEditFolder
+        }
+        val shownEditFolder = activeEditFolder ?: cachedEditFolder
+        var editFolderName by remember(shownEditFolder?.id, activeEditFolder != null) {
+            val init = shownEditFolder?.name.orEmpty()
+            mutableStateOf(TextFieldValue(init, TextRange(0, init.length)))
+        }
+        val editFolderFocus = remember { FocusRequester() }
+        LaunchedEffect(activeEditFolder?.id) {
+            if (activeEditFolder != null) {
+                runCatching { editFolderFocus.requestFocus() }
+            }
+        }
+        RufoxGlassDialogOverlay(
+            visible = activeEditFolder != null,
+            title = "Редактировать папку",
+            backdrop = homeBackdrop,
+            redrawSignal = homeGlassRedraw,
+            modifier = Modifier.zIndex(60f),
+            onDismiss = { editingFolder = null },
+            buttons = {
+                RufoxPillButton(
+                    text = "Удалить",
+                    primary = false,
+                    danger = true,
+                    hapticsEnabled = settings.hapticsEnabled
+                ) {
+                    shownEditFolder?.let { onRemoveFolder(it.id) }
                     editingFolder = null
                 }
-            },
-            confirmButton = {
-                RufoxPillButton(text = "Сохранить") {
-                    if (nameInput.text.isNotBlank()) {
-                        onRenameFolder(folder.id, nameInput.text.trim())
+                RufoxPillButton(
+                    text = "Сохранить",
+                    hapticsEnabled = settings.hapticsEnabled
+                ) {
+                    val folder = shownEditFolder
+                    if (folder != null && editFolderName.text.isNotBlank()) {
+                        onRenameFolder(folder.id, editFolderName.text.trim())
                         editingFolder = null
                     }
                 }
             }
-        )
-    }
+        ) {
+            OutlinedTextField(
+                value = editFolderName,
+                onValueChange = { editFolderName = it },
+                label = { Text("Название папки") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(editFolderFocus)
+            )
+        }
 
-    if (showAddDialog) {
-        var nameInput by remember { mutableStateOf("") }
-        var urlInput by remember { mutableStateOf("") }
-        var isFolderTab by remember { mutableStateOf(false) }
-
-        AlertDialog(
-            onDismissRequest = { showAddDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
-            title = { Text(if (isFolderTab) "Новая папка" else "Новый ярлык", style = MaterialTheme.typography.titleMedium) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        listOf(false to "Сайт", true to "Папка").forEach { (flag, label) ->
-                            val selected = isFolderTab == flag
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(CircleShape)
-                                    .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
-                                    .clickable { isFolderTab = flag }
-                                    .padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                    OutlinedTextField(
-                        value = nameInput,
-                        onValueChange = { nameInput = it },
-                        label = { Text(if (isFolderTab) "Название папки" else "Название") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (!isFolderTab) {
-                        OutlinedTextField(
-                            value = urlInput,
-                            onValueChange = { urlInput = it },
-                            label = { Text("Адрес (например habr.com)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            },
-            dismissButton = {
-                RufoxPillButton(text = "Отмена", primary = false) { showAddDialog = false }
-            },
-            confirmButton = {
-                RufoxPillButton(text = "Добавить") {
-                    if (isFolderTab && nameInput.isNotBlank()) {
-                        onAddFolder(nameInput.trim())
+        var addNameInput by remember(showAddDialog) { mutableStateOf("") }
+        var addUrlInput by remember(showAddDialog) { mutableStateOf("") }
+        var addIsFolderTab by remember(showAddDialog) { mutableStateOf(false) }
+        RufoxGlassDialogOverlay(
+            visible = showAddDialog,
+            title = if (addIsFolderTab) "Новая папка" else "Новый ярлык",
+            backdrop = homeBackdrop,
+            redrawSignal = homeGlassRedraw,
+            modifier = Modifier.zIndex(60f),
+            onDismiss = { showAddDialog = false },
+            buttons = {
+                RufoxPillButton(
+                    text = "Отмена",
+                    primary = false,
+                    containerColor = glass.modalInnerCardElevated,
+                    hapticsEnabled = settings.hapticsEnabled
+                ) { showAddDialog = false }
+                RufoxPillButton(
+                    text = "Добавить",
+                    hapticsEnabled = settings.hapticsEnabled
+                ) {
+                    if (addIsFolderTab && addNameInput.isNotBlank()) {
+                        onAddFolder(addNameInput.trim())
                         showAddDialog = false
-                    } else if (!isFolderTab && urlInput.isNotBlank()) {
-                        onAddShortcut(nameInput.trim().ifEmpty { urlInput.trim() }, urlInput.trim())
+                    } else if (!addIsFolderTab && addUrlInput.isNotBlank()) {
+                        onAddShortcut(addNameInput.trim().ifEmpty { addUrlInput.trim() }, addUrlInput.trim())
                         showAddDialog = false
                     }
                 }
             }
-        )
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(CircleShape)
+                    .background(glass.modalInnerCard)
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                listOf(false to "Сайт", true to "Папка").forEach { (flag, label) ->
+                    val selected = addIsFolderTab == flag
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(CircleShape)
+                            .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            .clickable { addIsFolderTab = flag }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            OutlinedTextField(
+                value = addNameInput,
+                onValueChange = { addNameInput = it },
+                label = { Text(if (addIsFolderTab) "Название папки" else "Название") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (!addIsFolderTab) {
+                OutlinedTextField(
+                    value = addUrlInput,
+                    onValueChange = { addUrlInput = it },
+                    label = { Text("Адрес (например habr.com)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
     }
 }
 
@@ -1477,9 +1578,15 @@ private suspend fun PointerInputScope.detectHomeTileTapOrDrag(
 private fun ShortcutTileView(
     shortcut: HomeShortcut,
     tileSizeDp: Dp,
-    mergeHighlighted: Boolean = false
+    mergeHighlighted: Boolean = false,
+    tileBg: Color? = null
 ) {
     val ext = LocalRufoxColors.current
+    val resolvedBg = when {
+        mergeHighlighted -> ext.primarySoft
+        tileBg != null -> tileBg
+        else -> MaterialTheme.colorScheme.surfaceContainer
+    }
     val borderMod = if (mergeHighlighted) {
         Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(19.dp))
     } else {
@@ -1493,7 +1600,7 @@ private fun ShortcutTileView(
             modifier = Modifier
                 .size(tileSizeDp)
                 .clip(RoundedCornerShape(19.dp))
-                .background(if (mergeHighlighted) ext.primarySoft else MaterialTheme.colorScheme.surfaceContainer)
+                .background(resolvedBg)
                 .then(borderMod),
             contentAlignment = Alignment.Center
         ) {

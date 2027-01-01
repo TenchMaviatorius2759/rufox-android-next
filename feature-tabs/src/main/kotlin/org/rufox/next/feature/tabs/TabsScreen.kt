@@ -82,7 +82,6 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Undo
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -143,6 +142,7 @@ import org.rufox.next.core.design.RufoxBlurredPageBackdrop
 import org.rufox.next.core.design.RufoxFaviconIcon
 import org.rufox.next.core.design.RufoxFloatingMenuOverlay
 import org.rufox.next.core.design.RufoxFloatingMenuRow
+import org.rufox.next.core.design.RufoxGlassDialogOverlay
 import org.rufox.next.core.design.RufoxGlassRole
 import org.rufox.next.core.design.RufoxGlassStatusBarOverlay
 import org.rufox.next.core.design.RufoxHaptics
@@ -289,9 +289,12 @@ fun TabsScreen(
 
     BackHandler(
         enabled = overflowMenuOpen || gridSelectionMode || openedGroupId != null ||
-            menuGroup != null || managingTab != null || showContainerPicker || showModePicker
+            menuGroup != null || managingTab != null || showContainerPicker || showModePicker ||
+            renamingGroup != null || confirmCloseAllPage != null
     ) {
         when {
+            renamingGroup != null -> renamingGroup = null
+            confirmCloseAllPage != null -> confirmCloseAllPage = null
             overflowMenuOpen -> overflowMenuOpen = false
             showContainerPicker || showModePicker -> {
                 showContainerPicker = false
@@ -644,16 +647,25 @@ fun TabsScreen(
             }
         )
 
+        val glass = LocalRufoxColors.current.glass
         val liveMenuGroup = menuGroup?.let { target -> groups.firstOrNull { it.id == target.id } }
+        var cachedMenuGroup by remember { mutableStateOf<RufoxTabGroup?>(null) }
+        if (liveMenuGroup != null) {
+            cachedMenuGroup = liveMenuGroup
+        }
+        val shownMenuGroup = liveMenuGroup ?: cachedMenuGroup
         RufoxFloatingMenuOverlay(
             visible = liveMenuGroup != null,
             alignment = Alignment.Center,
             bottomPadding = 24.dp,
+            backdrop = liquidBackdrop,
+            redrawSignal = glassRedrawSignal,
+            modifier = Modifier.zIndex(45f),
             onDismiss = { menuGroup = null }
         ) {
-            if (liveMenuGroup != null) {
+            if (shownMenuGroup != null) {
                 Text(
-                    text = liveMenuGroup.title,
+                    text = shownMenuGroup.title,
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
@@ -663,12 +675,15 @@ fun TabsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(glass.modalInnerCard)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     RufoxDefaults.groupPalette.forEach { swatchArgb ->
-                        val selected = liveMenuGroup.colorArgb == swatchArgb
+                        val selected = shownMenuGroup.colorArgb == swatchArgb
                         Box(
                             modifier = Modifier
                                 .size(30.dp)
@@ -676,7 +691,7 @@ fun TabsScreen(
                                 .background(Color(swatchArgb))
                                 .clickable {
                                     RufoxHaptics.tap(view, hapticsEnabled)
-                                    onRecolorGroup(liveMenuGroup.id, swatchArgb)
+                                    onRecolorGroup(shownMenuGroup.id, swatchArgb)
                                 },
                             contentAlignment = Alignment.Center
                         ) {
@@ -697,7 +712,7 @@ fun TabsScreen(
                     hapticsEnabled = hapticsEnabled,
                     onClick = {
                         menuGroup = null
-                        onCreateTabInGroup(liveMenuGroup.id)
+                        onCreateTabInGroup(shownMenuGroup.id)
                     }
                 )
                 RufoxFloatingMenuRow(
@@ -706,7 +721,7 @@ fun TabsScreen(
                     hapticsEnabled = hapticsEnabled,
                     onClick = {
                         menuGroup = null
-                        renamingGroup = liveMenuGroup
+                        renamingGroup = shownMenuGroup
                     }
                 )
                 RufoxFloatingMenuRow(
@@ -715,7 +730,7 @@ fun TabsScreen(
                     hapticsEnabled = hapticsEnabled,
                     onClick = {
                         menuGroup = null
-                        onUngroup(liveMenuGroup.id)
+                        onUngroup(shownMenuGroup.id)
                     }
                 )
                 RufoxFloatingMenuRow(
@@ -725,26 +740,34 @@ fun TabsScreen(
                     hapticsEnabled = hapticsEnabled,
                     onClick = {
                         menuGroup = null
-                        onDeleteGroup(liveMenuGroup.id)
+                        onDeleteGroup(shownMenuGroup.id)
                     }
                 )
             }
         }
 
         val currentManagingTab = managingTab
+        var cachedManagingTab by remember { mutableStateOf<RufoxTab?>(null) }
+        if (currentManagingTab != null) {
+            cachedManagingTab = currentManagingTab
+        }
+        val shownManagingTab = currentManagingTab ?: cachedManagingTab
         RufoxFloatingMenuOverlay(
             visible = currentManagingTab != null,
             alignment = Alignment.Center,
             bottomPadding = 24.dp,
+            backdrop = liquidBackdrop,
+            redrawSignal = glassRedrawSignal,
+            modifier = Modifier.zIndex(45f),
             onDismiss = { managingTab = null }
         ) {
-            if (currentManagingTab != null) {
+            if (shownManagingTab != null) {
                 val otherGroups = pageGroups.filter {
-                    it.id != currentManagingTab.groupId &&
-                        it.isPrivate == currentManagingTab.isPrivate &&
-                        it.contextId == currentManagingTab.contextId
+                    it.id != shownManagingTab.groupId &&
+                        it.isPrivate == shownManagingTab.isPrivate &&
+                        it.contextId == shownManagingTab.contextId
                 }
-                val host = RufoxUrlResolver.extractHost(currentManagingTab.url).ifEmpty { currentManagingTab.url }
+                val host = RufoxUrlResolver.extractHost(shownManagingTab.url).ifEmpty { shownManagingTab.url }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -753,16 +776,17 @@ fun TabsScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     RufoxFaviconIcon(
-                        url = currentManagingTab.url,
-                        fallbackText = currentManagingTab.title.take(2),
-                        fallbackColor = MaterialTheme.colorScheme.surfaceContainer,
+                        url = shownManagingTab.url,
+                        fallbackText = shownManagingTab.title.take(2),
+                        fallbackColor = glass.modalInnerCard,
                         size = 28.dp,
                         cornerRadius = 8.dp
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = currentManagingTab.title,
+                            text = shownManagingTab.title,
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -775,14 +799,21 @@ fun TabsScreen(
                         )
                     }
                 }
-                if (currentManagingTab.groupId == null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 2.dp)
+                        .height(0.8.dp)
+                        .background(glass.seamColor)
+                )
+                if (shownManagingTab.groupId == null) {
                     RufoxFloatingMenuRow(
                         title = "Создать новую группу",
                         icon = Icons.Rounded.CreateNewFolder,
                         hapticsEnabled = hapticsEnabled,
                         onClick = {
                             managingTab = null
-                            onCreateGroupForTab(currentManagingTab.id)
+                            onCreateGroupForTab(shownManagingTab.id)
                         }
                     )
                 } else {
@@ -792,7 +823,7 @@ fun TabsScreen(
                         hapticsEnabled = hapticsEnabled,
                         onClick = {
                             managingTab = null
-                            onMoveTabToGroup(currentManagingTab.id, null)
+                            onMoveTabToGroup(shownManagingTab.id, null)
                         }
                     )
                 }
@@ -804,7 +835,7 @@ fun TabsScreen(
                         hapticsEnabled = hapticsEnabled,
                         onClick = {
                             managingTab = null
-                            onMoveTabToGroup(currentManagingTab.id, grp.id)
+                            onMoveTabToGroup(shownManagingTab.id, grp.id)
                         }
                     )
                 }
@@ -814,7 +845,7 @@ fun TabsScreen(
                     hapticsEnabled = hapticsEnabled,
                     onClick = {
                         managingTab = null
-                        onCopyTabUrl(currentManagingTab.url)
+                        onCopyTabUrl(shownManagingTab.url)
                     }
                 )
                 RufoxFloatingMenuRow(
@@ -823,7 +854,7 @@ fun TabsScreen(
                     hapticsEnabled = hapticsEnabled,
                     onClick = {
                         managingTab = null
-                        onShareTabUrl(currentManagingTab.url)
+                        onShareTabUrl(shownManagingTab.url)
                     }
                 )
                 RufoxFloatingMenuRow(
@@ -833,81 +864,115 @@ fun TabsScreen(
                     hapticsEnabled = hapticsEnabled,
                     onClick = {
                         managingTab = null
-                        onCloseTab(currentManagingTab.id)
+                        onCloseTab(shownManagingTab.id)
                     }
                 )
             }
         }
-    }
 
-    renamingGroup?.let { target ->
-        var textValue by remember(target.id) {
-            mutableStateOf(TextFieldValue(target.title, TextRange(0, target.title.length)))
+        val activeRenameTarget = renamingGroup
+        var cachedRenameTarget by remember { mutableStateOf<RufoxTabGroup?>(null) }
+        if (activeRenameTarget != null) {
+            cachedRenameTarget = activeRenameTarget
         }
-        val renameFocusRequester = remember(target.id) { FocusRequester() }
-        LaunchedEffect(target.id) {
-            runCatching { renameFocusRequester.requestFocus() }
+        val shownRenameTarget = activeRenameTarget ?: cachedRenameTarget
+        var renameTextValue by remember(shownRenameTarget?.id, activeRenameTarget != null) {
+            val init = shownRenameTarget?.title.orEmpty()
+            mutableStateOf(TextFieldValue(init, TextRange(0, init.length)))
         }
-        AlertDialog(
-            onDismissRequest = { renamingGroup = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
-            title = { Text("Изменить название группы", style = MaterialTheme.typography.titleMedium) },
-            text = {
-                OutlinedTextField(
-                    value = textValue,
-                    onValueChange = { textValue = it },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(renameFocusRequester)
-                )
-            },
-            dismissButton = { RufoxPillButton(text = "Отмена", primary = false) { renamingGroup = null } },
-            confirmButton = {
-                RufoxPillButton(text = "Сохранить") {
-                    onRenameGroup(target.id, textValue.text)
+        val renameFocusRequester = remember { FocusRequester() }
+        LaunchedEffect(activeRenameTarget?.id) {
+            if (activeRenameTarget != null) {
+                runCatching { renameFocusRequester.requestFocus() }
+            }
+        }
+        RufoxGlassDialogOverlay(
+            visible = activeRenameTarget != null,
+            title = "Изменить название группы",
+            backdrop = liquidBackdrop,
+            redrawSignal = glassRedrawSignal,
+            modifier = Modifier.zIndex(55f),
+            onDismiss = { renamingGroup = null },
+            buttons = {
+                RufoxPillButton(
+                    text = "Отмена",
+                    primary = false,
+                    containerColor = glass.modalInnerCardElevated,
+                    hapticsEnabled = hapticsEnabled
+                ) { renamingGroup = null }
+                RufoxPillButton(
+                    text = "Сохранить",
+                    hapticsEnabled = hapticsEnabled
+                ) {
+                    val target = shownRenameTarget
+                    if (target != null) {
+                        onRenameGroup(target.id, renameTextValue.text)
+                    }
                     renamingGroup = null
                 }
             }
-        )
-    }
+        ) {
+            OutlinedTextField(
+                value = renameTextValue,
+                onValueChange = { renameTextValue = it },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(renameFocusRequester)
+            )
+        }
 
-    confirmCloseAllPage?.let { targetPage ->
-        val targetCount = when (targetPage) {
+        val activeCloseAllPage = confirmCloseAllPage
+        var cachedCloseAllPage by remember { mutableStateOf(TabsPage.NORMAL) }
+        if (activeCloseAllPage != null) {
+            cachedCloseAllPage = activeCloseAllPage
+        }
+        val closeAllTargetPage = activeCloseAllPage ?: cachedCloseAllPage
+        val closeAllCount = when (closeAllTargetPage) {
             TabsPage.NORMAL -> normalTabs.size
             TabsPage.INCOGNITO -> incognitoTabs.size
             TabsPage.CONTAINERS -> containerTabs.size
         }
-        val title = when (targetPage) {
+        val closeAllTitle = when (closeAllTargetPage) {
             TabsPage.NORMAL -> "Закрыть все обычные вкладки?"
             TabsPage.INCOGNITO -> "Закрыть все вкладки Инкогнито?"
             TabsPage.CONTAINERS -> "Закрыть все вкладки контейнеров?"
         }
-        val body = when (targetPage) {
-            TabsPage.INCOGNITO -> "Будут закрыты $targetCount приватных вкладок без сохранения в недавно закрытых."
-            else -> "Будут закрыты $targetCount вкладок. Их можно вернуть через «Недавно закрытые вкладки»."
+        val closeAllBody = when (closeAllTargetPage) {
+            TabsPage.INCOGNITO -> "Будут закрыты $closeAllCount приватных вкладок без сохранения в недавно закрытых."
+            else -> "Будут закрыты $closeAllCount вкладок. Их можно вернуть через «Недавно закрытые вкладки»."
         }
-        AlertDialog(
-            onDismissRequest = { confirmCloseAllPage = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
-            title = { Text(title, style = MaterialTheme.typography.titleMedium) },
-            text = {
-                Text(
-                    text = body,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            },
-            dismissButton = { RufoxPillButton(text = "Отмена", primary = false) { confirmCloseAllPage = null } },
-            confirmButton = {
-                RufoxPillButton(text = "Закрыть все", primary = false, danger = true) {
+        RufoxGlassDialogOverlay(
+            visible = activeCloseAllPage != null,
+            title = closeAllTitle,
+            backdrop = liquidBackdrop,
+            redrawSignal = glassRedrawSignal,
+            modifier = Modifier.zIndex(55f),
+            onDismiss = { confirmCloseAllPage = null },
+            buttons = {
+                RufoxPillButton(
+                    text = "Отмена",
+                    primary = false,
+                    containerColor = glass.modalInnerCardElevated,
+                    hapticsEnabled = hapticsEnabled
+                ) { confirmCloseAllPage = null }
+                RufoxPillButton(
+                    text = "Закрыть все",
+                    primary = false,
+                    danger = true,
+                    hapticsEnabled = hapticsEnabled
+                ) {
                     confirmCloseAllPage = null
-                    onCloseAllTabsOnPage(targetPage)
+                    onCloseAllTabsOnPage(closeAllTargetPage)
                 }
             }
-        )
+        ) {
+            Text(
+                text = closeAllBody,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 
     if (showRecentlyClosedSheet) {

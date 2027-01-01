@@ -23,11 +23,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
@@ -39,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -79,6 +84,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -930,6 +936,129 @@ fun RufoxNewTabGlassPopover(
                     shadowElevation = spec.shadowElevation
                 ) {
                     renderMenuItems()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun RufoxGlassDialogOverlay(
+    visible: Boolean,
+    title: String,
+    onDismiss: () -> Unit,
+    backdrop: RufoxLiquidBackdropState? = null,
+    redrawSignal: () -> Int = { 0 },
+    modifier: Modifier = Modifier,
+    buttons: @Composable RowScope.() -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val ext = LocalRufoxColors.current
+    val glass = ext.glass
+    val spec = remember { RufoxGlassRole.MODAL_SHEET.spec() }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(RufoxMotion.effectsSpec(160)),
+            exit = fadeOut(RufoxMotion.effectsSpec(120)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ext.scrim.copy(alpha = 0.48f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss
+                    )
+            )
+        }
+
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(RufoxMotion.effectsSpec(160)) + scaleIn(
+                animationSpec = RufoxMotion.fastSpatialSpec(),
+                initialScale = 0.92f
+            ),
+            exit = fadeOut(RufoxMotion.effectsSpec(120)) + scaleOut(
+                animationSpec = RufoxMotion.effectsSpec(120),
+                targetScale = 0.94f
+            ),
+            modifier = Modifier
+                .align(Alignment.Center)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 24.dp, vertical = 16.dp)
+        ) {
+            val dialogMod = Modifier
+                .fillMaxWidth()
+                .widthIn(min = 280.dp, max = 360.dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {}
+
+            val renderDialogBody: @Composable () -> Unit = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 22.dp, vertical = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        content = content
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                        content = buttons
+                    )
+                }
+            }
+
+            if (backdrop != null) {
+                RufoxLiquidGlassSurface(
+                    backdrop = backdrop,
+                    shape = RufoxShapes.Dialog,
+                    tintColor = glass.modalTint,
+                    fallbackColor = glass.modalFallback,
+                    blurRadius = spec.blurRadius,
+                    refractionHeight = spec.refractionHeight,
+                    dispersion = spec.dispersion,
+                    vibrancy = spec.vibrancy,
+                    specularColor = glass.specularHighlight,
+                    specularAlpha = glass.specularAlpha,
+                    innerGlowColor = glass.innerGlowColor,
+                    innerGlowAlpha = glass.innerGlowAlpha,
+                    shadowElevation = spec.shadowElevation,
+                    redrawSignal = redrawSignal,
+                    modifier = dialogMod
+                ) {
+                    renderDialogBody()
+                }
+            } else {
+                RufoxAdaptiveGlassSurface(
+                    shape = RufoxShapes.Dialog,
+                    tintColor = glass.modalTint,
+                    specularColor = glass.specularHighlight,
+                    specularAlpha = glass.specularAlpha,
+                    innerGlowColor = glass.innerGlowColor,
+                    innerGlowAlpha = glass.innerGlowAlpha,
+                    shadowElevation = spec.shadowElevation,
+                    modifier = dialogMod
+                ) {
+                    renderDialogBody()
                 }
             }
         }

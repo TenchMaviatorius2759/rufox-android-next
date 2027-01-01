@@ -655,10 +655,16 @@ fun RufoxFloatingMenuOverlay(
     bottomPadding: Dp = 84.dp,
     horizontalPadding: Dp = 16.dp,
     maxWidth: Dp = 312.dp,
+    backdrop: RufoxLiquidBackdropState? = null,
+    redrawSignal: () -> Int = { 0 },
+    modifier: Modifier = Modifier,
     onDismiss: () -> Unit,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val ext = LocalRufoxColors.current
+    val glass = ext.glass
+    val spec = remember { RufoxGlassRole.POPOVER.spec() }
+    val shape = remember { RoundedCornerShape(24.dp) }
     val origin = remember(alignment) {
         when (alignment) {
             Alignment.BottomStart -> TransformOrigin(0.15f, 1f)
@@ -670,7 +676,7 @@ fun RufoxFloatingMenuOverlay(
             else -> TransformOrigin.Center
         }
     }
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = modifier.fillMaxSize()) {
         AnimatedVisibility(
             visible = visible,
             enter = fadeIn(RufoxMotion.effectsSpec(140)),
@@ -679,7 +685,7 @@ fun RufoxFloatingMenuOverlay(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(ext.scrim.copy(alpha = 0.42f))
+                    .background(ext.scrim.copy(alpha = 0.44f))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -710,23 +716,52 @@ fun RufoxFloatingMenuOverlay(
                     bottom = bottomPadding
                 )
         ) {
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shadowElevation = 12.dp,
-                tonalElevation = 4.dp,
-                modifier = Modifier
-                    .widthIn(min = 224.dp, max = maxWidth)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {}
-            ) {
+            val cardMod = Modifier
+                .widthIn(min = 224.dp, max = maxWidth)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {}
+            val renderMenuBody: @Composable () -> Unit = {
                 Column(
                     modifier = Modifier.padding(6.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                     content = content
                 )
+            }
+            if (backdrop != null) {
+                RufoxLiquidGlassSurface(
+                    backdrop = backdrop,
+                    shape = shape,
+                    tintColor = glass.popoverTint,
+                    fallbackColor = glass.popoverFallback,
+                    blurRadius = spec.blurRadius,
+                    refractionHeight = spec.refractionHeight,
+                    dispersion = spec.dispersion,
+                    vibrancy = spec.vibrancy,
+                    specularColor = glass.specularHighlight,
+                    specularAlpha = glass.specularAlpha,
+                    innerGlowColor = glass.innerGlowColor,
+                    innerGlowAlpha = glass.innerGlowAlpha,
+                    shadowElevation = spec.shadowElevation,
+                    redrawSignal = redrawSignal,
+                    modifier = cardMod
+                ) {
+                    renderMenuBody()
+                }
+            } else {
+                RufoxAdaptiveGlassSurface(
+                    shape = shape,
+                    tintColor = glass.popoverTint,
+                    specularColor = glass.specularHighlight,
+                    specularAlpha = glass.specularAlpha,
+                    innerGlowColor = glass.innerGlowColor,
+                    innerGlowAlpha = glass.innerGlowAlpha,
+                    shadowElevation = spec.shadowElevation,
+                    modifier = cardMod
+                ) {
+                    renderMenuBody()
+                }
             }
         }
     }
