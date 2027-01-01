@@ -464,4 +464,51 @@ class DomainLogicTest {
         assertTrue(DynamicToolbarSnapLogic.shouldExpandOnUrlChange("https://habr.com/ru/feed/", "https://habr.com/ru/articles/123/"))
         assertTrue(DynamicToolbarSnapLogic.shouldExpandOnUrlChange("https://habr.com/ru/feed/", "https://github.com/"))
     }
+
+    @Test
+    fun undoTabActionQueueSupportsTabsGroupDeleteAndUngroup() {
+        val grp = RufoxTabGroup("g1", "YouTube", 0xFFE53935L)
+        val t1 = RufoxTab("t1", "https://m.youtube.com/watch?v=1", "Video 1", groupId = "g1")
+        val t2 = RufoxTab("t2", "https://m.youtube.com/watch?v=2", "Video 2", groupId = "g1")
+        val a1 = UndoTabAction(
+            id = "tab:t1:1000",
+            kind = UndoTabActionKind.TAB_CLOSED,
+            closedTab = ClosedTabSnapshot(t1, grp, 1000L),
+            createdAtMillis = 1000L
+        )
+        val a2 = UndoTabAction(
+            id = "delgrp:g1:2000",
+            kind = UndoTabActionKind.GROUP_DELETED,
+            group = grp,
+            tabs = listOf(t1, t2),
+            createdAtMillis = 2000L
+        )
+        val a3 = UndoTabAction(
+            id = "ungroup:g1:3000",
+            kind = UndoTabActionKind.GROUP_UNGROUPED,
+            group = grp,
+            tabIds = listOf("t1", "t2"),
+            createdAtMillis = 3000L
+        )
+
+        assertEquals("Video 1", a1.bannerTitle)
+        assertEquals("Группа «YouTube» удалена (2)", a2.bannerTitle)
+        assertEquals("Группа «YouTube» расформирована", a3.bannerTitle)
+
+        var q = emptyList<UndoTabAction>()
+        q = UndoTabActionQueueLogic.push(q, a1, 1000L)
+        q = UndoTabActionQueueLogic.push(q, a2, 2000L)
+        q = UndoTabActionQueueLogic.push(q, a3, 3000L)
+        assertEquals(3, q.size)
+
+        val (popped1, rest1) = UndoTabActionQueueLogic.popLatestValid(q, 3500L)
+        assertEquals(UndoTabActionKind.GROUP_UNGROUPED, popped1?.kind)
+        assertEquals(2, rest1.size)
+
+        val dismissed = UndoTabActionQueueLogic.dismissLatest(rest1, 3500L)
+        assertEquals(1, dismissed.size)
+        assertEquals("tab:t1:1000", dismissed.first().id)
+
+        assertTrue(UndoTabActionQueueLogic.pruneExpired(q, 7000L).isEmpty())
+    }
 }

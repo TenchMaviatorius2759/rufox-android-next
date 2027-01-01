@@ -48,6 +48,9 @@ import org.rufox.next.core.model.ThemeMode
 import org.rufox.next.core.model.TrackingProtectionLevel
 import org.rufox.next.core.model.TranslationPhase
 import org.rufox.next.core.model.TranslatorConfig
+import org.rufox.next.core.model.UndoTabAction
+import org.rufox.next.core.model.UndoTabActionKind
+import org.rufox.next.core.model.UndoTabActionQueueLogic
 import org.rufox.next.core.model.WebChoiceOption
 import org.rufox.next.core.model.WebPromptRequest
 import java.io.InputStream
@@ -72,12 +75,12 @@ data class BrowserEngineState(
     val fullscreenTabId: String? = null,
     val tabHistory: Map<String, List<TabHistoryEntry>> = emptyMap(),
     val awaitingFirstPaintTabIds: Set<String> = emptySet(),
-    val closedTabsQueue: List<ClosedTabSnapshot> = emptyList(),
+    val undoActionsQueue: List<UndoTabAction> = emptyList(),
     val recentlyClosedTabs: List<ClosedTabSnapshot> = emptyList(),
     val sessionRevision: Int = 0
 ) {
-    val lastClosedTab: ClosedTabSnapshot?
-        get() = closedTabsQueue.lastOrNull()
+    val lastUndoAction: UndoTabAction?
+        get() = undoActionsQueue.lastOrNull()
     val activeTab: RufoxTab?
         get() = tabs.firstOrNull { it.id == activeTabId }
 
@@ -976,13 +979,18 @@ class RufoxTabController(
         persistCurrent()
     }
 
-    fun closeTab(tabId: String): Boolean {
-        val cur = _state.value
-        val target = cur.tabs.firstOrNull { it.id == tabId } ?: return false
-        if (currentMediaState.tabId == tabId) {
-            clearActiveMediaState()
+    private fun stopMediaIfInTabs(tabIds: Set<String>) {
+        if (currentMediaState.tabId in tabIds) {
+            stopActiveMedia()
         }
-        sessions.remove(tabId)?.close()
+    }
+
+    private fun closeSessionForTab(tabId: String) {
+        val session = sessions.remove(tabId)
+        if (session != null) {
+            session.mediaSessionDelegate = null
+            runCatching { session.close() }
+        }
         committedUrls.remove(tabId)
         recentActiveTabIds.remove(tabId)
         paintCurtainRunnables.remove(tabId)?.let { mainHandler.removeCallbacks(it) }
@@ -990,6 +998,13 @@ class RufoxTabController(
             pipKeepActiveTabId = null
         }
         RufoxWebExtensionManager.detachSession(tabId)
+    }
+
+    fun closeTab(tabId: String): Boolean {
+        val cur = _state.value
+        val target = cur.tabs.firstOrNull { it.id == tabId } ?: return false
+        stopMediaIfInTabs(setOf(tabId))
+        closeSessionForTab(tabId)
         val remaining = cur.tabs.filterNot { it.id == tabId }
         val prunedGroups = TabPartitionLogic.pruneEmptyGroups(remaining, cur.groups)
         val samePartition = TabPartitionLogic.tabsInPartition(remaining, target.isPrivate, target.contextId)
@@ -1013,10 +1028,17 @@ class RufoxTabController(
         } else {
             null
         }
-        val nextClosedQueue = if (snap != null) {
-            ClosedTabQueueLogic.push(cur.closedTabsQueue, snap, nowMs)
+        val nextUndoQueue = if (snap != null) {
+            val undoAction = UndoTabAction(
+                id = "tab:${target.id}:$nowMs",
+                kind = UndoTabActionKind.TAB_CLOSED,
+                closedTab = snap,
+                createdAtMillis = nowMs,
+                expiresAtMillis = snap.expiresAtMillis
+            )
+            UndoTabActionQueueLogic.push(cur.undoActionsQueue, undoAction, nowMs)
         } else {
-            ClosedTabQueueLogic.pruneExpired(cur.closedTabsQueue, nowMs)
+            UndoTabActionQueueLogic.pruneExpired(cur.undoActionsQueue, nowMs)
         }
         val nextRecentlyClosed = if (snap != null) {
             RecentlyClosedTabsLogic.record(cur.recentlyClosedTabs, snap)
@@ -1029,7 +1051,7 @@ class RufoxTabController(
             activeTabId = nextActiveId,
             fullscreenTabId = if (cur.fullscreenTabId == tabId) null else cur.fullscreenTabId,
             tabHistory = cur.tabHistory - tabId,
-            closedTabsQueue = nextClosedQueue,
+            undoActionsQueue = nextUndoQueue,
             recentlyClosedTabs = nextRecentlyClosed
         )
         updateSessionActivity(nextActiveId)
@@ -1084,39 +1106,140 @@ class RufoxTabController(
         return samePartitionRemaining.lastOrNull()?.id
     }
 
-    fun undoLastClosedTab(select: Boolean = false): Boolean {
+    fun undoLastAction(select: Boolean = false): Boolean {
         val nowMs = System.currentTimeMillis()
-        val (snapshot, remainingQueue) = ClosedTabQueueLogic.popLatestValid(_state.value.closedTabsQueue, nowMs)
-        if (snapshot == null) {
-            if (_state.value.closedTabsQueue.isNotEmpty()) {
-                _state.update { it.copy(closedTabsQueue = emptyList()) }
+        val (action, remainingQueue) = UndoTabActionQueueLogic.popLatestValid(_state.value.undoActionsQueue, nowMs)
+        if (action == null) {
+            if (_state.value.undoActionsQueue.isNotEmpty()) {
+                _state.update { it.copy(undoActionsQueue = emptyList()) }
             }
             return false
         }
-        val savedTab = snapshot.tab
-        val shouldSelect = select || _state.value.activeTabId == null
-        val restoredGroupId = snapshot.group?.let { grp ->
-            val exists = _state.value.groups.any { it.id == grp.id }
-            if (!exists) {
-                _state.update { cur -> cur.copy(groups = cur.groups + grp) }
+        return when (action.kind) {
+            UndoTabActionKind.TAB_CLOSED -> {
+                val snapshot = action.closedTab
+                if (snapshot == null) {
+                    _state.update { it.copy(undoActionsQueue = remainingQueue) }
+                    return false
+                }
+                val savedTab = snapshot.tab
+                val shouldSelect = select || _state.value.activeTabId == null
+                val restoredGroupId = snapshot.group?.let { grp ->
+                    val exists = _state.value.groups.any { it.id == grp.id }
+                    if (!exists) {
+                        _state.update { cur -> cur.copy(groups = cur.groups + grp) }
+                    }
+                    grp.id
+                }
+                _state.update { cur ->
+                    cur.copy(
+                        undoActionsQueue = remainingQueue,
+                        recentlyClosedTabs = RecentlyClosedTabsLogic.remove(
+                            cur.recentlyClosedTabs,
+                            savedTab.id,
+                            snapshot.closedAtMillis
+                        )
+                    )
+                }
+                restoreSavedTabs(
+                    savedTabs = listOf(savedTab.copy(groupId = restoredGroupId)),
+                    selectLast = shouldSelect
+                )
+                true
             }
-            grp.id
+            UndoTabActionKind.GROUP_UNGROUPED -> {
+                val grp = action.group
+                val memberIds = action.tabIds.toSet()
+                if (grp == null || memberIds.isEmpty()) {
+                    _state.update { it.copy(undoActionsQueue = remainingQueue) }
+                    return false
+                }
+                var restoredAny = false
+                _state.update { cur ->
+                    val eligibleIds = cur.tabs.filter {
+                        it.id in memberIds &&
+                            it.isPrivate == grp.isPrivate &&
+                            it.contextId == grp.contextId
+                    }.map { it.id }.toSet()
+                    if (eligibleIds.isEmpty()) {
+                        cur.copy(undoActionsQueue = remainingQueue)
+                    } else {
+                        restoredAny = true
+                        val nextTabs = cur.tabs.map { tab ->
+                            if (tab.id in eligibleIds) tab.copy(groupId = grp.id) else tab
+                        }
+                        val nextGroups = if (cur.groups.any { it.id == grp.id }) {
+                            cur.groups
+                        } else {
+                            cur.groups + grp
+                        }
+                        cur.copy(
+                            tabs = nextTabs,
+                            groups = TabPartitionLogic.pruneEmptyGroups(nextTabs, nextGroups),
+                            undoActionsQueue = remainingQueue
+                        )
+                    }
+                }
+                if (restoredAny) {
+                    persistCurrent()
+                }
+                restoredAny
+            }
+            UndoTabActionKind.GROUP_DELETED -> {
+                val grp = action.group
+                val savedTabs = action.tabs
+                if (grp == null || savedTabs.isEmpty()) {
+                    _state.update { it.copy(undoActionsQueue = remainingQueue) }
+                    return false
+                }
+                val restoredIds = savedTabs.map { it.id }.toSet()
+                val shouldSelect = select || _state.value.activeTabId == null
+                _state.update { cur ->
+                    val nextGroups = if (cur.groups.any { it.id == grp.id }) cur.groups else cur.groups + grp
+                    val nextRecent = cur.recentlyClosedTabs.filterNot { it.tab.id in restoredIds }
+                    cur.copy(
+                        groups = nextGroups,
+                        undoActionsQueue = remainingQueue,
+                        recentlyClosedTabs = nextRecent
+                    )
+                }
+                restoreSavedTabs(
+                    savedTabs = savedTabs.map { it.copy(groupId = grp.id) },
+                    selectLast = shouldSelect
+                )
+                true
+            }
         }
-        _state.update { cur ->
-            cur.copy(
-                closedTabsQueue = remainingQueue,
-                recentlyClosedTabs = RecentlyClosedTabsLogic.remove(cur.recentlyClosedTabs, savedTab.id, snapshot.closedAtMillis)
+    }
+
+    private fun restoreSavedTabs(savedTabs: List<RufoxTab>, selectLast: Boolean) {
+        if (savedTabs.isEmpty()) return
+        val existingIds = _state.value.tabs.map { it.id }.toSet()
+        val restored = savedTabs.map { tab ->
+            val safeUrl = if (RufoxUrlResolver.isSafeNavigableUrl(tab.url)) tab.url else "about:blank"
+            val id = if (tab.id !in existingIds) tab.id else UUID.randomUUID().toString()
+            tab.copy(
+                id = id,
+                url = safeUrl,
+                isLoading = false,
+                progress = 100
             )
         }
-        openNewTab(
-            url = savedTab.url,
-            isPrivate = savedTab.isPrivate,
-            contextId = savedTab.contextId,
-            groupId = restoredGroupId,
-            desktopMode = savedTab.isDesktopMode,
-            select = shouldSelect
-        )
-        return true
+        val targetActiveId = if (selectLast) restored.lastOrNull()?.id else null
+        _state.update { cur ->
+            val nextTabs = cur.tabs + restored
+            cur.copy(
+                tabs = nextTabs,
+                groups = TabPartitionLogic.pruneEmptyGroups(nextTabs, cur.groups),
+                activeTabId = targetActiveId ?: cur.activeTabId
+            )
+        }
+        if (targetActiveId != null) {
+            getSession(targetActiveId)
+            recordActiveTab(targetActiveId)
+            updateSessionActivity(targetActiveId)
+        }
+        persistCurrent()
     }
 
     fun restoreRecentlyClosedTab(snapshot: ClosedTabSnapshot, select: Boolean = true): Boolean {
@@ -1131,8 +1254,12 @@ class RufoxTabController(
         _state.update { cur ->
             cur.copy(
                 recentlyClosedTabs = RecentlyClosedTabsLogic.remove(cur.recentlyClosedTabs, savedTab.id, snapshot.closedAtMillis),
-                closedTabsQueue = cur.closedTabsQueue.filterNot {
-                    it.tab.id == savedTab.id && it.closedAtMillis == snapshot.closedAtMillis
+                undoActionsQueue = cur.undoActionsQueue.filterNot { item ->
+                    val snap = item.closedTab
+                    item.kind == UndoTabActionKind.TAB_CLOSED &&
+                        snap != null &&
+                        snap.tab.id == savedTab.id &&
+                        snap.closedAtMillis == snapshot.closedAtMillis
                 }
             )
         }
@@ -1194,20 +1321,11 @@ class RufoxTabController(
         }
         if (matching.isEmpty()) return false
         val removeIds = matching.map { it.id }.toSet()
-        if (currentMediaState.tabId in removeIds) {
-            clearActiveMediaState()
-        }
+        stopMediaIfInTabs(removeIds)
         val nowMs = System.currentTimeMillis()
         var nextRecent = cur.recentlyClosedTabs
         matching.forEachIndexed { idx, tab ->
-            sessions.remove(tab.id)?.close()
-            committedUrls.remove(tab.id)
-            recentActiveTabIds.remove(tab.id)
-            paintCurtainRunnables.remove(tab.id)?.let { mainHandler.removeCallbacks(it) }
-            if (pipKeepActiveTabId == tab.id) {
-                pipKeepActiveTabId = null
-            }
-            RufoxWebExtensionManager.detachSession(tab.id)
+            closeSessionForTab(tab.id)
             if (!tab.isPrivate && RufoxUrlResolver.isSafeNavigableUrl(tab.url) && tab.url != "about:blank") {
                 val snap = ClosedTabSnapshot(
                     tab = tab,
@@ -1236,19 +1354,19 @@ class RufoxTabController(
         return true
     }
 
-    fun dismissLastClosedTab() {
+    fun dismissLastUndoAction() {
         val nowMs = System.currentTimeMillis()
-        val next = ClosedTabQueueLogic.dismissLatest(_state.value.closedTabsQueue, nowMs)
-        if (next != _state.value.closedTabsQueue) {
-            _state.update { it.copy(closedTabsQueue = next) }
+        val next = UndoTabActionQueueLogic.dismissLatest(_state.value.undoActionsQueue, nowMs)
+        if (next != _state.value.undoActionsQueue) {
+            _state.update { it.copy(undoActionsQueue = next) }
         }
     }
 
-    fun pruneExpiredClosedTabs() {
+    fun pruneExpiredUndoActions() {
         val nowMs = System.currentTimeMillis()
-        val next = ClosedTabQueueLogic.pruneExpired(_state.value.closedTabsQueue, nowMs)
-        if (next != _state.value.closedTabsQueue) {
-            _state.update { it.copy(closedTabsQueue = next) }
+        val next = UndoTabActionQueueLogic.pruneExpired(_state.value.undoActionsQueue, nowMs)
+        if (next != _state.value.undoActionsQueue) {
+            _state.update { it.copy(undoActionsQueue = next) }
         }
     }
 
@@ -1420,25 +1538,42 @@ class RufoxTabController(
     }
 
     fun ungroup(groupId: String) {
+        val nowMs = System.currentTimeMillis()
         _state.update { cur ->
+            val targetGroup = cur.groups.firstOrNull { it.id == groupId } ?: return@update cur
+            val memberIds = cur.tabs.filter { it.groupId == groupId }.map { it.id }
             val nextTabs = cur.tabs.map { if (it.groupId == groupId) it.copy(groupId = null) else it }
-            cur.copy(tabs = nextTabs, groups = cur.groups.filterNot { it.id == groupId })
+            val nextUndoQueue = if (memberIds.isNotEmpty()) {
+                val action = UndoTabAction(
+                    id = "ungroup:${targetGroup.id}:$nowMs",
+                    kind = UndoTabActionKind.GROUP_UNGROUPED,
+                    group = targetGroup,
+                    tabIds = memberIds,
+                    createdAtMillis = nowMs
+                )
+                UndoTabActionQueueLogic.push(cur.undoActionsQueue, action, nowMs)
+            } else {
+                UndoTabActionQueueLogic.pruneExpired(cur.undoActionsQueue, nowMs)
+            }
+            cur.copy(
+                tabs = nextTabs,
+                groups = cur.groups.filterNot { it.id == groupId },
+                undoActionsQueue = nextUndoQueue
+            )
         }
         persistCurrent()
     }
 
     fun deleteGroupAndTabs(groupId: String) {
         val cur = _state.value
-        val targetGroup = cur.groups.firstOrNull { it.id == groupId }
+        val targetGroup = cur.groups.firstOrNull { it.id == groupId } ?: return
         val removedTabs = cur.tabs.filter { it.groupId == groupId }
         val toRemove = removedTabs.map { it.id }.toSet()
+        stopMediaIfInTabs(toRemove)
         val nowMs = System.currentTimeMillis()
         var nextRecent = cur.recentlyClosedTabs
         removedTabs.forEachIndexed { idx, tab ->
-            sessions.remove(tab.id)?.close()
-            committedUrls.remove(tab.id)
-            recentActiveTabIds.remove(tab.id)
-            RufoxWebExtensionManager.detachSession(tab.id)
+            closeSessionForTab(tab.id)
             if (!tab.isPrivate && RufoxUrlResolver.isSafeNavigableUrl(tab.url) && tab.url != "about:blank") {
                 nextRecent = RecentlyClosedTabsLogic.record(
                     nextRecent,
@@ -1446,12 +1581,36 @@ class RufoxTabController(
                 )
             }
         }
+        val restorableTabs = if (!targetGroup.isPrivate) {
+            removedTabs.filter { RufoxUrlResolver.isSafeNavigableUrl(it.url) }
+        } else {
+            emptyList()
+        }
+        val nextUndoQueue = if (restorableTabs.isNotEmpty()) {
+            val action = UndoTabAction(
+                id = "delgrp:${targetGroup.id}:$nowMs",
+                kind = UndoTabActionKind.GROUP_DELETED,
+                group = targetGroup,
+                tabs = restorableTabs,
+                createdAtMillis = nowMs
+            )
+            UndoTabActionQueueLogic.push(cur.undoActionsQueue, action, nowMs)
+        } else {
+            UndoTabActionQueueLogic.pruneExpired(cur.undoActionsQueue, nowMs)
+        }
         val remaining = cur.tabs.filterNot { it.id in toRemove }
-        val nextActive = if (cur.activeTabId in toRemove) remaining.lastOrNull()?.id else cur.activeTabId
+        val nextActive = if (cur.activeTabId in toRemove) {
+            remaining.lastOrNull { !it.isPrivate && it.contextId == null }?.id ?: remaining.lastOrNull()?.id
+        } else {
+            cur.activeTabId
+        }
         _state.value = cur.copy(
             tabs = remaining,
             groups = TabPartitionLogic.pruneEmptyGroups(remaining, cur.groups.filterNot { it.id == groupId }),
             activeTabId = nextActive,
+            fullscreenTabId = if (cur.fullscreenTabId in toRemove) null else cur.fullscreenTabId,
+            tabHistory = cur.tabHistory - toRemove,
+            undoActionsQueue = nextUndoQueue,
             recentlyClosedTabs = nextRecent
         )
         updateSessionActivity(nextActive)
@@ -1462,20 +1621,22 @@ class RufoxTabController(
         val cur = _state.value
         val privateIds = cur.tabs.filter { it.isPrivate }.map { it.id }.toSet()
         if (privateIds.isEmpty()) return
-        if (currentMediaState.tabId in privateIds) {
-            clearActiveMediaState()
-        }
+        stopMediaIfInTabs(privateIds)
         privateIds.forEach { id ->
-            sessions.remove(id)?.close()
-            committedUrls.remove(id)
-            RufoxWebExtensionManager.detachSession(id)
+            closeSessionForTab(id)
         }
         val remaining = cur.tabs.filterNot { it.id in privateIds }
-        val nextActive = if (cur.activeTabId in privateIds) remaining.lastOrNull()?.id else cur.activeTabId
+        val nextActive = if (cur.activeTabId in privateIds) {
+            remaining.lastOrNull { !it.isPrivate && it.contextId == null }?.id ?: remaining.lastOrNull()?.id
+        } else {
+            cur.activeTabId
+        }
         _state.value = cur.copy(
             tabs = remaining,
             groups = TabPartitionLogic.pruneEmptyGroups(remaining, cur.groups.filterNot { it.isPrivate }),
-            activeTabId = nextActive
+            activeTabId = nextActive,
+            fullscreenTabId = if (cur.fullscreenTabId in privateIds) null else cur.fullscreenTabId,
+            tabHistory = cur.tabHistory - privateIds
         )
         updateSessionActivity(nextActive)
         persistCurrent()
@@ -2097,6 +2258,7 @@ class RufoxTabController(
 
         session.mediaSessionDelegate = object : MediaSession.Delegate {
             override fun onActivated(session: GeckoSession, mediaSession: MediaSession) {
+                if (sessions[tabId] !== session) return
                 val switchedTab = currentMediaState.tabId != tabId
                 activeMediaSession = mediaSession
                 if (switchedTab) {
@@ -2117,6 +2279,7 @@ class RufoxTabController(
             }
 
             override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) {
+                if (sessions[tabId] !== session) return
                 if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
                     clearActiveMediaState()
                 }
@@ -2127,6 +2290,7 @@ class RufoxTabController(
                 mediaSession: MediaSession,
                 type: String
             ) {
+                if (sessions[tabId] !== session) return
                 if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
                     currentMediaState = currentMediaState.copy(
                         tabId = tabId,
@@ -2141,6 +2305,7 @@ class RufoxTabController(
                 mediaSession: MediaSession,
                 meta: MediaSession.Metadata
             ) {
+                if (sessions[tabId] !== session) return
                 if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
                     val currentTab = _state.value.tabs.firstOrNull { it.id == tabId }
                     val metaTitle = meta.title?.takeIf { it.isNotBlank() } ?: currentTab?.title ?: currentMediaState.title
@@ -2173,6 +2338,7 @@ class RufoxTabController(
                 mediaSession: MediaSession,
                 features: Long
             ) {
+                if (sessions[tabId] !== session) return
                 if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
                     currentMediaState = currentMediaState.copy(
                         canSeek = (features and MediaSession.Feature.SEEK_TO) != 0L,
@@ -2188,6 +2354,7 @@ class RufoxTabController(
                 mediaSession: MediaSession,
                 state: MediaSession.PositionState
             ) {
+                if (sessions[tabId] !== session) return
                 if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
                     val durMs = if (state.duration.isFinite() && state.duration > 0.0) (state.duration * 1000.0).toLong() else 0L
                     val posMs = if (state.position.isFinite() && state.position >= 0.0) (state.position * 1000.0).toLong() else 0L
@@ -2202,12 +2369,14 @@ class RufoxTabController(
             }
 
             override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
+                if (sessions[tabId] !== session) return
                 activeMediaSession = mediaSession
                 currentMediaState = currentMediaState.copy(tabId = tabId, isPlaying = true, isActive = true)
                 onMediaPlaybackChanged(currentMediaState)
             }
 
             override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
+                if (sessions[tabId] !== session) return
                 if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
                     currentMediaState = currentMediaState.copy(isPlaying = false, isActive = true)
                     onMediaPlaybackChanged(currentMediaState)
@@ -2215,6 +2384,7 @@ class RufoxTabController(
             }
 
             override fun onStop(session: GeckoSession, mediaSession: MediaSession) {
+                if (sessions[tabId] !== session) return
                 if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
                     clearActiveMediaState()
                 }
@@ -2226,6 +2396,7 @@ class RufoxTabController(
                 enabled: Boolean,
                 meta: MediaSession.ElementMetadata?
             ) {
+                if (sessions[tabId] !== session) return
                 if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId || enabled) {
                     if (enabled) {
                         activeMediaSession = mediaSession

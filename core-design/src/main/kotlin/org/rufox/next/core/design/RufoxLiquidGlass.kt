@@ -1,8 +1,6 @@
 package org.rufox.next.core.design
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.Color as AndroidColor
 import android.graphics.RenderEffect as AndroidRenderEffect
 import android.graphics.RuntimeShader
 import android.graphics.Shader
@@ -15,7 +13,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -47,7 +44,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,14 +58,12 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.addOutline
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -79,7 +73,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
@@ -88,7 +81,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
 import org.rufox.next.core.model.RufoxContainer
 
 enum class RufoxLiquidGlassTier {
@@ -163,11 +155,6 @@ private class GlassEffectCache {
     var bl: Float = -1f
     var tier: RufoxLiquidGlassTier? = null
     var shader: Any? = null
-    var cachedEffect: RenderEffect? = null
-}
-
-private class BackdropBlurCache {
-    var blurPx: Float = -1f
     var cachedEffect: RenderEffect? = null
 }
 
@@ -395,40 +382,6 @@ private fun Modifier.rufoxOuterGlassShadow(
             }
         }
     }
-}
-
-fun computeTopBarLuminance(bitmap: ImageBitmap?): Float? {
-    val bmp = bitmap ?: return null
-    return runCatching {
-        val raw = bmp.asAndroidBitmap()
-        if (raw.isRecycled || raw.width <= 0 || raw.height <= 0) return null
-        val readable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && raw.config == Bitmap.Config.HARDWARE) {
-            raw.copy(Bitmap.Config.ARGB_8888, false) ?: return null
-        } else {
-            raw
-        }
-        val shouldRecycle = readable !== raw
-        try {
-            val cols = 10
-            val rows = 3
-            val maxBandY = (readable.height * 0.065f).toInt().coerceIn(1, readable.height - 1)
-            var sum = 0f
-            var count = 0
-            for (r in 0 until rows) {
-                val y = ((r + 0.5f) / rows * maxBandY).toInt().coerceIn(0, readable.height - 1)
-                for (c in 0 until cols) {
-                    val x = ((c + 0.5f) / cols * readable.width).toInt().coerceIn(0, readable.width - 1)
-                    val px = readable.getPixel(x, y)
-                    val luma = (0.299f * AndroidColor.red(px) + 0.587f * AndroidColor.green(px) + 0.114f * AndroidColor.blue(px)) / 255f
-                    sum += luma
-                    count++
-                }
-            }
-            if (count > 0) (sum / count).coerceIn(0f, 1f) else null
-        } finally {
-            if (shouldRecycle) readable.recycle()
-        }
-    }.getOrNull()
 }
 
 @Composable
@@ -681,44 +634,6 @@ fun RufoxAdaptiveGlassSurface(
     }
 }
 
-@Composable
-fun RufoxBlurredPageBackdrop(
-    bitmap: ImageBitmap,
-    modifier: Modifier = Modifier,
-    blurRadius: Dp = 18.dp,
-    alpha: Float = 1f
-) {
-    val blurCache = remember { BackdropBlurCache() }
-    val clampedAlpha = alpha.coerceIn(0f, 1f)
-    Image(
-        bitmap = bitmap,
-        contentDescription = null,
-        contentScale = ContentScale.Crop,
-        modifier = modifier
-            .fillMaxSize()
-            .graphicsLayer {
-                this.alpha = clampedAlpha
-                val blurPx = blurRadius.toPx().coerceAtLeast(0f)
-                renderEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurPx >= 0.5f) {
-                    val rounded = (blurPx * 2f).toInt() / 2f
-                    if (blurCache.blurPx != rounded) {
-                        blurCache.blurPx = rounded
-                        blurCache.cachedEffect = runCatching {
-                            AndroidRenderEffect.createBlurEffect(
-                                rounded,
-                                rounded,
-                                Shader.TileMode.CLAMP
-                            ).asComposeRenderEffect()
-                        }.getOrNull()
-                    }
-                    blurCache.cachedEffect
-                } else {
-                    null
-                }
-            }
-    )
-}
-
 fun Modifier.rufoxBlurLayer(blurRadius: Dp): Modifier = graphicsLayer {
     val blurPx = blurRadius.toPx().coerceAtLeast(0f)
     renderEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurPx >= 0.5f) {
@@ -740,7 +655,6 @@ fun RufoxNewTabGlassPopover(
     containers: List<RufoxContainer>,
     hapticsEnabled: Boolean,
     backdrop: RufoxLiquidBackdropState? = null,
-    backdropBitmap: ImageBitmap? = null,
     redrawSignal: () -> Int = { 0 },
     containersOnly: Boolean = false,
     canCloseCurrent: Boolean = false,
@@ -760,21 +674,6 @@ fun RufoxNewTabGlassPopover(
     val glass = ext.glass
     val spec = remember { RufoxGlassRole.POPOVER.spec() }
     val popoverShape = remember { RoundedCornerShape(24.dp) }
-    val localBackdrop = rememberRufoxLiquidBackdropState()
-    var cachedBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
-
-    if (visible && backdropBitmap != null) {
-        cachedBitmap = backdropBitmap
-    }
-    LaunchedEffect(visible) {
-        if (!visible && cachedBitmap != null) {
-            delay(220L)
-            cachedBitmap = null
-        }
-    }
-
-    val activeBitmap = if (visible) (backdropBitmap ?: cachedBitmap) else cachedBitmap
-    val useLocalBitmapGlass = backdrop == null && activeBitmap != null
 
     val renderMenuItems: @Composable () -> Unit = {
         Column(
@@ -849,37 +748,20 @@ fun RufoxNewTabGlassPopover(
         if (renderScrim) {
             AnimatedVisibility(
                 visible = visible,
-                enter = fadeIn(RufoxMotion.effectsSpec(150)),
-                exit = fadeOut(RufoxMotion.effectsSpec(115)),
+                enter = fadeIn(RufoxMotion.effectsSpec(180)),
+                exit = fadeOut(RufoxMotion.effectsSpec(135)),
                 modifier = Modifier.fillMaxSize()
             ) {
-                val scrimLayerMod = if (useLocalBitmapGlass) {
-                    Modifier
-                        .fillMaxSize()
-                        .rufoxLiquidBackdropSource(localBackdrop)
-                } else {
-                    Modifier.fillMaxSize()
-                }
                 Box(
-                    modifier = scrimLayerMod.clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onDismiss
-                    )
-                ) {
-                    if (activeBitmap != null) {
-                        RufoxBlurredPageBackdrop(
-                            bitmap = activeBitmap,
-                            blurRadius = 18.dp,
-                            alpha = 1f
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(ext.scrim.copy(alpha = 0.50f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onDismiss
                         )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(ext.scrim.copy(alpha = if (activeBitmap != null) 0.44f else 0.48f))
-                    )
-                }
+                )
             }
         }
 
@@ -901,14 +783,9 @@ fun RufoxNewTabGlassPopover(
                 .navigationBarsPadding()
                 .padding(end = endPadding, bottom = bottomPadding)
         ) {
-            val effectiveBackdrop = when {
-                backdrop != null -> backdrop
-                useLocalBitmapGlass -> localBackdrop
-                else -> null
-            }
-            if (effectiveBackdrop != null) {
+            if (backdrop != null) {
                 RufoxLiquidGlassSurface(
-                    backdrop = effectiveBackdrop,
+                    backdrop = backdrop,
                     shape = popoverShape,
                     tintColor = glass.popoverTint,
                     fallbackColor = glass.popoverFallback,
@@ -921,7 +798,7 @@ fun RufoxNewTabGlassPopover(
                     innerGlowColor = glass.innerGlowColor,
                     innerGlowAlpha = glass.innerGlowAlpha,
                     shadowElevation = spec.shadowElevation,
-                    redrawSignal = { redrawSignal() + (activeBitmap?.hashCode() ?: 0) }
+                    redrawSignal = redrawSignal
                 ) {
                     renderMenuItems()
                 }

@@ -335,20 +335,14 @@ object RufoxNotificationHub {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val title = if (privateTabCount == 1) {
-            "Открыта приватная вкладка"
-        } else {
-            "Открыто приватных вкладок: $privateTabCount"
-        }
         val notif = NotificationCompat.Builder(context, CHANNEL_PRIVATE)
             .setSmallIcon(R.drawable.ic_notif_private)
-            .setContentTitle(title)
-            .setContentText("Нажмите, чтобы закрыть все приватные вкладки")
+            .setContentTitle("Инкогнито")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setContentIntent(closePi)
-            .addAction(0, "Закрыть все", closePi)
+            .addAction(R.drawable.ic_notif_broom, "Закрыть", closePi)
             .build()
 
         runCatching { nm.notify(ID_PRIVATE, notif) }

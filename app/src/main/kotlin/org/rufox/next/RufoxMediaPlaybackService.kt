@@ -17,6 +17,7 @@ import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -68,6 +69,7 @@ class RufoxMediaPlaybackService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         RufoxNotificationHub.ensureChannels(applicationContext)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         mediaSession = MediaSession(this, "RufoxMediaSession").apply {
@@ -87,6 +89,14 @@ class RufoxMediaPlaybackService : Service() {
 
                 override fun onStop() {
                     RufoxNotificationHub.onMediaStop?.invoke()
+                    shutdownService()
+                }
+
+                override fun onCustomAction(action: String, extras: Bundle?) {
+                    if (action == CUSTOM_ACTION_CLOSE) {
+                        RufoxNotificationHub.onMediaStop?.invoke()
+                        shutdownService()
+                    }
                 }
 
                 override fun onSeekTo(pos: Long) {
@@ -156,11 +166,28 @@ class RufoxMediaPlaybackService : Service() {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         unregisterNoisyIfNeeded()
         abandonFocus()
-        mediaSession?.isActive = false
-        mediaSession?.release()
+        if (isForeground) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            isForeground = false
+        }
+        mediaSession?.let { session ->
+            runCatching {
+                session.setPlaybackState(
+                    PlaybackState.Builder()
+                        .setState(PlaybackState.STATE_NONE, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 0f)
+                        .build()
+                )
+                session.isActive = false
+                session.release()
+            }
+        }
         mediaSession = null
+        NotificationManagerCompat.from(applicationContext).cancel(RufoxNotificationHub.ID_MEDIA)
         super.onDestroy()
     }
 
@@ -199,9 +226,15 @@ class RufoxMediaPlaybackService : Service() {
         }
         val position = if (state.durationMs > 0L) state.positionMs else PlaybackState.PLAYBACK_POSITION_UNKNOWN
         val speed = if (state.isPlaying) state.playbackRate.coerceAtLeast(0.25f) else 0f
+        val closeCustomAction = PlaybackState.CustomAction.Builder(
+            CUSTOM_ACTION_CLOSE,
+            "Закрыть",
+            R.drawable.ic_notif_close
+        ).build()
         session.setPlaybackState(
             PlaybackState.Builder()
                 .setActions(actions)
+                .addCustomAction(closeCustomAction)
                 .setState(pbState, position, speed)
                 .build()
         )
@@ -247,8 +280,8 @@ class RufoxMediaPlaybackService : Service() {
         ).build()
 
         val stopAction = Notification.Action.Builder(
-            Icon.createWithResource(this, R.drawable.ic_notif_stop),
-            "Стоп",
+            Icon.createWithResource(this, R.drawable.ic_notif_close),
+            "Закрыть",
             stopPi
         ).build()
 
@@ -261,6 +294,7 @@ class RufoxMediaPlaybackService : Service() {
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setContentIntent(openPi)
+            .setDeleteIntent(stopPi)
             .addAction(toggleAction)
             .addAction(stopAction)
 
@@ -401,6 +435,16 @@ class RufoxMediaPlaybackService : Service() {
     private fun shutdownService() {
         unregisterNoisyIfNeeded()
         abandonFocus()
+        mediaSession?.let { session ->
+            runCatching {
+                session.setPlaybackState(
+                    PlaybackState.Builder()
+                        .setState(PlaybackState.STATE_NONE, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 0f)
+                        .build()
+                )
+                session.isActive = false
+            }
+        }
         if (isForeground) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             isForeground = false
@@ -413,9 +457,14 @@ class RufoxMediaPlaybackService : Service() {
     companion object {
         const val ACTION_SYNC = "org.rufox.next.media.SYNC"
         const val ACTION_STOP = "org.rufox.next.media.STOP"
+        const val CUSTOM_ACTION_CLOSE = "org.rufox.next.media.CUSTOM_CLOSE"
+
+        @Volatile
+        private var activeInstance: RufoxMediaPlaybackService? = null
 
         fun sync(context: Context, state: MediaPlaybackState) {
             if (!state.isActive) {
+                activeInstance?.shutdownService()
                 runCatching {
                     context.stopService(Intent(context, RufoxMediaPlaybackService::class.java))
                 }

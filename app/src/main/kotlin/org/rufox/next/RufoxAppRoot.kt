@@ -87,10 +87,8 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -127,7 +125,6 @@ import org.rufox.next.core.design.RufoxSwitchRow
 import org.rufox.next.core.design.RufoxTabCountIcon
 import org.rufox.next.core.design.RufoxTabThumbnailCache
 import org.rufox.next.core.design.RufoxTheme
-import org.rufox.next.core.design.computeTopBarLuminance
 import org.rufox.next.core.design.rememberDisplayCornerShape
 import org.rufox.next.core.gecko.ActiveExtensionPopup
 import org.rufox.next.core.gecko.BrowserEngineState
@@ -1106,14 +1103,14 @@ fun RufoxAppRoot(
         }
     }
 
-    val activeUndoClosed = engineState.lastClosedTab
-    LaunchedEffect(activeUndoClosed?.tab?.id, activeUndoClosed?.closedAtMillis, activeUndoClosed?.expiresAtMillis) {
-        if (activeUndoClosed != null) {
-            val remainingMs = (activeUndoClosed.expiresAtMillis - System.currentTimeMillis()).coerceAtLeast(0L)
+    val activeUndoAction = engineState.lastUndoAction
+    LaunchedEffect(activeUndoAction?.id, activeUndoAction?.expiresAtMillis) {
+        if (activeUndoAction != null) {
+            val remainingMs = (activeUndoAction.expiresAtMillis - System.currentTimeMillis()).coerceAtLeast(0L)
             if (remainingMs > 0L) {
                 delay(remainingMs)
             }
-            tabController.pruneExpiredClosedTabs()
+            tabController.pruneExpiredUndoActions()
         }
     }
 
@@ -1266,32 +1263,11 @@ fun RufoxAppRoot(
         isIncognito = effectivePrivate
     ) {
         val geckoCaptureHandle = remember { RufoxGeckoCaptureHandle() }
-        var modalBackdropBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
         val hasBrowserModalOverlay = !isInPipMode &&
             (menuOpen || siteInfoOpen || activeGroupMenuOpen || tabButtonMenuCanClose != null || contextMenuData != null || activeExtensionPopup != null)
-        val needsBrowserModalBackdrop = currentRoute == AppRoute.Browser && hasBrowserModalOverlay
 
-        LaunchedEffect(needsBrowserModalBackdrop) {
-            if (needsBrowserModalBackdrop) {
-                geckoCaptureHandle.capturePixels { bmp ->
-                    modalBackdropBitmap = bmp?.asImageBitmap()
-                }
-            } else {
-                modalBackdropBitmap = null
-            }
-        }
-
-        val topBackdropLuma = remember(modalBackdropBitmap) {
-            computeTopBarLuminance(modalBackdropBitmap)
-        }
         val baseLightBars = !effectivePrivate && stored.settings.themeMode == ThemeMode.LIGHT
-        val effectiveLightStatusBar = when {
-            !baseLightBars -> false
-            !hasBrowserModalOverlay -> true
-            topBackdropLuma != null -> (topBackdropLuma * 0.60f + 0.08f * 0.40f) >= 0.48f
-            contextMenuData != null -> false
-            else -> true
-        }
+        val effectiveLightStatusBar = if (!baseLightBars) false else !hasBrowserModalOverlay
         val effectiveLightNavBar = baseLightBars
         LaunchedEffect(effectiveLightStatusBar, effectiveLightNavBar, stored.settings.themeMode, effectivePrivate) {
             onUpdateSystemBars(effectiveLightStatusBar, effectiveLightNavBar)
@@ -1496,7 +1472,7 @@ fun RufoxAppRoot(
 
                             AppRoute.Home -> {
                                 val homeActiveContainer = stored.containers.firstOrNull { !homeIsPrivate && it.id == homeContainerId }
-                                val homeUndoVisible = engineState.lastClosedTab != null &&
+                                val homeUndoVisible = engineState.lastUndoAction != null &&
                                     !engineState.isInFullscreen &&
                                     !isInPipMode &&
                                     !hasBlockingOverlay
@@ -1727,7 +1703,7 @@ fun RufoxAppRoot(
                             }
 
                             AppRoute.Tabs -> {
-                                val tabsUndoVisible = engineState.lastClosedTab != null &&
+                                val tabsUndoVisible = engineState.lastUndoAction != null &&
                                     !engineState.isInFullscreen &&
                                     !isInPipMode &&
                                     !hasBlockingOverlay
@@ -2530,7 +2506,6 @@ fun RufoxAppRoot(
                 groupTabs = engineState.activeGroupTabs,
                 activeTabId = activeTab?.id,
                 hapticsEnabled = stored.settings.hapticsEnabled,
-                backdropBitmap = modalBackdropBitmap,
                 onDismiss = { activeGroupMenuOpen = false },
                 onSelectTab = { tid ->
                     activeGroupMenuOpen = false
@@ -2668,7 +2643,6 @@ fun RufoxAppRoot(
             RufoxExtensionPopupOverlay(
                 popup = activeExtensionPopup,
                 hapticsEnabled = stored.settings.hapticsEnabled,
-                backdropBitmap = if (currentRoute == AppRoute.Browser) modalBackdropBitmap else null,
                 onOpenOptionsPage = { optUrl ->
                     RufoxWebExtensionManager.closePopup()
                     openUrlInContext(optUrl, isPrivate = false, contextId = null, allowExtensionUrl = true)
@@ -2689,7 +2663,6 @@ fun RufoxAppRoot(
             activeDownloadCount = activeDownloadCount,
             activeDownloadProgress = activeDownloadProgress,
             hapticsEnabled = stored.settings.hapticsEnabled,
-            backdropBitmap = if (currentRoute == AppRoute.Browser) modalBackdropBitmap else null,
             onDismiss = { menuOpen = false },
             onGoBack = {
                 if (!tabController.goBack()) {
@@ -2800,7 +2773,6 @@ fun RufoxAppRoot(
             sitePermissions = stored.settings.sitePermissions,
             ministryConfig = stored.settings.ministryCert,
             hapticsEnabled = stored.settings.hapticsEnabled,
-            backdropBitmap = if (currentRoute == AppRoute.Browser) modalBackdropBitmap else null,
             onDismiss = { siteInfoOpen = false },
             onToggleTrackingForSite = { enable ->
                 if (currentHost.isNotEmpty()) {
@@ -2871,7 +2843,6 @@ fun RufoxAppRoot(
             RufoxContextMenuSheet(
                 data = contextMenuData,
                 hapticsEnabled = stored.settings.hapticsEnabled,
-                backdropBitmap = modalBackdropBitmap,
                 onDismiss = onClearContextMenu,
                 onOpenNewTab = { url ->
                     val isPriv = activeTab?.isPrivate ?: false
@@ -3548,7 +3519,6 @@ fun RufoxAppRoot(
             visible = tabButtonMenuCanClose != null && !isInPipMode,
             containers = stored.containers,
             hapticsEnabled = stored.settings.hapticsEnabled,
-            backdropBitmap = if (currentRoute == AppRoute.Browser) modalBackdropBitmap else null,
             canCloseCurrent = cachedCanCloseCurrent,
             alignment = Alignment.BottomEnd,
             endPadding = if (cachedBrowserPlusAnchor) 28.dp else 14.dp,
@@ -3592,26 +3562,32 @@ fun RufoxAppRoot(
             onDismiss = { tabButtonMenuCanClose = null }
         )
 
-        val showUndoClosedBanner = engineState.lastClosedTab != null &&
+        val hasUndoBlockingOverlay = engineState.isInFullscreen || activeExtensionPopup != null ||
+            addressEditorOpen || findBarOpen || menuOpen || siteInfoOpen ||
+            translateSheetOpen || snippetTranslation != null || historySheetForward != null ||
+            addressMenuFromBrowser != null || tabButtonMenuCanClose != null ||
+            contextMenuData != null || containerPickerUrl != null
+        val showUndoClosedBanner = engineState.lastUndoAction != null &&
             !engineState.isInFullscreen &&
             !isInPipMode &&
             currentRoute !is AppRoute.Settings &&
-            !hasBlockingOverlay
-        val undoBannerBottomPadding = when (currentRoute) {
-            AppRoute.Tabs -> 148.dp
-            AppRoute.Home -> 80.dp
-            AppRoute.Browser -> if (engineState.activeTabGroup != null) 110.dp else 72.dp
+            !hasUndoBlockingOverlay
+        val undoBannerBottomPadding = when {
+            activeGroupMenuOpen -> 22.dp
+            currentRoute == AppRoute.Tabs -> 148.dp
+            currentRoute == AppRoute.Home -> 80.dp
+            currentRoute == AppRoute.Browser -> if (engineState.activeTabGroup != null) 110.dp else 72.dp
             else -> 80.dp
         }
         Box(modifier = Modifier.fillMaxSize()) {
             RufoxUndoClosedTabBanner(
-                snapshot = if (showUndoClosedBanner) engineState.lastClosedTab else null,
+                action = if (showUndoClosedBanner) engineState.lastUndoAction else null,
                 hapticsEnabled = stored.settings.hapticsEnabled,
                 timeoutMillis = 3500,
                 onUndo = {
-                    tabController.undoLastClosedTab(select = currentRoute == AppRoute.Browser)
+                    tabController.undoLastAction(select = currentRoute == AppRoute.Browser)
                 },
-                onDismiss = { tabController.dismissLastClosedTab() },
+                onDismiss = { tabController.dismissLastUndoAction() },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()

@@ -514,6 +514,73 @@ object ClosedTabQueueLogic {
     }
 }
 
+enum class UndoTabActionKind {
+    TAB_CLOSED,
+    GROUP_DELETED,
+    GROUP_UNGROUPED
+}
+
+data class UndoTabAction(
+    val id: String,
+    val kind: UndoTabActionKind,
+    val closedTab: ClosedTabSnapshot? = null,
+    val group: RufoxTabGroup? = null,
+    val tabs: List<RufoxTab> = emptyList(),
+    val tabIds: List<String> = emptyList(),
+    val createdAtMillis: Long,
+    val expiresAtMillis: Long = createdAtMillis + ClosedTabQueueLogic.UNDO_TIMEOUT_MS
+) {
+    val bannerTitle: String
+        get() = when (kind) {
+            UndoTabActionKind.TAB_CLOSED -> closedTab?.tab?.title?.ifBlank { "Вкладка закрыта" } ?: "Вкладка закрыта"
+            UndoTabActionKind.GROUP_DELETED -> {
+                val name = group?.title?.ifBlank { "Группа" } ?: "Группа"
+                if (tabs.isNotEmpty()) "Группа «$name» удалена (${tabs.size})" else "Группа «$name» удалена"
+            }
+            UndoTabActionKind.GROUP_UNGROUPED -> {
+                val name = group?.title?.ifBlank { "Группа" } ?: "Группа"
+                "Группа «$name» расформирована"
+            }
+        }
+}
+
+object UndoTabActionQueueLogic {
+    private const val MAX_QUEUE_SIZE: Int = 24
+
+    fun pruneExpired(queue: List<UndoTabAction>, nowMillis: Long): List<UndoTabAction> {
+        if (queue.isEmpty()) return emptyList()
+        return queue.filter { it.expiresAtMillis > nowMillis }
+    }
+
+    fun push(
+        queue: List<UndoTabAction>,
+        action: UndoTabAction,
+        nowMillis: Long
+    ): List<UndoTabAction> {
+        val active = pruneExpired(queue, nowMillis)
+        val combined = active + action
+        return if (combined.size > MAX_QUEUE_SIZE) combined.takeLast(MAX_QUEUE_SIZE) else combined
+    }
+
+    fun popLatestValid(
+        queue: List<UndoTabAction>,
+        nowMillis: Long
+    ): Pair<UndoTabAction?, List<UndoTabAction>> {
+        val active = pruneExpired(queue, nowMillis)
+        if (active.isEmpty()) return null to emptyList()
+        return active.last() to active.dropLast(1)
+    }
+
+    fun dismissLatest(
+        queue: List<UndoTabAction>,
+        nowMillis: Long
+    ): List<UndoTabAction> {
+        val active = pruneExpired(queue, nowMillis)
+        if (active.isEmpty()) return emptyList()
+        return active.dropLast(1)
+    }
+}
+
 data class ContextMenuData(
     val linkUri: String?,
     val srcUri: String?,

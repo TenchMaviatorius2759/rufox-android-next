@@ -69,6 +69,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -79,11 +80,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
@@ -97,7 +98,6 @@ import kotlinx.coroutines.launch
 import org.rufox.next.core.design.LocalRufoxColors
 import org.rufox.next.core.design.RufoxAdaptiveGlassSurface
 import org.rufox.next.core.design.RufoxAnimatedDownloadIcon
-import org.rufox.next.core.design.RufoxBlurredPageBackdrop
 import org.rufox.next.core.design.RufoxCircleButton
 import org.rufox.next.core.design.RufoxExtensionIcon
 import org.rufox.next.core.design.RufoxFaviconIcon
@@ -105,7 +105,6 @@ import org.rufox.next.core.design.RufoxFloatingMenuRow
 import org.rufox.next.core.design.RufoxGlassRole
 import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.design.RufoxIcons
-import org.rufox.next.core.design.RufoxLiquidGlassSurface
 import org.rufox.next.core.design.RufoxMotion
 import org.rufox.next.core.design.RufoxPillButton
 import org.rufox.next.core.design.RufoxSegmentedGroup
@@ -114,8 +113,6 @@ import org.rufox.next.core.design.RufoxShapes
 import org.rufox.next.core.design.RufoxStatusPill
 import org.rufox.next.core.design.RufoxSwitchRow
 import org.rufox.next.core.design.StatusTone
-import org.rufox.next.core.design.rememberRufoxLiquidBackdropState
-import org.rufox.next.core.design.rufoxLiquidBackdropSource
 import org.rufox.next.core.design.rufoxPressScale
 import org.rufox.next.core.design.spec
 import kotlin.math.roundToInt
@@ -141,7 +138,6 @@ fun RufoxMenuBottomSheet(
     activeDownloadCount: Int = 0,
     activeDownloadProgress: Float? = null,
     hapticsEnabled: Boolean,
-    backdropBitmap: ImageBitmap? = null,
     onDismiss: () -> Unit,
     onGoBack: () -> Unit = {},
     onLongPressBack: () -> Unit = {},
@@ -167,22 +163,15 @@ fun RufoxMenuBottomSheet(
     val ext = LocalRufoxColors.current
     val glass = ext.glass
     val modalSpec = remember { RufoxGlassRole.MODAL_SHEET.spec() }
-    val localBackdrop = rememberRufoxLiquidBackdropState()
     var urlExpanded by remember(visible, activeTab?.url) { mutableStateOf(false) }
     var urlCopied by remember(visible, activeTab?.url) { mutableStateOf(false) }
-    var cachedBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
     val dragOffsetY = remember { Animatable(0f) }
+    var sheetHeightPx by remember { mutableFloatStateOf(0f) }
     val dismissThresholdPx = with(density) { 92.dp.toPx() }
 
-    if (visible && backdropBitmap != null) {
-        cachedBitmap = backdropBitmap
-    }
     LaunchedEffect(visible) {
         if (visible) {
             dragOffsetY.snapTo(0f)
-        } else if (cachedBitmap != null) {
-            delay(220L)
-            cachedBitmap = null
         }
     }
 
@@ -193,47 +182,33 @@ fun RufoxMenuBottomSheet(
         }
     }
 
-    val activeBitmap = if (visible) (backdropBitmap ?: cachedBitmap) else cachedBitmap
-    val useBitmapGlass = activeBitmap != null
     val innerCardBg = glass.modalInnerCard
     val innerChipBg = glass.modalInnerCardElevated
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val maxSheetHeight = (maxHeight * 0.88f).coerceAtLeast(320.dp)
+        val fallbackRangePx = with(density) { maxSheetHeight.toPx() }
 
         AnimatedVisibility(
             visible = visible,
-            enter = fadeIn(RufoxMotion.effectsSpec(180)),
-            exit = fadeOut(RufoxMotion.effectsSpec(140)),
+            enter = fadeIn(RufoxMotion.effectsSpec(220)),
+            exit = fadeOut(RufoxMotion.effectsSpec(170)),
             modifier = Modifier.fillMaxSize()
         ) {
-            val scrimMod = if (useBitmapGlass) {
-                Modifier
-                    .fillMaxSize()
-                    .rufoxLiquidBackdropSource(localBackdrop)
-            } else {
-                Modifier.fillMaxSize()
-            }
             Box(
-                modifier = scrimMod.clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss
-                )
-            ) {
-                if (activeBitmap != null) {
-                    RufoxBlurredPageBackdrop(
-                        bitmap = activeBitmap,
-                        blurRadius = 20.dp,
-                        alpha = 1f
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val rangePx = (if (sheetHeightPx > 1f) sheetHeightPx else fallbackRangePx).coerceAtLeast(1f)
+                        alpha = (1f - (dragOffsetY.value / rangePx)).coerceIn(0f, 1f)
+                    }
+                    .background(ext.scrim.copy(alpha = 0.54f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss
                     )
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(ext.scrim.copy(alpha = if (activeBitmap != null) 0.40f else 0.52f))
-                )
-            }
+            )
         }
 
         AnimatedVisibility(
@@ -247,6 +222,7 @@ fun RufoxMenuBottomSheet(
             val sheetModifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = maxSheetHeight)
+                .onSizeChanged { sheetHeightPx = it.height.toFloat() }
                 .offset { IntOffset(0, dragOffsetY.value.roundToInt().coerceAtLeast(0)) }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -650,41 +626,18 @@ fun RufoxMenuBottomSheet(
                 }
             }
 
-            if (useBitmapGlass) {
-                RufoxLiquidGlassSurface(
-                    backdrop = localBackdrop,
-                    shape = RufoxShapes.SheetCompact,
-                    tintColor = glass.modalTint,
-                    fallbackColor = glass.modalFallback,
-                    blurRadius = modalSpec.blurRadius,
-                    refractionHeight = modalSpec.refractionHeight,
-                    dispersion = modalSpec.dispersion,
-                    vibrancy = modalSpec.vibrancy,
-                    specularColor = glass.specularHighlight,
-                    specularAlpha = glass.specularAlpha,
-                    innerGlowColor = glass.innerGlowColor,
-                    innerGlowAlpha = glass.innerGlowAlpha,
-                    shadowElevation = modalSpec.shadowElevation,
-                    redrawSignal = { (activeBitmap?.hashCode() ?: 0) + dragOffsetY.value.roundToInt() },
-                    contentAlignment = Alignment.TopCenter,
-                    modifier = sheetModifier
-                ) {
-                    renderSheetBody()
-                }
-            } else {
-                RufoxAdaptiveGlassSurface(
-                    shape = RufoxShapes.SheetCompact,
-                    tintColor = glass.modalTint,
-                    specularColor = glass.specularHighlight,
-                    specularAlpha = glass.specularAlpha,
-                    innerGlowColor = glass.innerGlowColor,
-                    innerGlowAlpha = glass.innerGlowAlpha,
-                    shadowElevation = modalSpec.shadowElevation,
-                    contentAlignment = Alignment.TopCenter,
-                    modifier = sheetModifier
-                ) {
-                    renderSheetBody()
-                }
+            RufoxAdaptiveGlassSurface(
+                shape = RufoxShapes.SheetCompact,
+                tintColor = glass.modalTint,
+                specularColor = glass.specularHighlight,
+                specularAlpha = glass.specularAlpha,
+                innerGlowColor = glass.innerGlowColor,
+                innerGlowAlpha = glass.innerGlowAlpha,
+                shadowElevation = modalSpec.shadowElevation,
+                contentAlignment = Alignment.TopCenter,
+                modifier = sheetModifier
+            ) {
+                renderSheetBody()
             }
         }
     }
@@ -694,7 +647,6 @@ fun RufoxMenuBottomSheet(
 fun RufoxContextMenuSheet(
     data: ContextMenuData,
     hapticsEnabled: Boolean,
-    backdropBitmap: ImageBitmap? = null,
     onDismiss: () -> Unit,
     onOpenNewTab: (String) -> Unit,
     onOpenBackgroundTab: (String) -> Unit = onOpenNewTab,
@@ -761,17 +713,10 @@ fun RufoxContextMenuSheet(
     val progress = enterAnim.value
     val glass = ext.glass
     Box(modifier = Modifier.fillMaxSize()) {
-        if (backdropBitmap != null) {
-            RufoxBlurredPageBackdrop(
-                bitmap = backdropBitmap,
-                blurRadius = (16f * progress).dp,
-                alpha = progress
-            )
-        }
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .background(ext.scrim.copy(alpha = (if (backdropBitmap != null) 0.36f else 0.50f) * progress))
+                .background(ext.scrim.copy(alpha = 0.52f * progress))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -991,7 +936,6 @@ fun RufoxSiteInfoSheet(
     sitePermissions: SitePermissionsConfig,
     ministryConfig: MinistryCertConfig,
     hapticsEnabled: Boolean,
-    backdropBitmap: ImageBitmap? = null,
     onDismiss: () -> Unit,
     onToggleTrackingForSite: (Boolean) -> Unit,
     onUpdateHostPermissions: (host: String, updated: SiteHostPermissions?) -> Unit,
@@ -1004,30 +948,21 @@ fun RufoxSiteInfoSheet(
     val ext = LocalRufoxColors.current
     val glass = ext.glass
     val modalSpec = remember { RufoxGlassRole.MODAL_SHEET.spec() }
-    val localBackdrop = rememberRufoxLiquidBackdropState()
-    var cachedBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
     var cachedTab by remember { mutableStateOf<RufoxTab?>(null) }
     val dragOffsetY = remember { Animatable(0f) }
+    var sheetHeightPx by remember { mutableFloatStateOf(0f) }
     val dismissThresholdPx = with(density) { 92.dp.toPx() }
 
     if (visible && tab != null) {
         cachedTab = tab
     }
-    if (visible && backdropBitmap != null) {
-        cachedBitmap = backdropBitmap
-    }
     LaunchedEffect(visible) {
         if (visible) {
             dragOffsetY.snapTo(0f)
-        } else {
-            delay(220L)
-            cachedBitmap = null
         }
     }
 
     val activeTab = if (visible) (tab ?: cachedTab) else cachedTab
-    val activeBitmap = if (visible) (backdropBitmap ?: cachedBitmap) else cachedBitmap
-    val useBitmapGlass = activeBitmap != null
     val effectiveVisible = visible && activeTab != null
     val innerCardBg = glass.modalInnerCard
 
@@ -1127,40 +1062,28 @@ fun RufoxSiteInfoSheet(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val maxSheetHeight = (maxHeight * 0.86f).coerceAtLeast(320.dp)
+        val fallbackRangePx = with(density) { maxSheetHeight.toPx() }
 
         AnimatedVisibility(
             visible = effectiveVisible,
-            enter = fadeIn(RufoxMotion.effectsSpec(180)),
-            exit = fadeOut(RufoxMotion.effectsSpec(140)),
+            enter = fadeIn(RufoxMotion.effectsSpec(220)),
+            exit = fadeOut(RufoxMotion.effectsSpec(170)),
             modifier = Modifier.fillMaxSize()
         ) {
-            val scrimMod = if (useBitmapGlass) {
-                Modifier
-                    .fillMaxSize()
-                    .rufoxLiquidBackdropSource(localBackdrop)
-            } else {
-                Modifier.fillMaxSize()
-            }
             Box(
-                modifier = scrimMod.clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss
-                )
-            ) {
-                if (activeBitmap != null) {
-                    RufoxBlurredPageBackdrop(
-                        bitmap = activeBitmap,
-                        blurRadius = 20.dp,
-                        alpha = 1f
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val rangePx = (if (sheetHeightPx > 1f) sheetHeightPx else fallbackRangePx).coerceAtLeast(1f)
+                        alpha = (1f - (dragOffsetY.value / rangePx)).coerceIn(0f, 1f)
+                    }
+                    .background(ext.scrim.copy(alpha = 0.54f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss
                     )
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(ext.scrim.copy(alpha = if (activeBitmap != null) 0.40f else 0.52f))
-                )
-            }
+            )
         }
 
         AnimatedVisibility(
@@ -1175,6 +1098,7 @@ fun RufoxSiteInfoSheet(
             val sheetModifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = maxSheetHeight)
+                .onSizeChanged { sheetHeightPx = it.height.toFloat() }
                 .offset { IntOffset(0, dragOffsetY.value.roundToInt().coerceAtLeast(0)) }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -1601,41 +1525,18 @@ fun RufoxSiteInfoSheet(
                 }
             }
 
-            if (useBitmapGlass) {
-                RufoxLiquidGlassSurface(
-                    backdrop = localBackdrop,
-                    shape = RufoxShapes.SheetCompact,
-                    tintColor = glass.modalTint,
-                    fallbackColor = glass.modalFallback,
-                    blurRadius = modalSpec.blurRadius,
-                    refractionHeight = modalSpec.refractionHeight,
-                    dispersion = modalSpec.dispersion,
-                    vibrancy = modalSpec.vibrancy,
-                    specularColor = glass.specularHighlight,
-                    specularAlpha = glass.specularAlpha,
-                    innerGlowColor = glass.innerGlowColor,
-                    innerGlowAlpha = glass.innerGlowAlpha,
-                    shadowElevation = modalSpec.shadowElevation,
-                    redrawSignal = { (activeBitmap?.hashCode() ?: 0) + dragOffsetY.value.roundToInt() + page * 17 },
-                    contentAlignment = Alignment.TopCenter,
-                    modifier = sheetModifier
-                ) {
-                    renderSheetBody()
-                }
-            } else {
-                RufoxAdaptiveGlassSurface(
-                    shape = RufoxShapes.SheetCompact,
-                    tintColor = glass.modalTint,
-                    specularColor = glass.specularHighlight,
-                    specularAlpha = glass.specularAlpha,
-                    innerGlowColor = glass.innerGlowColor,
-                    innerGlowAlpha = glass.innerGlowAlpha,
-                    shadowElevation = modalSpec.shadowElevation,
-                    contentAlignment = Alignment.TopCenter,
-                    modifier = sheetModifier
-                ) {
-                    renderSheetBody()
-                }
+            RufoxAdaptiveGlassSurface(
+                shape = RufoxShapes.SheetCompact,
+                tintColor = glass.modalTint,
+                specularColor = glass.specularHighlight,
+                specularAlpha = glass.specularAlpha,
+                innerGlowColor = glass.innerGlowColor,
+                innerGlowAlpha = glass.innerGlowAlpha,
+                shadowElevation = modalSpec.shadowElevation,
+                contentAlignment = Alignment.TopCenter,
+                modifier = sheetModifier
+            ) {
+                renderSheetBody()
             }
         }
     }
