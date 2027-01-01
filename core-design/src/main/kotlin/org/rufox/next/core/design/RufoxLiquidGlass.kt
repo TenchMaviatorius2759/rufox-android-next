@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -296,6 +297,7 @@ fun RufoxLiquidGlassSurface(
     val widgetOriginHolder = remember { GlassOffsetHolder() }
     val effectCache = remember { GlassEffectCache() }
     val useBackdrop = backdrop.tier != RufoxLiquidGlassTier.TONAL_FALLBACK
+    val currentLayoutDirection = LocalLayoutDirection.current
 
     Box(
         modifier = modifier
@@ -313,7 +315,7 @@ fun RufoxLiquidGlassSurface(
             modifier = Modifier
                 .matchParentSize()
                 .graphicsLayer {
-                    val radii = resolveCornerRadiiPx(shape, size, layoutDirection, this)
+                    val radii = resolveCornerRadiiPx(shape, size, currentLayoutDirection, this)
                     renderEffect = resolveCachedGlassEffect(
                         cache = effectCache,
                         tier = backdrop.tier,

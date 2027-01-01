@@ -349,8 +349,8 @@ private class RufoxScrollAwareGeckoView(context: Context) : GeckoView(context) {
     var leftEdgePx: Float = 0f
     var rightEdgePx: Float = 0f
     var collapseEnabled: Boolean = false
-    var onVerticalDragDelta: (Float) -> Unit = {}
-    var onVerticalDragEnd: (velocityPxPerSec: Float, netDragPx: Float, lastSignificantDeltaPx: Float) -> Unit = { _, _, _ -> }
+    var verticalDragDeltaHandler: (Float) -> Unit = {}
+    var verticalDragEndHandler: (velocityPxPerSec: Float, netDragPx: Float, lastSignificantDeltaPx: Float) -> Unit = { _, _, _ -> }
 
     fun releaseTracker() {
         velocityTracker?.recycle()
@@ -419,7 +419,7 @@ private class RufoxScrollAwareGeckoView(context: Context) : GeckoView(context) {
                     if (draggingVertical) {
                         if (pinned) {
                             draggingVertical = false
-                            onVerticalDragEnd(0f, netDragY, lastSignificantDeltaY)
+                            verticalDragEndHandler(0f, netDragY, lastSignificantDeltaY)
                         } else {
                             val deltaY = lastY - event.rawY
                             lastY = event.rawY
@@ -430,7 +430,7 @@ private class RufoxScrollAwareGeckoView(context: Context) : GeckoView(context) {
                                 if (abs(effectiveDelta) >= 2.5f) {
                                     lastSignificantDeltaY = effectiveDelta
                                 }
-                                onVerticalDragDelta(effectiveDelta)
+                                verticalDragDeltaHandler(effectiveDelta)
                             }
                         }
                     } else {
@@ -439,7 +439,7 @@ private class RufoxScrollAwareGeckoView(context: Context) : GeckoView(context) {
                 } else {
                     if (draggingVertical && (event.pointerCount > 1 || !collapseEnabled)) {
                         draggingVertical = false
-                        onVerticalDragEnd(0f, netDragY, lastSignificantDeltaY)
+                        verticalDragEndHandler(0f, netDragY, lastSignificantDeltaY)
                     }
                     lastY = event.rawY
                 }
@@ -449,7 +449,7 @@ private class RufoxScrollAwareGeckoView(context: Context) : GeckoView(context) {
             MotionEvent.ACTION_POINTER_DOWN -> {
                 if (draggingVertical) {
                     draggingVertical = false
-                    onVerticalDragEnd(0f, netDragY, lastSignificantDeltaY)
+                    verticalDragEndHandler(0f, netDragY, lastSignificantDeltaY)
                 }
                 return super.onTouchEvent(event)
             }
@@ -468,7 +468,7 @@ private class RufoxScrollAwareGeckoView(context: Context) : GeckoView(context) {
                 if (draggingVertical) {
                     draggingVertical = false
                     val finalVelocity = if (event.actionMasked == MotionEvent.ACTION_UP) scrollVelocity else 0f
-                    onVerticalDragEnd(finalVelocity, netDragY, lastSignificantDeltaY)
+                    verticalDragEndHandler(finalVelocity, netDragY, lastSignificantDeltaY)
                 }
                 startedInEdge = false
                 inputResultResolved = false
@@ -529,8 +529,8 @@ fun RufoxGeckoSurface(
             isFocusableInTouchMode = true
             setBackgroundColor(surfaceColorArgb)
             coverUntilFirstPaint(surfaceColorArgb)
-            onVerticalDragDelta = { delta -> currentOnDelta(delta) }
-            onVerticalDragEnd = { vel, net, lastSig -> currentOnEnd(vel, net, lastSig) }
+            verticalDragDeltaHandler = { delta -> currentOnDelta(delta) }
+            verticalDragEndHandler = { vel, net, lastSig -> currentOnEnd(vel, net, lastSig) }
         }
     }
 
