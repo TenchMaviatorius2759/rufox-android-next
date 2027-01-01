@@ -14,8 +14,11 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.CardGiftcard
@@ -26,11 +29,14 @@ import androidx.compose.material.icons.rounded.Pets
 import androidx.compose.material.icons.rounded.Restaurant
 import androidx.compose.material.icons.rounded.ShoppingCart
 import androidx.compose.material.icons.rounded.Work
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -226,6 +232,7 @@ fun RufoxTabCountIcon(
     count: Int,
     tint: Color,
     size: Dp = 22.dp,
+    showPrivateBadge: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val safeCount = count.coerceAtLeast(0)
@@ -274,6 +281,26 @@ fun RufoxTabCountIcon(
                     letterSpacing = letterSpacing
                 )
             )
+        }
+        if (showPrivateBadge) {
+            val badgeSize = (13.5f * scaleFactor).dp
+            val badgeOffset = (5f * scaleFactor).dp
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = badgeOffset, y = -badgeOffset)
+                    .size(badgeSize)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = RufoxIcons.IncognitoMask,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size((9.5f * scaleFactor).dp)
+                )
+            }
         }
     }
 }

@@ -224,6 +224,13 @@ fun TabsScreen(
     onRemoveTabsFromGroup: (Set<String>) -> Unit = { ids -> ids.forEach { onMoveTabToGroup(it, null) } },
     onReorderTab: (draggedTabId: String, targetTabId: String, insertAfter: Boolean) -> Unit,
     onReorderGroup: (draggedGroupId: String, targetGroupId: String, insertAfter: Boolean) -> Unit = { _, _, _ -> },
+    onMoveGridItem: (draggedId: String, draggedIsGroup: Boolean, targetId: String, targetIsGroup: Boolean, insertAfter: Boolean) -> Unit = { dragId, dragIsGrp, targetId, targetIsGrp, after ->
+        if (dragIsGrp && targetIsGrp) {
+            onReorderGroup(dragId, targetId, after)
+        } else if (!dragIsGrp && !targetIsGrp) {
+            onReorderTab(dragId, targetId, after)
+        }
+    },
     onMergeGroups: (sourceGroupId: String, targetGroupId: String) -> Unit = { _, _ -> },
     onRenameGroup: (String, String) -> Unit,
     onRecolorGroup: (groupId: String, colorArgb: Long) -> Unit = { _, _ -> },
@@ -398,8 +405,7 @@ fun TabsScreen(
                     onDeleteGroup = onDeleteGroup,
                     onCreateGroupFromTabs = onCreateGroupFromTabs,
                     onMoveTabToGroup = onMoveTabToGroup,
-                    onReorderTab = onReorderTab,
-                    onReorderGroup = onReorderGroup,
+                    onMoveGridItem = onMoveGridItem,
                     onMergeGroups = onMergeGroups,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -470,8 +476,6 @@ fun TabsScreen(
                 backdrop = liquidBackdrop,
                 activePage = activePage,
                 normalCount = normalTabs.size,
-                incognitoCount = incognitoTabs.size,
-                containerCount = containerTabs.size,
                 hapticsEnabled = hapticsEnabled,
                 redrawSignal = glassRedrawSignal,
                 onSelectPage = onSelectPage,
@@ -1873,8 +1877,7 @@ private fun ChromeTabsGrid(
     onDeleteGroup: (String) -> Unit,
     onCreateGroupFromTabs: (draggedTabId: String, targetTabId: String) -> Unit,
     onMoveTabToGroup: (tabId: String, groupId: String?) -> Unit,
-    onReorderTab: (draggedTabId: String, targetTabId: String, insertAfter: Boolean) -> Unit,
-    onReorderGroup: (draggedGroupId: String, targetGroupId: String, insertAfter: Boolean) -> Unit,
+    onMoveGridItem: (draggedId: String, draggedIsGroup: Boolean, targetId: String, targetIsGroup: Boolean, insertAfter: Boolean) -> Unit,
     onMergeGroups: (sourceGroupId: String, targetGroupId: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1888,16 +1891,20 @@ private fun ChromeTabsGrid(
 
     val gridItems = remember(pageTabs, pageGroups) {
         val groupedById = pageTabs.filter { it.groupId != null }.groupBy { it.groupId }
-        val knownGroupIds = pageGroups.map { it.id }.toSet()
+        val groupsById = pageGroups.associateBy { it.id }
+        val emittedGroups = HashSet<String>()
         buildList<ChromeGridItem> {
-            pageGroups.forEach { grp ->
-                val members = groupedById[grp.id].orEmpty()
-                if (members.isNotEmpty()) {
-                    add(ChromeGridItem.GroupCard(grp, members))
-                }
-            }
             pageTabs.forEach { tab ->
-                if (tab.groupId == null || tab.groupId !in knownGroupIds) {
+                val gid = tab.groupId
+                val grp = if (gid != null) groupsById[gid] else null
+                if (gid != null && grp != null) {
+                    if (emittedGroups.add(gid)) {
+                        val members = groupedById[gid].orEmpty()
+                        if (members.isNotEmpty()) {
+                            add(ChromeGridItem.GroupCard(grp, members))
+                        }
+                    }
+                } else {
                     add(ChromeGridItem.TabCard(tab))
                 }
             }
@@ -1905,9 +1912,13 @@ private fun ChromeTabsGrid(
     }
 
     val activeItemIndex = remember(gridItems, activeTabId) {
-        val groupMemberIds = gridItems.mapNotNull { (it as? ChromeGridItem.GroupCard)?.tabs?.map { t -> t.id } }
-        val standaloneIds = gridItems.mapNotNull { (it as? ChromeGridItem.TabCard)?.tab?.id }
-        TabsFocusLogic.resolveActiveGridIndex(groupMemberIds, standaloneIds, activeTabId)
+        val itemIds = gridItems.map { item ->
+            when (item) {
+                is ChromeGridItem.GroupCard -> item.tabs.map { it.id }
+                is ChromeGridItem.TabCard -> listOf(item.tab.id)
+            }
+        }
+        TabsFocusLogic.resolveMixedGridIndex(itemIds, activeTabId)
     }
 
     val gridState = rememberLazyGridState(
@@ -1983,14 +1994,15 @@ private fun ChromeTabsGrid(
                     when (item) {
                         is ChromeGridItem.GroupCard -> {
                             val isBeingDraggedGroup = draggingGroupId == item.group.id
-                            val isTabDropTarget = hoveredGroupId == item.group.id && draggingTabId != null
+                            val isTabHoverGroup = hoveredGroupId == item.group.id && draggingTabId != null
+                            val isTabDropMerge = isTabHoverGroup && hoveredGroupMergeCenter
                             val isGroupHoverTarget = hoveredGroupId == item.group.id &&
                                 draggingGroupId != null &&
                                 draggingGroupId != item.group.id
                             val isGroupMergeTarget = isGroupHoverTarget && hoveredGroupMergeCenter
-                            val isGroupReorderTarget = isGroupHoverTarget && !hoveredGroupMergeCenter
+                            val isGroupReorderTarget = (isGroupHoverTarget || isTabHoverGroup) && !hoveredGroupMergeCenter
                             val groupDropLabel = when {
-                                isTabDropTarget -> "В группу"
+                                isTabDropMerge -> "В группу"
                                 isGroupMergeTarget -> "Объединить"
                                 else -> null
                             }
@@ -2050,7 +2062,7 @@ private fun ChromeTabsGrid(
                                             }
                                         }
                                     }
-                                    .pointerInput(item.group.id, visibleGroupItems, selectionMode, hapticsEnabled) {
+                                    .pointerInput(item.group.id, gridItems, selectionMode, hapticsEnabled) {
                                         if (selectionMode) return@pointerInput
                                         detectDragGesturesAfterLongPress(
                                             onDragStart = { localOffset ->
@@ -2061,10 +2073,12 @@ private fun ChromeTabsGrid(
                                                 hoveredGroupId = null
                                                 hoveredGroupMergeCenter = false
                                                 hoveredTabId = null
+                                                hoveredTabMergeCenter = false
                                             },
                                             onDrag = { change, dragAmount ->
                                                 change.consume()
                                                 dragFingerRoot += dragAmount
+                                                val fromIdx = gridItems.indexOfFirst { it.key == item.key }
                                                 val grpHit = groupBounds.entries.firstOrNull { (gid, rect) ->
                                                     gid != item.group.id && visibleGroupItems.any { it.group.id == gid } && rect.contains(dragFingerRoot)
                                                 }
@@ -2073,6 +2087,8 @@ private fun ChromeTabsGrid(
                                                         RufoxHaptics.tap(view, hapticsEnabled)
                                                     }
                                                     hoveredGroupId = grpHit.key
+                                                    hoveredTabId = null
+                                                    hoveredTabMergeCenter = false
                                                     val rect = grpHit.value
                                                     val centerZone = Rect(
                                                         left = rect.left + rect.width * 0.28f,
@@ -2081,8 +2097,7 @@ private fun ChromeTabsGrid(
                                                         bottom = rect.bottom - rect.height * 0.20f
                                                     )
                                                     hoveredGroupMergeCenter = centerZone.contains(dragFingerRoot)
-                                                    val fromIdx = visibleGroupItems.indexOfFirst { it.group.id == item.group.id }
-                                                    val toIdx = visibleGroupItems.indexOfFirst { it.group.id == grpHit.key }
+                                                    val toIdx = gridItems.indexOfFirst { it is ChromeGridItem.GroupCard && it.group.id == grpHit.key }
                                                     hoveredGroupInsertAfter = TabReorderLogic.resolveSmartInsertAfter(
                                                         fromIndex = fromIdx,
                                                         targetIndex = toIdx,
@@ -2091,22 +2106,54 @@ private fun ChromeTabsGrid(
                                                 } else {
                                                     hoveredGroupId = null
                                                     hoveredGroupMergeCenter = false
+                                                    val tabHit = tabBounds.entries.firstOrNull { (tid, rect) ->
+                                                        visibleTabItems.any { it.tab.id == tid } && rect.contains(dragFingerRoot)
+                                                    }
+                                                    if (tabHit != null) {
+                                                        if (hoveredTabId != tabHit.key) {
+                                                            RufoxHaptics.tap(view, hapticsEnabled)
+                                                        }
+                                                        hoveredTabId = tabHit.key
+                                                        hoveredTabMergeCenter = false
+                                                        val rect = tabHit.value
+                                                        val toIdx = gridItems.indexOfFirst { it is ChromeGridItem.TabCard && it.tab.id == tabHit.key }
+                                                        hoveredTabInsertAfter = TabReorderLogic.resolveSmartInsertAfter(
+                                                            fromIndex = fromIdx,
+                                                            targetIndex = toIdx,
+                                                            pointerAfterCenter = dragFingerRoot.x > rect.center.x
+                                                        )
+                                                    } else {
+                                                        hoveredTabId = null
+                                                        hoveredTabMergeCenter = false
+                                                    }
                                                 }
                                             },
                                             onDragEnd = {
                                                 val dragGid = draggingGroupId
                                                 val targetGid = hoveredGroupId
+                                                val targetTid = hoveredTabId
                                                 val mergeCenter = hoveredGroupMergeCenter
-                                                val after = hoveredGroupInsertAfter
+                                                val afterGrp = hoveredGroupInsertAfter
+                                                val afterTab = hoveredTabInsertAfter
                                                 draggingGroupId = null
                                                 hoveredGroupId = null
                                                 hoveredGroupMergeCenter = false
-                                                if (dragGid != null && targetGid != null && dragGid != targetGid) {
-                                                    RufoxHaptics.confirm(view, hapticsEnabled)
-                                                    if (mergeCenter) {
-                                                        onMergeGroups(dragGid, targetGid)
-                                                    } else {
-                                                        onReorderGroup(dragGid, targetGid, after)
+                                                hoveredTabId = null
+                                                hoveredTabMergeCenter = false
+                                                if (dragGid != null) {
+                                                    when {
+                                                        targetGid != null && dragGid != targetGid && mergeCenter -> {
+                                                            RufoxHaptics.confirm(view, hapticsEnabled)
+                                                            onMergeGroups(dragGid, targetGid)
+                                                        }
+                                                        targetGid != null && dragGid != targetGid -> {
+                                                            RufoxHaptics.confirm(view, hapticsEnabled)
+                                                            onMoveGridItem(dragGid, true, targetGid, true, afterGrp)
+                                                        }
+                                                        targetTid != null -> {
+                                                            RufoxHaptics.confirm(view, hapticsEnabled)
+                                                            onMoveGridItem(dragGid, true, targetTid, false, afterTab)
+                                                        }
                                                     }
                                                 }
                                             },
@@ -2114,6 +2161,8 @@ private fun ChromeTabsGrid(
                                                 draggingGroupId = null
                                                 hoveredGroupId = null
                                                 hoveredGroupMergeCenter = false
+                                                hoveredTabId = null
+                                                hoveredTabMergeCenter = false
                                             }
                                         )
                                     }
@@ -2123,7 +2172,7 @@ private fun ChromeTabsGrid(
                                     tabs = item.tabs,
                                     thumbRev = thumbRev,
                                     containsActive = containsActive,
-                                    isDropTarget = isTabDropTarget || isGroupMergeTarget,
+                                    isDropTarget = isTabDropMerge || isGroupMergeTarget,
                                     dropLabel = groupDropLabel,
                                     selectionMode = selectionMode,
                                     isSelected = groupAllSelected,
@@ -2160,9 +2209,10 @@ private fun ChromeTabsGrid(
                         is ChromeGridItem.TabCard -> {
                             val tab = item.tab
                             val isBeingDragged = draggingTabId == tab.id
-                            val isDropHighlight = hoveredTabId == tab.id && draggingTabId != null && draggingTabId != tab.id
-                            val isTabMergeHighlight = isDropHighlight && hoveredTabMergeCenter
-                            val isTabReorderHighlight = isDropHighlight && !hoveredTabMergeCenter
+                            val isTabDropHighlight = hoveredTabId == tab.id && draggingTabId != null && draggingTabId != tab.id
+                            val isGroupHoveringTab = hoveredTabId == tab.id && draggingGroupId != null
+                            val isTabMergeHighlight = isTabDropHighlight && hoveredTabMergeCenter
+                            val isTabReorderHighlight = (isTabDropHighlight && !hoveredTabMergeCenter) || isGroupHoveringTab
                             val isSelectedInMulti = tab.id in selectedTabIds
                             val container = remember(tab.contextId, containers) {
                                 containers.firstOrNull { it.id == tab.contextId }
@@ -2220,7 +2270,7 @@ private fun ChromeTabsGrid(
                                             }
                                         }
                                     }
-                                    .pointerInput(tab.id, visibleTabItems, pageGroups, selectionMode, hapticsEnabled) {
+                                    .pointerInput(tab.id, gridItems, selectionMode, hapticsEnabled) {
                                         if (selectionMode) return@pointerInput
                                         detectDragGesturesAfterLongPress(
                                             onDragStart = { localOffset ->
@@ -2229,11 +2279,14 @@ private fun ChromeTabsGrid(
                                                 dragFingerRoot = if (b != null) Offset(b.left + localOffset.x, b.top + localOffset.y) else localOffset
                                                 draggingTabId = tab.id
                                                 hoveredTabId = null
+                                                hoveredTabMergeCenter = false
                                                 hoveredGroupId = null
+                                                hoveredGroupMergeCenter = false
                                             },
                                             onDrag = { change, dragAmount ->
                                                 change.consume()
                                                 dragFingerRoot += dragAmount
+                                                val fromIdx = gridItems.indexOfFirst { it.key == item.key }
                                                 val grpHit = groupBounds.entries.firstOrNull { (gid, rect) ->
                                                     visibleGroupItems.any { it.group.id == gid } && rect.contains(dragFingerRoot)
                                                 }
@@ -2243,8 +2296,24 @@ private fun ChromeTabsGrid(
                                                     }
                                                     hoveredGroupId = grpHit.key
                                                     hoveredTabId = null
+                                                    hoveredTabMergeCenter = false
+                                                    val rect = grpHit.value
+                                                    val centerZone = Rect(
+                                                        left = rect.left + rect.width * 0.28f,
+                                                        top = rect.top + rect.height * 0.20f,
+                                                        right = rect.right - rect.width * 0.28f,
+                                                        bottom = rect.bottom - rect.height * 0.20f
+                                                    )
+                                                    hoveredGroupMergeCenter = centerZone.contains(dragFingerRoot)
+                                                    val toIdx = gridItems.indexOfFirst { it is ChromeGridItem.GroupCard && it.group.id == grpHit.key }
+                                                    hoveredGroupInsertAfter = TabReorderLogic.resolveSmartInsertAfter(
+                                                        fromIndex = fromIdx,
+                                                        targetIndex = toIdx,
+                                                        pointerAfterCenter = dragFingerRoot.x > rect.center.x
+                                                    )
                                                 } else {
                                                     hoveredGroupId = null
+                                                    hoveredGroupMergeCenter = false
                                                     val tabHit = tabBounds.entries.firstOrNull { (tid, rect) ->
                                                         tid != tab.id && visibleTabItems.any { it.tab.id == tid } && rect.contains(dragFingerRoot)
                                                     }
@@ -2261,8 +2330,7 @@ private fun ChromeTabsGrid(
                                                             bottom = rect.bottom - rect.height * 0.20f
                                                         )
                                                         hoveredTabMergeCenter = centerZone.contains(dragFingerRoot)
-                                                        val fromIdx = visibleTabItems.indexOfFirst { it.tab.id == tab.id }
-                                                        val toIdx = visibleTabItems.indexOfFirst { it.tab.id == tabHit.key }
+                                                        val toIdx = gridItems.indexOfFirst { it is ChromeGridItem.TabCard && it.tab.id == tabHit.key }
                                                         hoveredTabInsertAfter = TabReorderLogic.resolveSmartInsertAfter(
                                                             fromIndex = fromIdx,
                                                             targetIndex = toIdx,
@@ -2277,18 +2345,25 @@ private fun ChromeTabsGrid(
                                             onDragEnd = {
                                                 val dragId = draggingTabId
                                                 val targetGrp = hoveredGroupId
+                                                val targetGrpMerge = hoveredGroupMergeCenter
+                                                val afterGrp = hoveredGroupInsertAfter
                                                 val targetTab = hoveredTabId
                                                 val mergeCenter = hoveredTabMergeCenter
-                                                val after = hoveredTabInsertAfter
+                                                val afterTab = hoveredTabInsertAfter
                                                 draggingTabId = null
                                                 hoveredGroupId = null
+                                                hoveredGroupMergeCenter = false
                                                 hoveredTabId = null
                                                 hoveredTabMergeCenter = false
                                                 if (dragId != null) {
                                                     when {
-                                                        targetGrp != null -> {
+                                                        targetGrp != null && targetGrpMerge -> {
                                                             RufoxHaptics.confirm(view, hapticsEnabled)
                                                             onMoveTabToGroup(dragId, targetGrp)
+                                                        }
+                                                        targetGrp != null -> {
+                                                            RufoxHaptics.confirm(view, hapticsEnabled)
+                                                            onMoveGridItem(dragId, false, targetGrp, true, afterGrp)
                                                         }
                                                         targetTab != null && mergeCenter -> {
                                                             RufoxHaptics.confirm(view, hapticsEnabled)
@@ -2296,7 +2371,7 @@ private fun ChromeTabsGrid(
                                                         }
                                                         targetTab != null -> {
                                                             RufoxHaptics.confirm(view, hapticsEnabled)
-                                                            onReorderTab(dragId, targetTab, after)
+                                                            onMoveGridItem(dragId, false, targetTab, false, afterTab)
                                                         }
                                                     }
                                                 }
@@ -2304,6 +2379,7 @@ private fun ChromeTabsGrid(
                                             onDragCancel = {
                                                 draggingTabId = null
                                                 hoveredGroupId = null
+                                                hoveredGroupMergeCenter = false
                                                 hoveredTabId = null
                                                 hoveredTabMergeCenter = false
                                             }
@@ -2825,8 +2901,6 @@ private fun TabsBottomGlassSwitcher(
     backdrop: RufoxLiquidBackdropState,
     activePage: TabsPage,
     normalCount: Int,
-    incognitoCount: Int,
-    containerCount: Int,
     hapticsEnabled: Boolean,
     redrawSignal: () -> Int,
     onSelectPage: (TabsPage) -> Unit,
@@ -3056,24 +3130,12 @@ private fun TabsBottomGlassSwitcher(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(
-                                imageVector = RufoxIcons.IncognitoMask,
-                                contentDescription = "Инкогнито",
-                                tint = incFg,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            if (incognitoCount > 0) {
-                                Text(
-                                    text = incognitoCount.toString(),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    color = incFg
-                                )
-                            }
-                        }
+                        Icon(
+                            imageVector = RufoxIcons.IncognitoMask,
+                            contentDescription = "Инкогнито",
+                            tint = incFg,
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
 
                     val normProx = (1f - abs(currentPos - 1f)).coerceIn(0f, 1f)
@@ -3105,24 +3167,12 @@ private fun TabsBottomGlassSwitcher(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(
-                                imageVector = RufoxIcons.Container,
-                                contentDescription = "Контейнеры",
-                                tint = contFg,
-                                modifier = Modifier.size(21.dp)
-                            )
-                            if (containerCount > 0) {
-                                Text(
-                                    text = containerCount.toString(),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    color = contFg
-                                )
-                            }
-                        }
+                        Icon(
+                            imageVector = RufoxIcons.Container,
+                            contentDescription = "Контейнеры",
+                            tint = contFg,
+                            modifier = Modifier.size(21.dp)
+                        )
                     }
                 }
             }

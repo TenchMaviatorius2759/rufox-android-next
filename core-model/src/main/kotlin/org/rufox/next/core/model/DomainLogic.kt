@@ -539,20 +539,23 @@ object TabPartitionLogic {
 
     fun orderedSwipeTabs(tabs: List<RufoxTab>, groups: List<RufoxTabGroup>, activeTab: RufoxTab): List<RufoxTab> {
         val partition = tabsInPartition(tabs, activeTab.isPrivate, activeTab.contextId)
-        val orderedGroups = groups.filter {
-            it.isPrivate == activeTab.isPrivate && it.contextId == activeTab.contextId
-        }
-        val knownGroupIds = orderedGroups.map { it.id }.toSet()
+        val knownGroupIds = groups
+            .filter { it.isPrivate == activeTab.isPrivate && it.contextId == activeTab.contextId }
+            .map { it.id }
+            .toSet()
+        val emittedGroups = HashSet<String>()
         val result = ArrayList<RufoxTab>(partition.size)
-        orderedGroups.forEach { group ->
-            partition.forEach { tab ->
-                if (tab.groupId == group.id) {
-                    result.add(tab)
-                }
-            }
-        }
         partition.forEach { tab ->
-            if (tab.groupId == null || tab.groupId !in knownGroupIds) {
+            val gid = tab.groupId
+            if (gid != null && gid in knownGroupIds) {
+                if (emittedGroups.add(gid)) {
+                    partition.forEach { member ->
+                        if (member.groupId == gid) {
+                            result.add(member)
+                        }
+                    }
+                }
+            } else {
                 result.add(tab)
             }
         }
@@ -683,6 +686,65 @@ object TabReorderLogic {
             nextTabs,
             groups.filterNot { it.id == sourceGroupId }
         )
+        return nextTabs to nextGroups
+    }
+
+    fun moveGridItem(
+        tabs: List<RufoxTab>,
+        groups: List<RufoxTabGroup>,
+        draggedId: String,
+        draggedIsGroup: Boolean,
+        targetId: String,
+        targetIsGroup: Boolean,
+        insertAfter: Boolean
+    ): Pair<List<RufoxTab>, List<RufoxTabGroup>> {
+        if (draggedIsGroup == targetIsGroup && draggedId == targetId) {
+            return tabs to groups
+        }
+        val draggedTabs = if (draggedIsGroup) {
+            tabs.filter { it.groupId == draggedId }
+        } else {
+            tabs.filter { it.id == draggedId }
+        }
+        if (draggedTabs.isEmpty()) return tabs to groups
+        val firstDragged = draggedTabs.first()
+
+        val targetMatches: (RufoxTab) -> Boolean = if (targetIsGroup) {
+            { it.groupId == targetId }
+        } else {
+            { it.id == targetId }
+        }
+        val firstTarget = tabs.firstOrNull(targetMatches) ?: return tabs to groups
+        if (firstDragged.isPrivate != firstTarget.isPrivate || firstDragged.contextId != firstTarget.contextId) {
+            return tabs to groups
+        }
+
+        val draggedIds = draggedTabs.map { it.id }.toSet()
+        val movingTabs = if (!draggedIsGroup) {
+            val targetGroupId = if (targetIsGroup) null else firstTarget.groupId
+            draggedTabs.map { it.copy(groupId = targetGroupId) }
+        } else {
+            draggedTabs
+        }
+        val remaining = tabs.filterNot { it.id in draggedIds }
+        val firstTargetIdx = remaining.indexOfFirst(targetMatches)
+        val lastTargetIdx = remaining.indexOfLast(targetMatches)
+        if (firstTargetIdx < 0 || lastTargetIdx < 0) return tabs to groups
+
+        val insertAt = (if (insertAfter) lastTargetIdx + 1 else firstTargetIdx).coerceIn(0, remaining.size)
+        val nextTabs = ArrayList<RufoxTab>(remaining.size + movingTabs.size)
+        nextTabs.addAll(remaining)
+        nextTabs.addAll(insertAt, movingTabs)
+
+        val appearanceOrder = LinkedHashMap<String, Int>()
+        nextTabs.forEach { tab ->
+            val gid = tab.groupId
+            if (gid != null && gid !in appearanceOrder) {
+                appearanceOrder[gid] = appearanceOrder.size
+            }
+        }
+        val prunedGroups = TabPartitionLogic.pruneEmptyGroups(nextTabs, groups)
+        val nextGroups = prunedGroups.sortedBy { appearanceOrder[it.id] ?: Int.MAX_VALUE }
         return nextTabs to nextGroups
     }
 }
@@ -1204,6 +1266,14 @@ object TabsFocusLogic {
         if (groupIdx >= 0) return groupIdx
         val tabIdx = standaloneTabIds.indexOf(activeTabId)
         return if (tabIdx >= 0) groupMemberIds.size + tabIdx else -1
+    }
+
+    fun resolveMixedGridIndex(
+        itemTabIds: List<List<String>>,
+        activeTabId: String?
+    ): Int {
+        if (activeTabId.isNullOrBlank()) return -1
+        return itemTabIds.indexOfFirst { ids -> activeTabId in ids }
     }
 }
 

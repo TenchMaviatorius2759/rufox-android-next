@@ -535,8 +535,21 @@ class RufoxTabController(
         session.open(runtime)
         session.compositorController.setClearColor(clearColorArgb)
         _state.update { cur ->
+            val nextTabs = if (groupId != null) {
+                val lastGroupIdx = cur.tabs.indexOfLast { it.groupId == groupId }
+                if (lastGroupIdx >= 0) {
+                    val list = ArrayList<RufoxTab>(cur.tabs.size + 1)
+                    list.addAll(cur.tabs)
+                    list.add(lastGroupIdx + 1, tab)
+                    list
+                } else {
+                    cur.tabs + tab
+                }
+            } else {
+                cur.tabs + tab
+            }
             cur.copy(
-                tabs = cur.tabs + tab,
+                tabs = nextTabs,
                 activeTabId = if (select) tabId else cur.activeTabId
             )
         }
@@ -645,8 +658,21 @@ class RufoxTabController(
             recordActiveTab(tabId)
         }
         _state.update { cur ->
+            val nextTabs = if (groupId != null) {
+                val lastGroupIdx = cur.tabs.indexOfLast { it.groupId == groupId }
+                if (lastGroupIdx >= 0) {
+                    val list = ArrayList<RufoxTab>(cur.tabs.size + 1)
+                    list.addAll(cur.tabs)
+                    list.add(lastGroupIdx + 1, tab)
+                    list
+                } else {
+                    cur.tabs + tab
+                }
+            } else {
+                cur.tabs + tab
+            }
             cur.copy(
-                tabs = cur.tabs + tab,
+                tabs = nextTabs,
                 activeTabId = if (select) tabId else cur.activeTabId
             )
         }
@@ -952,10 +978,35 @@ class RufoxTabController(
 
     fun reorderGroup(draggedGroupId: String, targetGroupId: String, insertAfter: Boolean) {
         if (draggedGroupId == targetGroupId) return
+        moveGridItem(
+            draggedId = draggedGroupId,
+            draggedIsGroup = true,
+            targetId = targetGroupId,
+            targetIsGroup = true,
+            insertAfter = insertAfter
+        )
+    }
+
+    fun moveGridItem(
+        draggedId: String,
+        draggedIsGroup: Boolean,
+        targetId: String,
+        targetIsGroup: Boolean,
+        insertAfter: Boolean
+    ) {
+        if (draggedIsGroup == targetIsGroup && draggedId == targetId) return
         _state.update { cur ->
-            val nextGroups = TabReorderLogic.reorderGroups(cur.groups, draggedGroupId, targetGroupId, insertAfter)
-            if (nextGroups == cur.groups) return@update cur
-            cur.copy(groups = nextGroups)
+            val (nextTabs, nextGroups) = TabReorderLogic.moveGridItem(
+                tabs = cur.tabs,
+                groups = cur.groups,
+                draggedId = draggedId,
+                draggedIsGroup = draggedIsGroup,
+                targetId = targetId,
+                targetIsGroup = targetIsGroup,
+                insertAfter = insertAfter
+            )
+            if (nextTabs == cur.tabs && nextGroups == cur.groups) return@update cur
+            cur.copy(tabs = nextTabs, groups = nextGroups)
         }
         persistCurrent()
     }
@@ -1373,9 +1424,13 @@ class RufoxTabController(
         )
         val moveIds = samePartition.map { it.id }.toSet()
         _state.update { stateNow ->
-            val nextTabs = stateNow.tabs.map { tab ->
-                if (tab.id in moveIds) tab.copy(groupId = group.id) else tab
-            }
+            val firstIdx = stateNow.tabs.indexOfFirst { it.id in moveIds }
+            val groupedMembers = stateNow.tabs.filter { it.id in moveIds }.map { it.copy(groupId = group.id) }
+            val remaining = stateNow.tabs.filterNot { it.id in moveIds }
+            val insertAt = firstIdx.coerceIn(0, remaining.size)
+            val nextTabs = ArrayList<RufoxTab>(stateNow.tabs.size)
+            nextTabs.addAll(remaining)
+            nextTabs.addAll(insertAt, groupedMembers)
             stateNow.copy(
                 tabs = nextTabs,
                 groups = TabPartitionLogic.pruneEmptyGroups(nextTabs, stateNow.groups + group)

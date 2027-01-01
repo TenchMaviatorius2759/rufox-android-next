@@ -121,6 +121,7 @@ fun HomeScreen(
     folders: List<HomeFolder>,
     shortcuts: List<HomeShortcut>,
     tabCount: Int,
+    privateTabCount: Int = 0,
     hasUndoBanner: Boolean = false,
     isPrivate: Boolean = false,
     activeContainer: RufoxContainer? = null,
@@ -760,11 +761,10 @@ fun HomeScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         when {
-                            isPrivate -> Icon(
-                                imageVector = RufoxIcons.IncognitoMask,
-                                contentDescription = "Вкладки Инкогнито",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
+                            isPrivate -> RufoxTabCountIcon(
+                                count = privateTabCount,
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                showPrivateBadge = true
                             )
                             activeContainer != null -> Icon(
                                 imageVector = RufoxIcons.Container,

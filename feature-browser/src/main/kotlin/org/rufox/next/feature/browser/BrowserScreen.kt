@@ -133,6 +133,7 @@ fun BrowserScreen(
     activeGroupTabs: List<RufoxTab> = emptyList(),
     containers: List<RufoxContainer>,
     tabCount: Int,
+    privateTabCount: Int = 0,
     swipeEnabled: Boolean,
     canSwipePrevTab: Boolean = false,
     canSwipeNextTab: Boolean = false,
@@ -318,6 +319,7 @@ fun BrowserScreen(
                 activeTab = activeTab,
                 activeContainer = activeContainer,
                 tabCount = tabCount,
+                privateTabCount = privateTabCount,
                 swipeEnabled = swipeEnabled,
                 canSwipePrevTab = canSwipePrevTab,
                 canSwipeNextTab = canSwipeNextTab,
@@ -846,6 +848,7 @@ private fun BrowserSingleRowRibbon(
     activeTab: RufoxTab?,
     activeContainer: RufoxContainer?,
     tabCount: Int,
+    privateTabCount: Int,
     swipeEnabled: Boolean,
     canSwipePrevTab: Boolean,
     canSwipeNextTab: Boolean,
@@ -1000,11 +1003,10 @@ private fun BrowserSingleRowRibbon(
                     contentAlignment = Alignment.Center
                 ) {
                     when {
-                        activeTab?.isPrivate == true -> Icon(
-                            imageVector = RufoxIcons.IncognitoMask,
-                            contentDescription = "Вкладки Инкогнито",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(21.dp)
+                        activeTab?.isPrivate == true -> RufoxTabCountIcon(
+                            count = privateTabCount,
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            showPrivateBadge = true
                         )
                         activeContainer != null -> Icon(
                             imageVector = RufoxIcons.Container,

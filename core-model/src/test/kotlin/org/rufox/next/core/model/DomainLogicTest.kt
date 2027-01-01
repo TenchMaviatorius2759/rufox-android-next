@@ -2,6 +2,7 @@ package org.rufox.next.core.model
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -550,5 +551,43 @@ class DomainLogicTest {
             insertAfter = true
         )
         assertEquals(listOf("s2", "s1"), swappedStandalone.map { it.id })
+
+        val mixedTabs = listOf(
+            RufoxTab("t1", "https://1.example", "1"),
+            RufoxTab("t2", "https://2.example", "2", groupId = "g1"),
+            RufoxTab("t3", "https://3.example", "3", groupId = "g1"),
+            RufoxTab("t4", "https://4.example", "4")
+        )
+        val mixedGroups = listOf(g1)
+        val mixedSwipe = TabPartitionLogic.orderedSwipeTabs(mixedTabs, mixedGroups, mixedTabs[0])
+        assertEquals(listOf("t1", "t2", "t3", "t4"), mixedSwipe.map { it.id })
+
+        val (movedGrpAfterTab, _) = TabReorderLogic.moveGridItem(
+            tabs = mixedTabs,
+            groups = mixedGroups,
+            draggedId = "g1",
+            draggedIsGroup = true,
+            targetId = "t4",
+            targetIsGroup = false,
+            insertAfter = true
+        )
+        assertEquals(listOf("t1", "t4", "t2", "t3"), movedGrpAfterTab.map { it.id })
+
+        val (movedTabBeforeGrp, _) = TabReorderLogic.moveGridItem(
+            tabs = movedGrpAfterTab,
+            groups = mixedGroups,
+            draggedId = "t4",
+            draggedIsGroup = false,
+            targetId = "g1",
+            targetIsGroup = true,
+            insertAfter = true
+        )
+        assertEquals(listOf("t1", "t2", "t3", "t4"), movedTabBeforeGrp.map { it.id })
+        assertNull(movedTabBeforeGrp.first { it.id == "t4" }.groupId)
+
+        assertEquals(
+            1,
+            TabsFocusLogic.resolveMixedGridIndex(listOf(listOf("t1"), listOf("t2", "t3"), listOf("t4")), "t3")
+        )
     }
 }

@@ -1307,6 +1307,7 @@ fun RufoxAppRoot(
                     activeGroupTabs = engineState.activeGroupTabs,
                     containers = stored.containers,
                     tabCount = engineState.normalTabCount,
+                    privateTabCount = privateTabCount,
                     swipeEnabled = stored.settings.swipeToolbarToSwitchTabs,
                     canSwipePrevTab = engineState.canSwipePrevTab,
                     canSwipeNextTab = engineState.canSwipeNextTab,
@@ -1481,6 +1482,7 @@ fun RufoxAppRoot(
                                     folders = stored.homeFolders,
                                     shortcuts = stored.homeShortcuts,
                                     tabCount = engineState.normalTabCount,
+                                    privateTabCount = privateTabCount,
                                     hasUndoBanner = homeUndoVisible,
                                     isPrivate = homeIsPrivate,
                                     activeContainer = homeActiveContainer,
@@ -1767,6 +1769,9 @@ fun RufoxAppRoot(
                                     onRemoveTabsFromGroup = { ids -> tabController.removeTabsFromGroup(ids) },
                                     onReorderTab = { dragId, targetId, after -> tabController.reorderTab(dragId, targetId, after) },
                                     onReorderGroup = { dragId, targetId, after -> tabController.reorderGroup(dragId, targetId, after) },
+                                    onMoveGridItem = { dragId, dragIsGrp, targetId, targetIsGrp, after ->
+                                        tabController.moveGridItem(dragId, dragIsGrp, targetId, targetIsGrp, after)
+                                    },
                                     onMergeGroups = { sourceId, targetId -> tabController.mergeGroups(sourceId, targetId) },
                                     onRenameGroup = { gid, name -> tabController.renameGroup(gid, name) },
                                     onRecolorGroup = { gid, colorArgb -> tabController.recolorGroup(gid, colorArgb) },
