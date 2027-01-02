@@ -172,12 +172,47 @@ object RufoxUrlResolver {
     private val hostPattern = Regex("^[a-zA-Z0-9а-яА-ЯёЁ.-]+\\.[a-zA-Zа-яА-ЯёЁ]{2,}(:\\d+)?(/.*)?$")
     private val allowedAboutPages = setOf("about:blank", "about:config", "about:support", "about:memory", "about:networking", "about:addons")
     private val validSchemeRegex = Regex("^([a-zA-Z][a-zA-Z0-9+.-]{1,31}):")
-    private val internalOrBlockedSchemes = setOf(
-        "http", "https", "about", "moz-extension", "blob", "data",
+    private val deniedExternalSchemes = setOf(
+        "about", "moz-extension", "blob", "data",
         "javascript", "vbscript", "file", "content", "resource", "chrome",
-        "view-source", "ws", "wss", "ftp"
+        "jar", "view-source", "ws", "wss", "ftp"
     )
+    private val internalOrBlockedSchemes = deniedExternalSchemes + setOf("http", "https")
     private val intentFallbackRegex = Regex("(?:^|;)S\\.browser_fallback_url=([^;]+)")
+
+    fun isDeniedExternalScheme(scheme: String?): Boolean {
+        if (scheme.isNullOrBlank()) return true
+        return scheme.trim().lowercase(Locale.ROOT) in deniedExternalSchemes
+    }
+
+    fun extractIntentFallbackUrl(uri: String): String? {
+        val trimmed = uri.trim()
+        if (!trimmed.startsWith("intent:", ignoreCase = true)) return null
+        val fragment = trimmed.substringAfter("#Intent;", "")
+        if (fragment.isEmpty()) return null
+        val rawFallback = intentFallbackRegex.find(fragment)?.groupValues?.getOrNull(1) ?: return null
+        val decoded = runCatching { URLDecoder.decode(rawFallback, StandardCharsets.UTF_8.name()) }.getOrNull()
+        return decoded?.takeIf {
+            isSafeNavigableUrl(it) && (it.startsWith("http://", true) || it.startsWith("https://", true))
+        }
+    }
+
+    fun isSameRegistrableDomain(url1: String?, url2: String?): Boolean {
+        val h1 = stripCommonAppLinkSubdomain(url1?.let { extractHost(it) })
+        val h2 = stripCommonAppLinkSubdomain(url2?.let { extractHost(it) })
+        return h1.isNotEmpty() && h1 == h2
+    }
+
+    private fun stripCommonAppLinkSubdomain(rawHost: String?): String {
+        val h = rawHost?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        return when {
+            h.startsWith("www.") -> h.removePrefix("www.")
+            h.startsWith("m.") -> h.removePrefix("m.")
+            h.startsWith("mobile.") -> h.removePrefix("mobile.")
+            h.startsWith("maps.") -> h.removePrefix("maps.")
+            else -> h
+        }
+    }
 
     fun classifyExternalAppRequest(
         uri: String,
@@ -189,28 +224,16 @@ object RufoxUrlResolver {
         val match = validSchemeRegex.find(trimmed) ?: return null
         val scheme = match.groupValues[1].lowercase(Locale.ROOT)
         if (scheme in internalOrBlockedSchemes) return null
-        val fallbackUrl = if (scheme == "intent") {
-            val fragment = trimmed.substringAfter("#Intent;", "")
-            val rawFallback = if (fragment.isNotEmpty()) {
-                intentFallbackRegex.find(fragment)?.groupValues?.getOrNull(1)
-            } else {
-                null
-            }
-            val decoded = rawFallback?.let {
-                runCatching { URLDecoder.decode(it, StandardCharsets.UTF_8.name()) }.getOrNull()
-            }
-            decoded?.takeIf {
-                isSafeNavigableUrl(it) && (it.startsWith("http://", true) || it.startsWith("https://", true))
-            }
-        } else {
-            null
-        }
-        val triggerHost = triggerUri?.let { extractHost(it) }.orEmpty()
+        val fallbackUrl = extractIntentFallbackUrl(trimmed)
+        val cleanSource = triggerUri?.trim().orEmpty()
+        val triggerHost = cleanSource.takeIf { it.isNotEmpty() }?.let { extractHost(it) }.orEmpty()
         return ExternalAppRequest(
             uri = trimmed,
             scheme = scheme,
+            sourceUrl = cleanSource,
             triggerHost = triggerHost,
             fallbackUrl = fallbackUrl,
+            isHttpAppLink = false,
             isUserGesture = isUserGesture
         )
     }

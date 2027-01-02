@@ -19,6 +19,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -65,10 +66,12 @@ import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -98,6 +101,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -145,6 +149,7 @@ import org.rufox.next.core.design.rememberDisplayCornerShape
 import org.rufox.next.core.gecko.ActiveExtensionPopup
 import org.rufox.next.core.gecko.BrowserEngineState
 import org.rufox.next.core.gecko.PendingDownloadRequest
+import org.rufox.next.core.gecko.RufoxAppLinkResolver
 import org.rufox.next.core.gecko.RufoxCookieBridge
 import org.rufox.next.core.gecko.RufoxEdgeGestureGuard
 import org.rufox.next.core.gecko.RufoxGeckoCaptureHandle
@@ -167,6 +172,7 @@ import org.rufox.next.core.model.HomeShortcut
 import org.rufox.next.core.model.ImportPreviewStats
 import org.rufox.next.core.model.InstalledExtensionInfo
 import org.rufox.next.core.model.MinistryCertPolicy
+import org.rufox.next.core.model.OpenLinksInAppsMode
 import org.rufox.next.core.model.PageTranslationState
 import org.rufox.next.core.model.PendingExtensionInstallPrompt
 import org.rufox.next.core.model.RufoxBackupPayload
@@ -295,7 +301,6 @@ fun RufoxAppRoot(
     onClearActivityNotice: () -> Unit = {},
     onClearExternalAppRequest: () -> Unit = {},
     onClearDownloadNotice: () -> Unit = {},
-    onResolveExternalAppLabel: (ExternalAppRequest) -> String? = { null },
     onLaunchExternalApp: (ExternalAppRequest) -> Boolean = { false },
     onSavePageAsPdf: () -> Unit = {},
     onPrintPage: () -> Unit = {},
@@ -355,6 +360,8 @@ fun RufoxAppRoot(
     var floatingNotice by remember { mutableStateOf<RufoxFloatingNotice?>(null) }
     var nextNoticeId by remember { mutableLongStateOf(1L) }
     var editingBrowserBookmark by remember { mutableStateOf<RufoxBookmark?>(null) }
+    var manualExternalAppRequest by remember { mutableStateOf<ExternalAppRequest?>(null) }
+    var pendingPageActionConfirm by remember { mutableStateOf<String?>(null) }
     val browserToolbarVisiblePx = remember { mutableIntStateOf(0) }
 
     var cookieGroups by remember { mutableStateOf<List<DomainCookieGroup>>(emptyList()) }
@@ -2846,7 +2853,31 @@ fun RufoxAppRoot(
             }
         }
 
+        fun requestOpenInExternalApp(url: String, sourceUrl: String = activeTab?.url.orEmpty()) {
+            val req = RufoxAppLinkResolver.buildRequestForUrl(
+                context = context,
+                rawUri = url,
+                sourceUrl = sourceUrl,
+                includeHttpAppLinks = true,
+                isUserGesture = true,
+                isManualPrompt = true,
+                tabId = activeTab?.id
+            )
+            if (req != null) {
+                manualExternalAppRequest = req
+            } else {
+                showNotice("Нет приложения для открытия ссылки", tone = RufoxNoticeTone.WARN)
+            }
+        }
+
         val isBookmarked = activeTab != null && stored.bookmarks.any { it.url == activeTab.url }
+        val menuExternalApp = remember(menuOpen, currentRoute, activeTab?.url) {
+            if (menuOpen && currentRoute != AppRoute.Home && activeTab != null && activeTab.url.isNotBlank()) {
+                RufoxAppLinkResolver.resolveForUrl(context, activeTab.url, includeHttpAppLinks = true)
+            } else {
+                null
+            }
+        }
         RufoxMenuBottomSheet(
             visible = menuOpen && !isInPipMode,
             activeTab = activeTab,
@@ -2856,8 +2887,8 @@ fun RufoxAppRoot(
             activeExtensions = installedExtensions,
             activeDownloadCount = activeDownloadCount,
             activeDownloadProgress = activeDownloadProgress,
-            fontSizePercent = stored.settings.fontSizePercent,
             exitClearEnabled = stored.settings.exitClear.enabled,
+            openInAppLabel = menuExternalApp?.appName,
             hapticsEnabled = stored.settings.hapticsEnabled,
             onDismiss = { menuOpen = false },
             onGoBack = {
@@ -2936,18 +2967,13 @@ fun RufoxAppRoot(
                 }
                 findBarOpen = true
             },
-            onChangeFontSize = { nextPct ->
-                scope.launch {
-                    repository.updateSettings { it.copy(fontSizePercent = nextPct.coerceIn(50, 200)) }
+            onSaveAsPdf = { pendingPageActionConfirm = "pdf" },
+            onPrintPage = { pendingPageActionConfirm = "print" },
+            onOpenInApp = {
+                val url = activeTab?.url
+                if (!url.isNullOrBlank()) {
+                    requestOpenInExternalApp(url, url)
                 }
-            },
-            onSaveAsPdf = {
-                showNotice("Сохранение PDF…", tone = RufoxNoticeTone.PROGRESS)
-                onSavePageAsPdf()
-            },
-            onPrintPage = {
-                showNotice("Подготовка к печати…", tone = RufoxNoticeTone.PROGRESS)
-                onPrintPage()
             },
             onOpenBookmarks = { navigate(AppRoute.Settings(SettingsDestination.BOOKMARKS)) },
             onOpenHistory = { navigate(AppRoute.Settings(SettingsDestination.HISTORY)) },
@@ -3058,8 +3084,17 @@ fun RufoxAppRoot(
         )
 
         if (contextMenuData != null && !isInPipMode) {
+            val ctxLinkUri = contextMenuData.linkUri
+            val ctxExternalApp = remember(ctxLinkUri) {
+                if (!ctxLinkUri.isNullOrBlank()) {
+                    RufoxAppLinkResolver.resolveForUrl(context, ctxLinkUri, includeHttpAppLinks = true)
+                } else {
+                    null
+                }
+            }
             RufoxContextMenuSheet(
                 data = contextMenuData,
+                openInAppLabel = ctxExternalApp?.appName,
                 hapticsEnabled = stored.settings.hapticsEnabled,
                 onDismiss = onClearContextMenu,
                 onOpenNewTab = { url ->
@@ -3100,6 +3135,7 @@ fun RufoxAppRoot(
                 },
                 onOpenPrivateTab = { url -> openUrlInContext(url, isPrivate = true, contextId = null) },
                 onOpenInContainer = { url -> containerPickerUrl = url },
+                onOpenInApp = { url -> requestOpenInExternalApp(url, activeTab?.url.orEmpty()) },
                 onDownloadUrl = { url ->
                     val rawName = Uri.parse(url).lastPathSegment?.substringBefore('?')?.takeIf { it.isNotBlank() }
                         ?: "download_${System.currentTimeMillis()}"
@@ -3712,11 +3748,20 @@ fun RufoxAppRoot(
         val clipText = remember(addressMenuFromBrowser) {
             if (addressMenuFromBrowser != null) readClipboardText() else null
         }
+        val addrExternalApp = remember(addressMenuFromBrowser, activeTab?.url) {
+            val tabUrl = activeTab?.url
+            if (addressMenuFromBrowser == true && !tabUrl.isNullOrBlank()) {
+                RufoxAppLinkResolver.resolveForUrl(context, tabUrl, includeHttpAppLinks = true)
+            } else {
+                null
+            }
+        }
         AddressBarLongPressSheet(
             visible = addressMenuFromBrowser != null,
             fromBrowser = addressMenuFromBrowser == true,
             activeTabUrl = if (addressMenuFromBrowser == true) activeTab?.url else null,
             clipboardText = clipText,
+            openInAppLabel = addrExternalApp?.appName,
             hapticsEnabled = stored.settings.hapticsEnabled,
             onPasteAndGo = { pasted ->
                 val fromBrowser = addressMenuFromBrowser == true
@@ -3746,6 +3791,10 @@ fun RufoxAppRoot(
             onShareUrl = { url ->
                 addressMenuFromBrowser = null
                 shareText(url)
+            },
+            onOpenInApp = { url ->
+                addressMenuFromBrowser = null
+                requestOpenInExternalApp(url, url)
             },
             onDismiss = { addressMenuFromBrowser = null }
         )
@@ -3863,7 +3912,8 @@ fun RufoxAppRoot(
             translateSheetOpen || snippetTranslation != null || historySheetForward != null ||
             addressMenuFromBrowser != null || tabButtonMenuCanClose != null ||
             contextMenuData != null || containerPickerUrl != null || pendingDownload != null ||
-            editingBrowserBookmark != null
+            editingBrowserBookmark != null || pendingPageActionConfirm != null ||
+            manualExternalAppRequest != null || pendingExternalAppRequest != null
         val showUndoClosedBanner = engineState.lastUndoAction != null &&
             !engineState.isInFullscreen &&
             !isInPipMode &&
@@ -3909,88 +3959,135 @@ fun RufoxAppRoot(
             }
         }
 
-        val extAppReq = pendingExternalAppRequest
-        if (extAppReq != null && !isInPipMode) {
-            val resolvedAppLabel = remember(extAppReq.uri) { onResolveExternalAppLabel(extAppReq) }
-            val fallbackUrl = extAppReq.fallbackUrl
+        val pageConfirmKind = pendingPageActionConfirm
+        if (pageConfirmKind != null && !isInPipMode) {
+            val isPdf = pageConfirmKind == "pdf"
+            val tabTitle = activeTab?.title?.takeIf { it.isNotBlank() } ?: "Текущая страница"
+            val tabHost = activeTab?.url?.let { RufoxUrlResolver.extractHost(it) }.orEmpty()
             RufoxGlassDialog(
-                onDismissRequest = onClearExternalAppRequest,
+                onDismissRequest = { pendingPageActionConfirm = null },
                 title = {
                     Text(
-                        text = if (resolvedAppLabel != null) "Открыть в «$resolvedAppLabel»?" else "Открыть во внешнем приложении?",
+                        text = if (isPdf) "Сохранить страницу как PDF?" else "Распечатать страницу?",
                         style = MaterialTheme.typography.titleMedium
                     )
                 },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RufoxShapes.Tile)
+                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = tabTitle,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (tabHost.isNotBlank()) {
+                                Text(
+                                    text = tabHost,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                         Text(
-                            text = buildString {
-                                if (extAppReq.triggerHost.isNotBlank()) {
-                                    append("Сайт ${extAppReq.triggerHost} запрашивает переход по схеме ${extAppReq.scheme}://.")
-                                } else {
-                                    append("Запрос перехода по схеме ${extAppReq.scheme}://.")
-                                }
-                                if (effectivePrivate) {
-                                    append(" Внешнее приложение работает вне режима Инкогнито.")
-                                }
+                            text = if (isPdf) {
+                                "PDF-документ будет сохранён в папку «Загрузки»."
+                            } else {
+                                "Откроется системный диалог печати Android."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = extAppReq.uri,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
                 dismissButton = {
                     RufoxPillButton(text = "Отмена", primary = false, hapticsEnabled = stored.settings.hapticsEnabled) {
-                        onClearExternalAppRequest()
+                        pendingPageActionConfirm = null
                     }
                 },
                 confirmButton = {
-                    if (resolvedAppLabel == null && fallbackUrl != null) {
-                        RufoxPillButton(text = "Открыть на сайте", hapticsEnabled = stored.settings.hapticsEnabled) {
-                            onClearExternalAppRequest()
-                            val tab = activeTab
-                            if (tab != null) {
-                                tabController.loadInActiveOrNew(
-                                    rawInput = fallbackUrl,
-                                    engine = activeEngine,
-                                    isPrivate = tab.isPrivate,
-                                    contextId = tab.contextId,
-                                    desktopMode = tab.isDesktopMode
-                                )
-                            } else {
-                                openUrlInContext(fallbackUrl, effectivePrivate, homeContainerId)
-                            }
+                    RufoxPillButton(
+                        text = if (isPdf) "Сохранить" else "Печать",
+                        hapticsEnabled = stored.settings.hapticsEnabled
+                    ) {
+                        pendingPageActionConfirm = null
+                        if (isPdf) {
+                            showNotice("Сохранение PDF…", tone = RufoxNoticeTone.PROGRESS)
+                            onSavePageAsPdf()
+                        } else {
+                            showNotice("Подготовка к печати…", tone = RufoxNoticeTone.PROGRESS)
+                            onPrintPage()
+                        }
+                    }
+                }
+            )
+        }
+
+        val activeExtAppReq = manualExternalAppRequest ?: pendingExternalAppRequest
+        if (activeExtAppReq != null && !isInPipMode) {
+            val isManualReq = manualExternalAppRequest != null
+            val clearActiveExtAppReq = {
+                if (isManualReq) {
+                    manualExternalAppRequest = null
+                } else {
+                    onClearExternalAppRequest()
+                }
+            }
+            RufoxAppLinkPreviewDialog(
+                request = activeExtAppReq,
+                isPrivate = effectivePrivate,
+                showAlwaysCheckbox = !effectivePrivate &&
+                    !activeExtAppReq.isManualPrompt &&
+                    stored.settings.openLinksInApps != OpenLinksInAppsMode.ALWAYS,
+                hapticsEnabled = stored.settings.hapticsEnabled,
+                onDismissOrStay = { stayInBrowser ->
+                    val reqCopy = activeExtAppReq
+                    clearActiveExtAppReq()
+                    if (stayInBrowser && !reqCopy.isManualPrompt) {
+                        val stayUrl = if (reqCopy.isHttpAppLink) reqCopy.uri else reqCopy.fallbackUrl
+                        if (stayUrl != null) {
+                            tabController.suppressAppLinkAndLoadInTab(reqCopy.tabId, stayUrl, reqCopy.packageName)
+                        }
+                    }
+                },
+                onConfirmOpen = { alwaysOpen ->
+                    val reqCopy = activeExtAppReq
+                    clearActiveExtAppReq()
+                    if (alwaysOpen && !effectivePrivate) {
+                        scope.launch {
+                            repository.updateSettings { it.copy(openLinksInApps = OpenLinksInAppsMode.ALWAYS) }
+                        }
+                    }
+                    val fallbackUrl = reqCopy.fallbackUrl
+                    if (!reqCopy.hasInstalledApp && fallbackUrl != null) {
+                        val tab = activeTab
+                        if (tab != null) {
+                            tabController.suppressAppLinkAndLoadInTab(tab.id, fallbackUrl, "")
+                        } else {
+                            openUrlInContext(fallbackUrl, effectivePrivate, homeContainerId)
                         }
                     } else {
-                        RufoxPillButton(text = "Открыть", hapticsEnabled = stored.settings.hapticsEnabled) {
-                            val reqCopy = extAppReq
-                            onClearExternalAppRequest()
-                            val launched = onLaunchExternalApp(reqCopy)
-                            if (!launched) {
-                                val fb = reqCopy.fallbackUrl
-                                if (fb != null) {
-                                    val tab = activeTab
-                                    if (tab != null) {
-                                        tabController.loadInActiveOrNew(
-                                            rawInput = fb,
-                                            engine = activeEngine,
-                                            isPrivate = tab.isPrivate,
-                                            contextId = tab.contextId,
-                                            desktopMode = tab.isDesktopMode
-                                        )
-                                    } else {
-                                        openUrlInContext(fb, effectivePrivate, homeContainerId)
-                                    }
+                        val launched = onLaunchExternalApp(reqCopy)
+                        if (!launched) {
+                            if (fallbackUrl != null) {
+                                val tab = activeTab
+                                if (tab != null) {
+                                    tabController.suppressAppLinkAndLoadInTab(tab.id, fallbackUrl, reqCopy.packageName)
                                 } else {
-                                    showNotice("Нет приложения для открытия (${reqCopy.scheme}://)", tone = RufoxNoticeTone.WARN)
+                                    openUrlInContext(fallbackUrl, effectivePrivate, homeContainerId)
                                 }
+                            } else {
+                                showNotice("Нет приложения для открытия (${reqCopy.scheme}://)", tone = RufoxNoticeTone.WARN)
                             }
                         }
                     }
@@ -4000,6 +4097,10 @@ fun RufoxAppRoot(
 
         if (!pendingExternalUrl.isNullOrBlank() && stored.settings.askExternalLinkMode) {
             var urlExpanded by remember { mutableStateOf(false) }
+            val extDialogApp = remember(pendingExternalUrl) {
+                RufoxAppLinkResolver.resolveForUrl(context, pendingExternalUrl, includeHttpAppLinks = true)
+            }
+            val totalExtRows = if (extDialogApp != null) 3 else 2
             RufoxGlassDialog(
                 onDismissRequest = onClearExternalUrl,
                 title = { Text("Открыть ссылку в", style = MaterialTheme.typography.titleMedium) },
@@ -4029,7 +4130,7 @@ fun RufoxAppRoot(
                         RufoxSegmentedGroup {
                             RufoxSegmentedRow(
                                 title = "Обычная вкладка",
-                                shape = RufoxShapes.segmented(0, 2),
+                                shape = RufoxShapes.segmented(0, totalExtRows),
                                 leadingContent = {
                                     RufoxTabCountIcon(
                                         count = engineState.normalTabCount,
@@ -4044,13 +4145,30 @@ fun RufoxAppRoot(
                             )
                             RufoxSegmentedRow(
                                 title = "Инкогнито",
-                                shape = RufoxShapes.segmented(1, 2),
+                                shape = RufoxShapes.segmented(1, totalExtRows),
                                 icon = RufoxIcons.IncognitoMask,
                                 onClick = {
                                     openUrlInContext(pendingExternalUrl, isPrivate = true, contextId = null)
                                     onClearExternalUrl()
                                 }
                             )
+                            if (extDialogApp != null) {
+                                val appTitle = if (extDialogApp.appName.isNotBlank()) {
+                                    "Открыть в «${extDialogApp.appName}»"
+                                } else {
+                                    "Открыть в приложении"
+                                }
+                                RufoxSegmentedRow(
+                                    title = appTitle,
+                                    shape = RufoxShapes.segmented(2, totalExtRows),
+                                    icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                                    onClick = {
+                                        val urlCopy = pendingExternalUrl
+                                        onClearExternalUrl()
+                                        requestOpenInExternalApp(urlCopy, "")
+                                    }
+                                )
+                            }
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -4175,11 +4293,13 @@ private fun AddressBarLongPressSheet(
     fromBrowser: Boolean,
     activeTabUrl: String?,
     clipboardText: String?,
+    openInAppLabel: String? = null,
     hapticsEnabled: Boolean,
     onPasteAndGo: (String) -> Unit,
     onPaste: (String) -> Unit,
     onCopyUrl: (String) -> Unit,
     onShareUrl: (String) -> Unit,
+    onOpenInApp: ((String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val liveActions = buildList<AddressLongPressAction> {
@@ -4198,6 +4318,10 @@ private fun AddressBarLongPressSheet(
         }
         if (fromBrowser && !activeTabUrl.isNullOrBlank()) {
             val host = RufoxUrlResolver.extractHost(activeTabUrl).ifBlank { activeTabUrl }
+            if (openInAppLabel != null && onOpenInApp != null) {
+                val appTitle = if (openInAppLabel.isNotBlank()) "Открыть в «$openInAppLabel»" else "Открыть в приложении"
+                add(AddressLongPressAction(appTitle, host, Icons.AutoMirrored.Rounded.OpenInNew) { onOpenInApp(activeTabUrl) })
+            }
             add(AddressLongPressAction("Копировать ссылку", host, Icons.Rounded.ContentCopy) { onCopyUrl(activeTabUrl) })
             add(AddressLongPressAction("Поделиться ссылкой", null, Icons.Rounded.Share) { onShareUrl(activeTabUrl) })
         }
@@ -4505,5 +4629,289 @@ private fun AddressInputOverlay(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun RufoxAppLinkPreviewDialog(
+    request: ExternalAppRequest,
+    isPrivate: Boolean,
+    showAlwaysCheckbox: Boolean,
+    hapticsEnabled: Boolean,
+    onDismissOrStay: (stayInBrowser: Boolean) -> Unit,
+    onConfirmOpen: (alwaysOpen: Boolean) -> Unit
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val ext = LocalRufoxColors.current
+    val colors = MaterialTheme.colorScheme
+    val appIconBitmap = remember(request.packageName) {
+        if (request.packageName.isNotBlank()) {
+            RufoxAppLinkResolver.loadAppIconBitmap(context, request.packageName)
+        } else {
+            null
+        }
+    }
+    var detailsExpanded by remember(request.uri, request.packageName) { mutableStateOf(false) }
+    var alwaysOpenChecked by remember(request.uri, request.packageName) { mutableStateOf(false) }
+    val sourceDomain = remember(request.sourceUrl, request.triggerHost) {
+        val raw = request.triggerHost.ifBlank {
+            request.sourceUrl.takeIf { it.isNotBlank() }?.let { RufoxUrlResolver.extractHost(it) }.orEmpty()
+        }
+        raw.removePrefix("www.")
+    }
+    val browserUrl = remember(request.isHttpAppLink, request.uri, request.fallbackUrl) {
+        val rawFallback = request.fallbackUrl
+        when {
+            request.isHttpAppLink -> request.uri
+            !rawFallback.isNullOrBlank() -> rawFallback
+            else -> null
+        }
+    }
+    val canStayInBrowser = !request.isManualPrompt && browserUrl != null
+    val titleText = if (request.appName.isNotBlank()) {
+        "Открыть ссылку в приложении ${request.appName}?"
+    } else {
+        "Открыть ссылку в другом приложении?"
+    }
+    val subtitleText = buildString {
+        if (sourceDomain.isNotBlank()) {
+            append("Ссылка с $sourceDomain")
+        }
+        if (isPrivate) {
+            if (isNotEmpty()) append(" · ")
+            append("вне Инкогнито")
+        }
+    }
+
+    RufoxGlassDialog(
+        onDismissRequest = { onDismissOrStay(canStayInBrowser) },
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (appIconBitmap != null) colors.surfaceContainerHigh else ext.primarySoft),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (appIconBitmap != null) {
+                        Image(
+                            bitmap = appIconBitmap.asImageBitmap(),
+                            contentDescription = null,
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = titleText,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (subtitleText.isNotBlank()) {
+                        Text(
+                            text = subtitleText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(colors.surfaceContainerLow)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    val previewHost = RufoxUrlResolver.extractHost(request.uri)
+                    if (previewHost.isNotBlank()) {
+                        Text(
+                            text = previewHost,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = request.uri,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp)),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.surfaceContainer)
+                            .clickable {
+                                RufoxHaptics.tap(view, hapticsEnabled)
+                                detailsExpanded = !detailsExpanded
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (detailsExpanded) "Скрыть подробности" else "Показать подробности",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = colors.onSurface
+                        )
+                        Icon(
+                            imageVector = if (detailsExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    AnimatedVisibility(visible = detailsExpanded) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            if (request.sourceUrl.isNotBlank()) {
+                                AppLinkPreviewDetailRow(
+                                    label = "URL источника",
+                                    value = request.sourceUrl,
+                                    maxLines = 4
+                                )
+                            }
+                            AppLinkPreviewDetailRow(
+                                label = "URL назначения",
+                                value = request.uri,
+                                maxLines = 4
+                            )
+                            AppLinkPreviewDetailRow(
+                                label = "URL при открытии в Rufox",
+                                value = browserUrl ?: "Нет",
+                                maxLines = 3
+                            )
+                            if (request.packageName.isNotBlank()) {
+                                AppLinkPreviewDetailRow(
+                                    label = "Уникальный идентификатор",
+                                    value = request.packageName,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (showAlwaysCheckbox) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                RufoxHaptics.tap(view, hapticsEnabled)
+                                alwaysOpenChecked = !alwaysOpenChecked
+                            }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Checkbox(
+                            checked = alwaysOpenChecked,
+                            onCheckedChange = { checked ->
+                                RufoxHaptics.tap(view, hapticsEnabled)
+                                alwaysOpenChecked = checked
+                            }
+                        )
+                        Text(
+                            text = "Всегда открывать ссылки в приложениях",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            RufoxPillButton(
+                text = if (canStayInBrowser) "Остаться в Rufox" else "Отмена",
+                primary = false,
+                hapticsEnabled = hapticsEnabled
+            ) {
+                onDismissOrStay(canStayInBrowser)
+            }
+        },
+        confirmButton = {
+            RufoxPillButton(
+                text = if (!request.hasInstalledApp && request.fallbackUrl != null) "На сайте" else "Открыть",
+                hapticsEnabled = hapticsEnabled
+            ) {
+                onConfirmOpen(alwaysOpenChecked)
+            }
+        }
+    )
+}
+
+@Composable
+private fun AppLinkPreviewDetailRow(
+    label: String,
+    value: String,
+    maxLines: Int
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

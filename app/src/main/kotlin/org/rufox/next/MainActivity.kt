@@ -11,7 +11,6 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.Icon
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
@@ -58,6 +57,7 @@ import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.GeckoSession
 import org.rufox.next.core.design.RufoxExtensionIconCache
 import org.rufox.next.core.gecko.PendingDownloadRequest
+import org.rufox.next.core.gecko.RufoxAppLinkResolver
 import org.rufox.next.core.gecko.RufoxCookieBridge
 import org.rufox.next.core.gecko.RufoxDarkModeBridge
 import org.rufox.next.core.gecko.RufoxEdgeGestureGuard
@@ -208,7 +208,18 @@ class MainActivity : ComponentActivity() {
                 handleIncomingDownload(req, onFinished = null)
             },
             onExternalAppRequest = { req ->
-                pendingExternalAppRequest = req
+                if (req.autoLaunch) {
+                    val launched = RufoxAppLinkResolver.launchExternalApp(
+                        applicationContext,
+                        req.uri,
+                        req.packageName
+                    )
+                    if (!launched) {
+                        pendingExternalAppRequest = req.copy(autoLaunch = false)
+                    }
+                } else {
+                    pendingExternalAppRequest = req
+                }
             },
             onWebPrompt = { request ->
                 pendingWebPrompt = request
@@ -523,8 +534,9 @@ class MainActivity : ComponentActivity() {
                 onClearActivityNotice = { pendingActivityNotice = null },
                 onClearExternalAppRequest = { pendingExternalAppRequest = null },
                 onClearDownloadNotice = { pendingDownloadNotice = null },
-                onResolveExternalAppLabel = { req -> resolveExternalAppLabel(req) },
-                onLaunchExternalApp = { req -> launchExternalApp(req) },
+                onLaunchExternalApp = { req ->
+                    RufoxAppLinkResolver.launchExternalApp(applicationContext, req.uri, req.packageName)
+                },
                 onSavePageAsPdf = { saveCurrentPageAsPdf() },
                 onPrintPage = { printCurrentPage() },
                 onRunExitClear = { finishApp -> performExitClear(runtime, finishApp) },
@@ -613,6 +625,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        RufoxAppLinkResolver.invalidateCaches()
         RufoxNotificationHub.isInPipMode = isInPictureInPictureMode
         syncImeInsetNow(forceClearIfHidden = true)
         window.decorView.post { syncImeInsetNow(forceClearIfHidden = true) }
@@ -1048,41 +1061,6 @@ class MainActivity : ComponentActivity() {
             ratio > 2.35 -> Rational(21, 9)
             else -> Rational(width.coerceAtMost(10_000L).toInt(), height.coerceAtMost(10_000L).toInt())
         }
-    }
-
-    private fun buildSafeExternalAppIntent(req: ExternalAppRequest): Intent? {
-        return runCatching {
-            val base = if (req.scheme == "intent") {
-                Intent.parseUri(req.uri, Intent.URI_INTENT_SCHEME).apply {
-                    component = null
-                    selector = null
-                    addCategory(Intent.CATEGORY_BROWSABLE)
-                }
-            } else {
-                Intent(Intent.ACTION_VIEW, Uri.parse(req.uri)).apply {
-                    addCategory(Intent.CATEGORY_BROWSABLE)
-                }
-            }
-            base.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            base
-        }.getOrNull()
-    }
-
-    private fun resolveExternalAppLabel(req: ExternalAppRequest): String? {
-        val intent = buildSafeExternalAppIntent(req) ?: return null
-        return runCatching {
-            val info = packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY) ?: return null
-            if (info.activityInfo?.packageName == packageName) return null
-            info.loadLabel(packageManager)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
-        }.getOrNull()
-    }
-
-    private fun launchExternalApp(req: ExternalAppRequest): Boolean {
-        val intent = buildSafeExternalAppIntent(req) ?: return false
-        return runCatching {
-            startActivity(intent)
-            true
-        }.getOrDefault(false)
     }
 
     private fun sanitizePdfBaseName(rawTitle: String?): String {

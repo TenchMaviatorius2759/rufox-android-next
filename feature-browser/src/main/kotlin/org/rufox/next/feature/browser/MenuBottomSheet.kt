@@ -39,7 +39,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Close
@@ -58,7 +57,6 @@ import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
@@ -141,8 +139,8 @@ fun RufoxMenuBottomSheet(
     activeExtensions: List<InstalledExtensionInfo>,
     activeDownloadCount: Int = 0,
     activeDownloadProgress: Float? = null,
-    fontSizePercent: Int = 100,
     exitClearEnabled: Boolean = false,
+    openInAppLabel: String? = null,
     hapticsEnabled: Boolean,
     onDismiss: () -> Unit,
     onGoBack: () -> Unit = {},
@@ -158,9 +156,9 @@ fun RufoxMenuBottomSheet(
     onTranslatePage: () -> Unit,
     onLongPressTranslate: () -> Unit = onTranslatePage,
     onFindInPage: () -> Unit,
-    onChangeFontSize: (Int) -> Unit = {},
     onSaveAsPdf: () -> Unit = {},
     onPrintPage: () -> Unit = {},
+    onOpenInApp: () -> Unit = {},
     onOpenBookmarks: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenDownloads: () -> Unit,
@@ -433,74 +431,6 @@ fun RufoxMenuBottomSheet(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                val clampedFont = fontSizePercent.coerceIn(50, 200)
-                                Row(
-                                    modifier = Modifier
-                                        .weight(1.6f)
-                                        .height(48.dp)
-                                        .clip(RufoxShapes.Tile)
-                                        .background(innerCardBg)
-                                        .padding(horizontal = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(CircleShape)
-                                            .background(innerChipBg)
-                                            .clickable(enabled = clampedFont > 50) {
-                                                RufoxHaptics.tap(view, hapticsEnabled)
-                                                onChangeFontSize((clampedFont - 10).coerceIn(50, 200))
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Remove,
-                                            contentDescription = "Уменьшить шрифт",
-                                            tint = if (clampedFont > 50) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .clickable(enabled = clampedFont != 100) {
-                                                RufoxHaptics.tap(view, hapticsEnabled)
-                                                onChangeFontSize(100)
-                                            }
-                                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = "$clampedFont%",
-                                            style = MaterialTheme.typography.labelLarge.copy(
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontFeatureSettings = "tnum"
-                                            ),
-                                            color = if (clampedFont != 100) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1
-                                        )
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(CircleShape)
-                                            .background(innerChipBg)
-                                            .clickable(enabled = clampedFont < 200) {
-                                                RufoxHaptics.tap(view, hapticsEnabled)
-                                                onChangeFontSize((clampedFont + 10).coerceIn(50, 200))
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Add,
-                                            contentDescription = "Увеличить шрифт",
-                                            tint = if (clampedFont < 200) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
                                 MenuToolIconTile(
                                     icon = Icons.Rounded.PictureAsPdf,
                                     contentDescription = "Сохранить страницу как PDF",
@@ -511,7 +441,7 @@ fun RufoxMenuBottomSheet(
                                         onDismiss()
                                         onSaveAsPdf()
                                     },
-                                    modifier = Modifier.weight(0.75f)
+                                    modifier = Modifier.weight(1f)
                                 )
                                 MenuToolIconTile(
                                     icon = Icons.Rounded.Print,
@@ -523,7 +453,28 @@ fun RufoxMenuBottomSheet(
                                         onDismiss()
                                         onPrintPage()
                                     },
-                                    modifier = Modifier.weight(0.75f)
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            if (openInAppLabel != null) {
+                                val appActionTitle = if (openInAppLabel.isNotBlank()) {
+                                    "Открыть в «$openInAppLabel»"
+                                } else {
+                                    "Открыть в приложении"
+                                }
+                                RufoxSegmentedRow(
+                                    title = appActionTitle,
+                                    icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                                    iconTint = MaterialTheme.colorScheme.primary,
+                                    iconBackground = ext.primarySoft,
+                                    containerColor = innerCardBg,
+                                    showChevron = false,
+                                    hapticsEnabled = hapticsEnabled,
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenInApp()
+                                    }
                                 )
                             }
 
@@ -636,52 +587,19 @@ fun RufoxMenuBottomSheet(
                             )
                         }
 
-                        if (exitClearEnabled) {
-                            RufoxSegmentedGroup {
-                                RufoxSegmentedRow(
-                                    title = "Настройки",
-                                    shape = RufoxShapes.segmented(0, 2),
-                                    icon = Icons.Rounded.Settings,
-                                    iconTint = MaterialTheme.colorScheme.primary,
-                                    iconBackground = ext.primarySoft,
-                                    containerColor = innerCardBg,
-                                    showChevron = false,
-                                    hapticsEnabled = hapticsEnabled,
-                                    onClick = {
-                                        onDismiss()
-                                        onOpenSettings()
-                                    }
-                                )
-                                RufoxSegmentedRow(
-                                    title = "Выход с очисткой",
-                                    shape = RufoxShapes.segmented(1, 2),
-                                    icon = Icons.Rounded.PowerSettingsNew,
-                                    iconTint = ext.danger,
-                                    iconBackground = ext.dangerSoft,
-                                    containerColor = innerCardBg,
-                                    showChevron = false,
-                                    hapticsEnabled = hapticsEnabled,
-                                    onClick = {
-                                        onDismiss()
-                                        onExitBrowser()
-                                    }
-                                )
+                        RufoxSegmentedRow(
+                            title = "Настройки",
+                            icon = Icons.Rounded.Settings,
+                            iconTint = MaterialTheme.colorScheme.primary,
+                            iconBackground = ext.primarySoft,
+                            containerColor = innerCardBg,
+                            showChevron = false,
+                            hapticsEnabled = hapticsEnabled,
+                            onClick = {
+                                onDismiss()
+                                onOpenSettings()
                             }
-                        } else {
-                            RufoxSegmentedRow(
-                                title = "Настройки",
-                                icon = Icons.Rounded.Settings,
-                                iconTint = MaterialTheme.colorScheme.primary,
-                                iconBackground = ext.primarySoft,
-                                containerColor = innerCardBg,
-                                showChevron = false,
-                                hapticsEnabled = hapticsEnabled,
-                                onClick = {
-                                    onDismiss()
-                                    onOpenSettings()
-                                }
-                            )
-                        }
+                        )
                     }
 
                     if (!isHomeScreen && activeTab != null) {
@@ -734,6 +652,22 @@ fun RufoxMenuBottomSheet(
                                 },
                                 modifier = Modifier.weight(1f)
                             )
+                            if (exitClearEnabled) {
+                                MenuToolIconTile(
+                                    icon = Icons.Rounded.PowerSettingsNew,
+                                    contentDescription = "Выход с очисткой",
+                                    active = false,
+                                    danger = true,
+                                    containerColor = innerCardBg,
+                                    shape = RoundedCornerShape(6.dp),
+                                    onClick = {
+                                        RufoxHaptics.confirm(view, hapticsEnabled)
+                                        onDismiss()
+                                        onExitBrowser()
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                             MenuToolIconTile(
                                 icon = if (activeTab.isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
                                 contentDescription = if (activeTab.isLoading) "Остановить" else "Обновить",
@@ -751,6 +685,27 @@ fun RufoxMenuBottomSheet(
                                     onReloadOrStop()
                                 },
                                 modifier = Modifier.weight(1f)
+                            )
+                        }
+                    } else if (exitClearEnabled) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp)
+                        ) {
+                            MenuToolIconTile(
+                                icon = Icons.Rounded.PowerSettingsNew,
+                                contentDescription = "Выход с очисткой",
+                                active = false,
+                                danger = true,
+                                containerColor = innerCardBg,
+                                shape = RoundedCornerShape(20.dp),
+                                onClick = {
+                                    RufoxHaptics.confirm(view, hapticsEnabled)
+                                    onDismiss()
+                                    onExitBrowser()
+                                },
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
                     } else {
@@ -779,6 +734,7 @@ fun RufoxMenuBottomSheet(
 @Composable
 fun RufoxContextMenuSheet(
     data: ContextMenuData,
+    openInAppLabel: String? = null,
     hapticsEnabled: Boolean,
     onDismiss: () -> Unit,
     onOpenNewTab: (String) -> Unit,
@@ -786,6 +742,7 @@ fun RufoxContextMenuSheet(
     onOpenInGroup: ((String) -> Unit)? = null,
     onOpenPrivateTab: (String) -> Unit,
     onOpenInContainer: (String) -> Unit,
+    onOpenInApp: ((String) -> Unit)? = null,
     onDownloadUrl: (String) -> Unit = {},
     onCopyText: (String) -> Unit = {},
     onCopyUrl: (String) -> Unit,
@@ -814,7 +771,7 @@ fun RufoxContextMenuSheet(
         enterAnim.animateTo(1f, RufoxMotion.fastSpatialSpec())
     }
 
-    val rows = remember(linkUri, srcUri, data.isImage, data.isVideo, cleanLinkText, primaryUrl, onOpenInGroup) {
+    val rows = remember(linkUri, srcUri, data.isImage, data.isVideo, cleanLinkText, primaryUrl, onOpenInGroup, openInAppLabel, onOpenInApp) {
         buildList<Triple<String, ImageVector, () -> Unit>> {
             if (linkUri != null) {
                 add(Triple("Открыть в новой вкладке", Icons.AutoMirrored.Rounded.OpenInNew) { onOpenNewTab(linkUri) })
@@ -824,6 +781,10 @@ fun RufoxContextMenuSheet(
                 }
                 add(Triple("Открыть в Инкогнито", RufoxIcons.IncognitoMask) { onOpenPrivateTab(linkUri) })
                 add(Triple("Открыть в контейнере", RufoxIcons.Container) { onOpenInContainer(linkUri) })
+                if (onOpenInApp != null && openInAppLabel != null) {
+                    val appTitle = if (openInAppLabel.isNotBlank()) "Открыть в «$openInAppLabel»" else "Открыть в приложении"
+                    add(Triple(appTitle, Icons.AutoMirrored.Rounded.OpenInNew) { onOpenInApp(linkUri) })
+                }
             }
             if (srcUri != null && (data.isImage || data.isVideo)) {
                 val mediaOpenLabel = if (data.isVideo) "Открыть видео в новой вкладке" else "Открыть изображение"
@@ -1875,6 +1836,7 @@ private fun MenuToolIconTile(
     contentDescription: String,
     active: Boolean,
     enabled: Boolean = true,
+    danger: Boolean = false,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
     shape: RoundedCornerShape = RufoxShapes.Tile,
     onClick: () -> Unit,
@@ -1902,7 +1864,13 @@ private fun MenuToolIconTile(
             .height(52.dp)
             .then(if (enabled) Modifier.rufoxPressScale(interactionSource, pressedScale = 0.95f) else Modifier)
             .clip(shape)
-            .background(if (active) ext.primarySoft else containerColor)
+            .background(
+                when {
+                    danger -> ext.dangerSoft
+                    active -> ext.primarySoft
+                    else -> containerColor
+                }
+            )
             .then(clickMod),
         contentAlignment = Alignment.Center
     ) {
@@ -1911,6 +1879,7 @@ private fun MenuToolIconTile(
             contentDescription = contentDescription,
             tint = when {
                 !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.36f)
+                danger -> ext.danger
                 active -> MaterialTheme.colorScheme.primary
                 else -> MaterialTheme.colorScheme.onSurface
             },

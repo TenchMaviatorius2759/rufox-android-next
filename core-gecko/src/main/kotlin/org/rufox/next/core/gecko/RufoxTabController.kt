@@ -30,6 +30,7 @@ import org.rufox.next.core.model.ContextMenuData
 import org.rufox.next.core.model.ExternalAppRequest
 import org.rufox.next.core.model.MediaPlaybackState
 import org.rufox.next.core.model.MinistryCertPolicy
+import org.rufox.next.core.model.OpenLinksInAppsMode
 import org.rufox.next.core.model.PermissionPolicy
 import org.rufox.next.core.model.PersistedSessionState
 import org.rufox.next.core.model.RecentlyClosedTabsLogic
@@ -154,6 +155,7 @@ class RufoxTabController(
     private val committedUrls = LinkedHashMap<String, String>()
     private val killedTabIds = HashSet<String>()
     private val ministryAutoAttemptAt = HashMap<String, Long>()
+    private val doNotInterceptAppLinks = HashMap<String, Long>()
     private val recentActiveTabIds = ArrayDeque<String>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingPersistRunnable: Runnable? = null
@@ -1133,6 +1135,33 @@ class RufoxTabController(
         if (session.isOpen) {
             runCatching { session.reload() }
         }
+    }
+
+    fun suppressAppLinkAndLoadInTab(tabId: String?, uri: String, packageName: String) {
+        val effectiveTabId = tabId ?: _state.value.activeTabId ?: return
+        val key = appLinkSuppressionKey(effectiveTabId, uri, packageName)
+        doNotInterceptAppLinks[key] = android.os.SystemClock.elapsedRealtime()
+        if (RufoxUrlResolver.isSafeNavigableUrl(uri)) {
+            val session = sessions[effectiveTabId]
+            if (session != null && session.isOpen) {
+                session.loadUri(uri)
+            }
+        }
+    }
+
+    private fun appLinkSuppressionKey(tabId: String, uri: String, packageName: String): String {
+        val target = packageName.ifBlank { RufoxUrlResolver.extractHost(uri).ifBlank { uri.substringBefore(':') } }
+        return "$tabId|$target"
+    }
+
+    private fun isAppLinkSuppressed(tabId: String, uri: String, packageName: String): Boolean {
+        val key = appLinkSuppressionKey(tabId, uri, packageName)
+        val ts = doNotInterceptAppLinks[key] ?: return false
+        val alive = android.os.SystemClock.elapsedRealtime() - ts <= 300_000L
+        if (!alive) {
+            doNotInterceptAppLinks.remove(key)
+        }
+        return alive
     }
 
     fun saveActivePageAsPdf(onResult: (InputStream?) -> Unit) {
@@ -2932,20 +2961,84 @@ class RufoxTabController(
                 session: GeckoSession,
                 request: GeckoSession.NavigationDelegate.LoadRequest
             ): GeckoResult<AllowOrDeny> {
-                val externalReq = RufoxUrlResolver.classifyExternalAppRequest(
-                    uri = request.uri,
-                    triggerUri = request.triggerUri,
-                    isUserGesture = request.hasUserGesture || request.isDirectNavigation
-                )
-                if (externalReq != null) {
-                    if (externalReq.isUserGesture) {
-                        mainHandler.post { onExternalAppRequest(externalReq) }
+                val tab = _state.value.tabs.firstOrNull { it.id == tabId }
+                val isPrivateTab = tab?.isPrivate == true
+                val openMode = settingsProvider().openLinksInApps
+                val currentSourceUrl = request.triggerUri?.takeIf { it.isNotBlank() }
+                    ?: committedUrls[tabId]?.takeIf { it.isNotBlank() }
+                    ?: tab?.url.orEmpty()
+                val isWeb = request.uri.startsWith("http://", ignoreCase = true) ||
+                    request.uri.startsWith("https://", ignoreCase = true)
+                val isExt = request.uri.startsWith("moz-extension://", ignoreCase = true)
+
+                if (!isWeb && !isExt) {
+                    val externalReq = RufoxUrlResolver.classifyExternalAppRequest(
+                        uri = request.uri,
+                        triggerUri = currentSourceUrl,
+                        isUserGesture = request.hasUserGesture || request.isDirectNavigation || request.isRedirect
+                    )
+                    if (externalReq != null) {
+                        if (externalReq.isUserGesture) {
+                            val resolved = RufoxAppLinkResolver.resolveForUrl(
+                                context = appContext,
+                                rawUri = externalReq.uri,
+                                includeHttpAppLinks = false
+                            )
+                            val fallbackUrl = resolved?.fallbackUrl ?: externalReq.fallbackUrl
+                            if (openMode == OpenLinksInAppsMode.NEVER && fallbackUrl != null) {
+                                mainHandler.post {
+                                    if (session.isOpen) session.loadUri(fallbackUrl)
+                                }
+                                return GeckoResult.fromValue(AllowOrDeny.DENY)
+                            }
+                            val enriched = externalReq.copy(
+                                appName = resolved?.appName.orEmpty(),
+                                packageName = resolved?.packageName.orEmpty(),
+                                hasInstalledApp = resolved?.hasInstalledApp == true,
+                                fallbackUrl = fallbackUrl,
+                                autoLaunch = openMode == OpenLinksInAppsMode.ALWAYS &&
+                                    !isPrivateTab &&
+                                    resolved?.hasInstalledApp == true,
+                                tabId = tabId
+                            )
+                            mainHandler.post { onExternalAppRequest(enriched) }
+                        }
+                        return GeckoResult.fromValue(AllowOrDeny.DENY)
                     }
-                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                } else if (isWeb && openMode != OpenLinksInAppsMode.NEVER) {
+                    val intentionalClickOrRedirect = (request.hasUserGesture || request.isRedirect) && !request.isDirectNavigation
+                    val sameDomain = RufoxUrlResolver.isSameRegistrableDomain(currentSourceUrl, request.uri)
+                    if (intentionalClickOrRedirect && !sameDomain) {
+                        val resolved = RufoxAppLinkResolver.resolveForUrl(
+                            context = appContext,
+                            rawUri = request.uri,
+                            includeHttpAppLinks = true
+                        )
+                        if (resolved != null && resolved.hasInstalledApp &&
+                            !isAppLinkSuppressed(tabId, request.uri, resolved.packageName)
+                        ) {
+                            val triggerHost = currentSourceUrl.takeIf { it.isNotBlank() }
+                                ?.let { RufoxUrlResolver.extractHost(it) }
+                                .orEmpty()
+                            val appReq = ExternalAppRequest(
+                                uri = resolved.uri,
+                                scheme = resolved.scheme,
+                                sourceUrl = currentSourceUrl,
+                                triggerHost = triggerHost,
+                                fallbackUrl = null,
+                                appName = resolved.appName,
+                                packageName = resolved.packageName,
+                                isHttpAppLink = true,
+                                isUserGesture = true,
+                                autoLaunch = openMode == OpenLinksInAppsMode.ALWAYS && !isPrivateTab,
+                                tabId = tabId
+                            )
+                            mainHandler.post { onExternalAppRequest(appReq) }
+                            return GeckoResult.fromValue(AllowOrDeny.DENY)
+                        }
+                    }
                 }
                 if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_CURRENT) {
-                    val isWeb = request.uri.startsWith("http://") || request.uri.startsWith("https://")
-                    val isExt = request.uri.startsWith("moz-extension://")
                     if (isWeb || isExt) {
                         val desired = if (isExt) false else isTrackingEnabledForUrl(request.uri)
                         if (session.settings.useTrackingProtection != desired) {

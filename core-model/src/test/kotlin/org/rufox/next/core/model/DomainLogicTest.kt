@@ -740,6 +740,14 @@ class DomainLogicTest {
         val unsafeReq = RufoxUrlResolver.classifyExternalAppRequest(unsafeFallbackIntent, null, true)
         assertNull(unsafeReq?.fallbackUrl)
 
+        assertTrue(RufoxUrlResolver.isSameRegistrableDomain("https://www.youtube.com/watch?v=1", "https://m.youtube.com/watch?v=2"))
+        assertFalse(RufoxUrlResolver.isSameRegistrableDomain("https://google.com/search?q=yt", "https://m.youtube.com/watch?v=2"))
+        assertFalse(RufoxUrlResolver.isSameRegistrableDomain(null, "https://t.me/rufox"))
+        assertTrue(RufoxUrlResolver.isDeniedExternalScheme("javascript"))
+        assertTrue(RufoxUrlResolver.isDeniedExternalScheme("file"))
+        assertFalse(RufoxUrlResolver.isDeniedExternalScheme("tg"))
+        assertFalse(RufoxUrlResolver.isDeniedExternalScheme("https"))
+
         val dn = "CN=Russian Trusted Sub CA, O=Ministry of Digital Development\\, Communications and Mass Media, C=RU"
         assertEquals("Russian Trusted Sub CA", CertificateInfoParser.extractDnAttribute(dn, "CN"))
         assertTrue(CertificateInfoParser.isMinistryCaIssuer("Russian Trusted Sub CA", "Ministry of Digital Development"))

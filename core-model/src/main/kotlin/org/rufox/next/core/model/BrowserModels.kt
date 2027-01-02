@@ -17,6 +17,13 @@ enum class TabSwipeOutcome {
 }
 
 @Serializable
+enum class OpenLinksInAppsMode(val label: String) {
+    ASK("Спрашивать перед открытием"),
+    ALWAYS("Всегда"),
+    NEVER("Никогда")
+}
+
+@Serializable
 enum class StartupDestination(val label: String, val description: String) {
     LAST_TAB("Последняя вкладка", "Открывать вкладку, на которой вы остановились перед выходом"),
     HOME("Домашняя страница", "Всегда открывать домашнюю страницу, сохраняя открытые вкладки")
@@ -302,9 +309,17 @@ data class TabCertificateInfo(
 data class ExternalAppRequest(
     val uri: String,
     val scheme: String,
-    val triggerHost: String,
-    val fallbackUrl: String?,
-    val isUserGesture: Boolean
+    val sourceUrl: String = "",
+    val triggerHost: String = "",
+    val fallbackUrl: String? = null,
+    val appName: String = "",
+    val packageName: String = "",
+    val hasInstalledApp: Boolean = true,
+    val isHttpAppLink: Boolean = false,
+    val isUserGesture: Boolean = true,
+    val isManualPrompt: Boolean = false,
+    val autoLaunch: Boolean = false,
+    val tabId: String? = null
 )
 
 data class TabHistoryEntry(
@@ -450,6 +465,7 @@ data class BrowserSettings(
     val stripTrackingParams: Boolean = true,
     val blockIncognitoScreenshots: Boolean = true,
     val askExternalLinkMode: Boolean = true,
+    val openLinksInApps: OpenLinksInAppsMode = OpenLinksInAppsMode.ASK,
     val cookieAutoDelete: Boolean = false,
     val keptCookieSites: List<String> = emptyList(),
     val dns: DnsConfig = DnsConfig(),

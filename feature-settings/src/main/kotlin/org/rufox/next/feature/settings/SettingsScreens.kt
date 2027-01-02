@@ -32,6 +32,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -105,6 +106,7 @@ import org.rufox.next.core.model.DnsMode
 import org.rufox.next.core.model.DownloadDeletePolicy
 import org.rufox.next.core.model.MinistryCertConfig
 import org.rufox.next.core.model.MinistryCertPolicy
+import org.rufox.next.core.model.OpenLinksInAppsMode
 import org.rufox.next.core.model.PermissionPolicy
 import org.rufox.next.core.model.RufoxContainer
 import org.rufox.next.core.model.RufoxContainerSpec
@@ -182,7 +184,8 @@ fun SettingsHubScreen(
         SearchableSettingEntry("Разрешения сайтов", "Конфиденциальность", Icons.Rounded.Tune) { onNavigate(SettingsDestination.SITE_PERMISSIONS) },
         SearchableSettingEntry("Параметры защиты от отслеживания", "Конфиденциальность", Icons.Rounded.Security) { onNavigate(SettingsDestination.TRACKING_PROTECTION) },
         SearchableSettingEntry("Настройка DNS", "Конфиденциальность", Icons.Rounded.Dns) { onNavigate(SettingsDestination.DNS) },
-        SearchableSettingEntry("Автоочистка при выходе", "Конфиденциальность", Icons.Rounded.PowerSettingsNew) { onNavigate(SettingsDestination.EXIT_CLEAR) },
+        SearchableSettingEntry("Выход с очисткой", "Конфиденциальность", Icons.Rounded.PowerSettingsNew) { onNavigate(SettingsDestination.EXIT_CLEAR) },
+        SearchableSettingEntry("Открывать ссылки в приложениях", "Конфиденциальность", Icons.AutoMirrored.Rounded.OpenInNew) { onNavigate(SettingsDestination.PRIVACY_SECTION) },
         SearchableSettingEntry("Группы уведомлений", "Конфиденциальность", Icons.Rounded.Notifications) { onNavigate(SettingsDestination.PRIVACY_SECTION) },
         SearchableSettingEntry("Только HTTPS", "Конфиденциальность", Icons.Rounded.Security) { onNavigate(SettingsDestination.PRIVACY_SECTION) },
         SearchableSettingEntry("Режим открытия ссылок", "Конфиденциальность", Icons.Rounded.Language) { onNavigate(SettingsDestination.PRIVACY_SECTION) },
@@ -429,6 +432,8 @@ fun PrivacySectionScreen(
     onUpdateSettings: ((BrowserSettings) -> BrowserSettings) -> Unit,
     onBack: () -> Unit
 ) {
+    var showOpenInAppsDialog by remember { mutableStateOf(false) }
+
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         RufoxTopTitle(title = "Конфиденциальность")
 
@@ -441,57 +446,50 @@ fun PrivacySectionScreen(
                 RufoxSegmentedGroup {
                     RufoxSegmentedRow(
                         title = "Сертификаты Минцифры",
-                        shape = RufoxShapes.segmented(0, 6),
+                        shape = RufoxShapes.segmented(0, 7),
                         icon = Icons.Rounded.Shield,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { onNavigate(SettingsDestination.MINISTRY) }
                     )
                     RufoxSegmentedRow(
                         title = "Разрешения сайтов",
-                        shape = RufoxShapes.segmented(1, 6),
+                        shape = RufoxShapes.segmented(1, 7),
                         icon = Icons.Rounded.Tune,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { onNavigate(SettingsDestination.SITE_PERMISSIONS) }
                     )
                     RufoxSegmentedRow(
                         title = "Параметры защиты от отслеживания",
-                        shape = RufoxShapes.segmented(2, 6),
+                        shape = RufoxShapes.segmented(2, 7),
                         icon = Icons.Rounded.Security,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { onNavigate(SettingsDestination.TRACKING_PROTECTION) }
                     )
                     RufoxSegmentedRow(
                         title = "Настройка DNS",
-                        shape = RufoxShapes.segmented(3, 6),
+                        shape = RufoxShapes.segmented(3, 7),
                         icon = Icons.Rounded.Dns,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { onNavigate(SettingsDestination.DNS) }
                     )
-                    val exitSub = remember(settings.exitClear) {
-                        val ec = settings.exitClear
-                        if (!ec.enabled) {
-                            "Выкл"
-                        } else {
-                            buildList<String> {
-                                if (ec.clearOpenTabs) add("вкладки")
-                                if (ec.clearHistory) add("история")
-                                if (ec.clearCookiesAndSiteData) add("cookie")
-                                if (ec.clearCache) add("кэш")
-                                if (ec.clearDownloadsList) add("загрузки")
-                            }.joinToString(", ").ifEmpty { "Вкл" }
-                        }
-                    }
                     RufoxSegmentedRow(
-                        title = "Очистка при выходе",
-                        subtitle = exitSub,
-                        shape = RufoxShapes.segmented(4, 6),
+                        title = "Выход с очисткой",
+                        shape = RufoxShapes.segmented(4, 7),
                         icon = Icons.Rounded.PowerSettingsNew,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { onNavigate(SettingsDestination.EXIT_CLEAR) }
                     )
                     RufoxSegmentedRow(
+                        title = "Открывать ссылки в приложениях",
+                        subtitle = settings.openLinksInApps.label,
+                        shape = RufoxShapes.segmented(5, 7),
+                        icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onClick = { showOpenInAppsDialog = true }
+                    )
+                    RufoxSegmentedRow(
                         title = "Группы уведомлений",
-                        shape = RufoxShapes.segmented(5, 6),
+                        shape = RufoxShapes.segmented(6, 7),
                         icon = Icons.Rounded.Notifications,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = onOpenSystemNotifications
@@ -527,6 +525,42 @@ fun PrivacySectionScreen(
         }
 
         RufoxBottomDock(onBack = onBack, hapticsEnabled = settings.hapticsEnabled)
+    }
+
+    if (showOpenInAppsDialog) {
+        val modes = OpenLinksInAppsMode.entries
+        RufoxGlassDialog(
+            onDismissRequest = { showOpenInAppsDialog = false },
+            title = { Text("Открывать ссылки в приложениях", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                RufoxSegmentedGroup {
+                    modes.forEachIndexed { idx, mode ->
+                        val selected = settings.openLinksInApps == mode
+                        RufoxSegmentedRow(
+                            title = mode.label,
+                            shape = RufoxShapes.segmented(idx, modes.size),
+                            hapticsEnabled = settings.hapticsEnabled,
+                            trailing = {
+                                Icon(
+                                    imageVector = if (selected) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
+                                    contentDescription = null,
+                                    tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            onClick = {
+                                onUpdateSettings { it.copy(openLinksInApps = mode) }
+                                showOpenInAppsDialog = false
+                            }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                RufoxPillButton(text = "Закрыть", primary = false, hapticsEnabled = settings.hapticsEnabled) {
+                    showOpenInAppsDialog = false
+                }
+            }
+        )
     }
 }
 
@@ -2944,8 +2978,7 @@ fun ExitClearScreen(
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         RufoxTopTitle(
-            title = "Очистка при выходе",
-            subtitle = "Добавляет кнопку «Выход с очисткой» в панель управления"
+            title = "Выход с очисткой"
         )
 
         LazyColumn(
