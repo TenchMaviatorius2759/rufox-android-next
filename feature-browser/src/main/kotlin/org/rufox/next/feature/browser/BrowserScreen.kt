@@ -175,6 +175,7 @@ fun BrowserScreen(
     onLongPressAddressBar: () -> Unit = {},
     onOpenSiteInfo: () -> Unit,
     onTranslateSelection: (String) -> Unit = {},
+    onVisibleToolbarHeightChanged: (Int) -> Unit = {},
     onSwipeTab: (Int) -> TabSwipeOutcome
 ) {
     val activeContainer = remember(activeTab?.contextId, containers) {
@@ -206,12 +207,26 @@ fun BrowserScreen(
     val geckoDynamicMaxHeight = if (dynamicOverlayMode && toolbarHeightPx > 0) toolbarHeightPx else 0
     val navBottomPx = WindowInsets.navigationBars.getBottom(density)
 
+    fun emitVisibleToolbarHeight(offsetPx: Float = hiddenOffsetState.floatValue) {
+        val visibleAboveNav = when {
+            hideChrome || hideBottomToolbarForIme -> 0
+            dynamicOverlayMode -> {
+                val maxH = toolbarHeightPx.toFloat().coerceAtLeast(0f)
+                val vis = if (canCollapse) (maxH - offsetPx.coerceIn(0f, maxH)) else maxH
+                (vis - navBottomPx).roundToInt().coerceAtLeast(0)
+            }
+            else -> (toolbarHeightPx - navBottomPx).coerceAtLeast(0)
+        }
+        onVisibleToolbarHeightChanged(visibleAboveNav)
+    }
+
     fun applyToolbarOffset(rawPx: Float) {
         val maxH = if (canCollapse) toolbarHeightPx.toFloat().coerceAtLeast(0f) else 0f
         val clamped = rawPx.coerceIn(0f, maxH)
         hiddenOffsetState.floatValue = clamped
         val clip = if (canCollapse && toolbarHeightPx > 0) -clamped.roundToInt().coerceIn(0, toolbarHeightPx) else 0
         toolbarClipController.updateVerticalClipping(clip, geckoDynamicMaxHeight)
+        emitVisibleToolbarHeight(clamped)
     }
 
     fun animateToolbarTo(targetPx: Float, initialVelocityPx: Float = 0f) {
@@ -266,10 +281,12 @@ fun BrowserScreen(
         }
     }
 
-    LaunchedEffect(toolbarHeightPx, geckoDynamicMaxHeight) {
+    LaunchedEffect(toolbarHeightPx, geckoDynamicMaxHeight, hideChrome, hideBottomToolbarForIme, dynamicOverlayMode, navBottomPx) {
         toolbarClipController.updateDynamicMaxHeight(geckoDynamicMaxHeight)
         if (!isDraggingToolbar && toolbarHeightPx > 0 && hiddenOffsetState.floatValue > toolbarHeightPx.toFloat()) {
             applyToolbarOffset(toolbarHeightPx.toFloat())
+        } else {
+            emitVisibleToolbarHeight()
         }
     }
 
@@ -501,7 +518,14 @@ fun BrowserScreen(
             )
             Surface(
                 color = toolbarFallbackSurfaceColor,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onSizeChanged { size ->
+                        if (size.height > 0 && size.height != toolbarHeightPx) {
+                            toolbarHeightPx = size.height
+                            emitVisibleToolbarHeight(0f)
+                        }
+                    }
             ) {
                 renderToolbarContent()
             }

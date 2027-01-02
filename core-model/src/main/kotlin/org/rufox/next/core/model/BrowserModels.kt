@@ -273,12 +273,38 @@ data class RufoxTab(
     val contextId: String? = null,
     val groupId: String? = null,
     val isDesktopMode: Boolean = false,
+    val isPinned: Boolean = false,
     val isLoading: Boolean = false,
     val progress: Int = 0,
     val canGoBack: Boolean = false,
     val canGoForward: Boolean = false,
     val isSecure: Boolean = true,
+    val isPlayingMedia: Boolean = false,
+    val isAudioMuted: Boolean = false,
     val createdAt: Long = 0L
+)
+
+data class TabCertificateInfo(
+    val host: String,
+    val isSecure: Boolean,
+    val isException: Boolean = false,
+    val isMinistryCa: Boolean = false,
+    val subjectCn: String = "",
+    val subjectOrg: String = "",
+    val issuerCn: String = "",
+    val issuerOrg: String = "",
+    val validFromMillis: Long = 0L,
+    val validToMillis: Long = 0L,
+    val sha256Fingerprint: String = "",
+    val signatureAlgorithm: String = ""
+)
+
+data class ExternalAppRequest(
+    val uri: String,
+    val scheme: String,
+    val triggerHost: String,
+    val fallbackUrl: String?,
+    val isUserGesture: Boolean
 )
 
 data class TabHistoryEntry(
@@ -389,6 +415,16 @@ data class MinistryCertConfig(
 )
 
 @Serializable
+data class ExitClearConfig(
+    val enabled: Boolean = false,
+    val clearOpenTabs: Boolean = false,
+    val clearHistory: Boolean = false,
+    val clearCookiesAndSiteData: Boolean = false,
+    val clearCache: Boolean = true,
+    val clearDownloadsList: Boolean = false
+)
+
+@Serializable
 data class BrowserSettings(
     val settingsSchemaVersion: Int = 6,
     val themeMode: ThemeMode = ThemeMode.DARK,
@@ -419,7 +455,8 @@ data class BrowserSettings(
     val dns: DnsConfig = DnsConfig(),
     val sitePermissions: SitePermissionsConfig = SitePermissionsConfig(),
     val downloads: DownloadConfig = DownloadConfig(),
-    val ministryCert: MinistryCertConfig = MinistryCertConfig()
+    val ministryCert: MinistryCertConfig = MinistryCertConfig(),
+    val exitClear: ExitClearConfig = ExitClearConfig()
 )
 
 @Serializable

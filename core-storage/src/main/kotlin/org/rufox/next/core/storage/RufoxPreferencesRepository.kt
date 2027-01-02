@@ -470,6 +470,12 @@ class RufoxPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun clearAllDownloadsList() {
+        context.rufoxDataStore.edit { prefs ->
+            prefs[keyDownloads] = json.encodeToString(emptyList<RufoxDownloadItem>())
+        }
+    }
+
     suspend fun recordExtensionMeta(record: ExtensionMetaRecord) {
         context.rufoxDataStore.edit { prefs ->
             val current = decodeOrDefault<List<ExtensionMetaRecord>>(prefs, keyExtensionMeta, emptyList())

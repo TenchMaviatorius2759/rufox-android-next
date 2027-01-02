@@ -32,7 +32,6 @@ import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -88,23 +87,38 @@ fun RufoxFloatingToastCapsule(
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    val glass = LocalRufoxColors.current.glass
     val dismissThresholdXPx = with(density) { 68.dp.toPx() }
     val dismissThresholdYPx = with(density) { 42.dp.toPx() }
-    val swipeOffsetX = remember(contentKey) { Animatable(0f) }
-    val swipeOffsetY = remember(contentKey) { Animatable(0f) }
-    var crossedDetent by remember(contentKey) { mutableStateOf(false) }
+
+    var lastValidKey by remember { mutableStateOf<Any?>(null) }
+    if (contentKey != null) {
+        lastValidKey = contentKey
+    }
+    val swipeOffsetX = remember(lastValidKey) { Animatable(0f) }
+    val swipeOffsetY = remember(lastValidKey) { Animatable(0f) }
+    var crossedDetent by remember(lastValidKey) { mutableStateOf(false) }
+    var dismissedBySwipe by remember(lastValidKey) { mutableStateOf(false) }
+    val capsuleShape = remember { RoundedCornerShape(24.dp) }
 
     AnimatedVisibility(
         visible = visible,
         enter = slideInVertically(RufoxMotion.emphasizedSpec(320)) { it } + fadeIn(RufoxMotion.effectsSpec(240)),
-        exit = slideOutVertically(RufoxMotion.effectsSpec(220)) { it } + fadeOut(RufoxMotion.effectsSpec(180)),
+        exit = if (dismissedBySwipe) {
+            fadeOut(tween(1))
+        } else {
+            slideOutVertically(RufoxMotion.effectsSpec(220)) { it } + fadeOut(RufoxMotion.effectsSpec(180))
+        },
         modifier = modifier
     ) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-            shadowElevation = 4.dp,
-            tonalElevation = 2.dp,
+        RufoxAdaptiveGlassSurface(
+            shape = capsuleShape,
+            tintColor = glass.popoverTint,
+            specularColor = glass.specularHighlight,
+            specularAlpha = glass.specularAlpha,
+            innerGlowColor = glass.innerGlowColor,
+            innerGlowAlpha = glass.innerGlowAlpha,
+            shadowElevation = 10.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer {
@@ -112,11 +126,11 @@ fun RufoxFloatingToastCapsule(
                     val sy = swipeOffsetY.value
                     translationX = sx
                     translationY = sy
-                    val alphaX = (1f - abs(sx) / (dismissThresholdXPx * 2.1f)).coerceIn(0.22f, 1f)
-                    val alphaY = (1f - sy.coerceAtLeast(0f) / (dismissThresholdYPx * 2.1f)).coerceIn(0.22f, 1f)
-                    alpha = minOf(alphaX, alphaY)
+                    val alphaX = (1f - abs(sx) / (dismissThresholdXPx * 2.4f)).coerceIn(0f, 1f)
+                    val alphaY = (1f - sy.coerceAtLeast(0f) / (dismissThresholdYPx * 2.4f)).coerceIn(0f, 1f)
+                    alpha = if (dismissedBySwipe) 0f else minOf(alphaX, alphaY)
                 }
-                .pointerInput(contentKey, dismissThresholdXPx, dismissThresholdYPx, hapticsEnabled) {
+                .pointerInput(lastValidKey, dismissThresholdXPx, dismissThresholdYPx, hapticsEnabled) {
                     var dragAxis = 0
                     detectDragGestures(
                         onDragStart = { dragAxis = 0 },
@@ -129,14 +143,16 @@ fun RufoxFloatingToastCapsule(
                                     RufoxHaptics.confirm(view, hapticsEnabled)
                                     scope.launch {
                                         val exitTarget = if (finalX > 0f) dismissThresholdXPx * 4f else -dismissThresholdXPx * 4f
-                                        swipeOffsetX.animateTo(exitTarget, RufoxMotion.effectsSpec(200))
+                                        swipeOffsetX.animateTo(exitTarget, RufoxMotion.effectsSpec(170))
+                                        dismissedBySwipe = true
                                         onDismiss()
                                     }
                                 }
                                 dragAxis == 2 && finalY >= dismissThresholdYPx -> {
                                     RufoxHaptics.confirm(view, hapticsEnabled)
                                     scope.launch {
-                                        swipeOffsetY.animateTo(dismissThresholdYPx * 3.5f, RufoxMotion.effectsSpec(200))
+                                        swipeOffsetY.animateTo(dismissThresholdYPx * 3.5f, RufoxMotion.effectsSpec(170))
+                                        dismissedBySwipe = true
                                         onDismiss()
                                     }
                                 }

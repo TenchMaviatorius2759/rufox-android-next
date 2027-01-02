@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -53,6 +54,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Check
@@ -62,10 +65,10 @@ import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -76,6 +79,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -105,6 +109,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -121,6 +126,7 @@ import org.rufox.next.core.design.RufoxFloatingMenuOverlay
 import org.rufox.next.core.design.RufoxFloatingMenuRow
 import org.rufox.next.core.design.RufoxFloatingNotice
 import org.rufox.next.core.design.RufoxFloatingNoticeBanner
+import org.rufox.next.core.design.RufoxGlassDialog
 import org.rufox.next.core.design.RufoxGlassDialogOverlay
 import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.design.RufoxIcons
@@ -153,6 +159,7 @@ import org.rufox.next.core.model.DomainCookieGroup
 import org.rufox.next.core.model.DownloadStatus
 import org.rufox.next.core.model.ExportedGeckoPref
 import org.rufox.next.core.model.ExtensionMetaRecord
+import org.rufox.next.core.model.ExternalAppRequest
 import org.rufox.next.core.model.GeckoPrefState
 import org.rufox.next.core.model.HomeFolder
 import org.rufox.next.core.model.HomeFolderLogic
@@ -168,6 +175,7 @@ import org.rufox.next.core.model.RufoxContainer
 import org.rufox.next.core.model.RufoxContainerSpec
 import org.rufox.next.core.model.RufoxCookieItem
 import org.rufox.next.core.model.RufoxDefaults
+import org.rufox.next.core.model.RufoxDownloadItem
 import org.rufox.next.core.model.RufoxHistoryItem
 import org.rufox.next.core.model.RufoxTranslationLanguages
 import org.rufox.next.core.model.RufoxUrlResolver
@@ -210,6 +218,7 @@ import org.rufox.next.feature.settings.DataSectionScreen
 import org.rufox.next.feature.settings.DnsSettingsScreen
 import org.rufox.next.feature.settings.DownloadsScreen
 import org.rufox.next.feature.settings.DownloadsSettingsScreen
+import org.rufox.next.feature.settings.ExitClearScreen
 import org.rufox.next.feature.settings.ExtensionDetailScreen
 import org.rufox.next.feature.settings.ExtensionsScreen
 import org.rufox.next.feature.settings.HistoryScreen
@@ -271,6 +280,8 @@ fun RufoxAppRoot(
     pendingWebPrompt: WebPromptRequest?,
     pendingExtensionOptionsUrl: String?,
     pendingActivityNotice: Pair<String, Boolean>? = null,
+    pendingExternalAppRequest: ExternalAppRequest? = null,
+    pendingDownloadNotice: RufoxDownloadItem? = null,
     extensionsRevision: Int,
     popupRouteRequest: Int,
     onClearExternalUrl: () -> Unit,
@@ -282,6 +293,13 @@ fun RufoxAppRoot(
     onClearWebPrompt: () -> Unit,
     onClearExtensionOptionsUrl: () -> Unit,
     onClearActivityNotice: () -> Unit = {},
+    onClearExternalAppRequest: () -> Unit = {},
+    onClearDownloadNotice: () -> Unit = {},
+    onResolveExternalAppLabel: (ExternalAppRequest) -> String? = { null },
+    onLaunchExternalApp: (ExternalAppRequest) -> Boolean = { false },
+    onSavePageAsPdf: () -> Unit = {},
+    onPrintPage: () -> Unit = {},
+    onRunExitClear: (finishApp: Boolean) -> Unit = {},
     onOpenSystemNotifications: () -> Unit,
     onInstallMinistryRootCa: () -> Unit = {},
     onUpdateSecureScreen: (Boolean) -> Unit,
@@ -337,6 +355,7 @@ fun RufoxAppRoot(
     var floatingNotice by remember { mutableStateOf<RufoxFloatingNotice?>(null) }
     var nextNoticeId by remember { mutableLongStateOf(1L) }
     var editingBrowserBookmark by remember { mutableStateOf<RufoxBookmark?>(null) }
+    val browserToolbarVisiblePx = remember { mutableIntStateOf(0) }
 
     var cookieGroups by remember { mutableStateOf<List<DomainCookieGroup>>(emptyList()) }
     var cookiesLoading by remember { mutableStateOf(false) }
@@ -797,6 +816,33 @@ fun RufoxAppRoot(
                 durationMillis = 4200L
             )
             onClearActivityNotice()
+        }
+    }
+
+    LaunchedEffect(pendingDownloadNotice) {
+        val item = pendingDownloadNotice
+        if (item != null) {
+            when (item.status) {
+                DownloadStatus.COMPLETED -> showNotice(
+                    message = "Загружено: ${item.fileName}",
+                    tone = RufoxNoticeTone.OK,
+                    icon = Icons.Rounded.Download,
+                    actionLabel = "Открыть",
+                    durationMillis = 4500L
+                ) {
+                    if (!downloadManager.openDownload(item)) {
+                        showNotice("Не удалось открыть файл", tone = RufoxNoticeTone.WARN)
+                    }
+                }
+                DownloadStatus.FAILED -> showNotice(
+                    message = "Ошибка загрузки: ${item.fileName}",
+                    tone = RufoxNoticeTone.ERROR,
+                    icon = Icons.Rounded.Download,
+                    durationMillis = 4500L
+                )
+                else -> Unit
+            }
+            onClearDownloadNotice()
         }
     }
 
@@ -1567,6 +1613,7 @@ fun RufoxAppRoot(
                     onTranslateSelection = { selectedText ->
                         startSnippetTranslation(selectedText)
                     },
+                    onVisibleToolbarHeightChanged = { px -> browserToolbarVisiblePx.intValue = px },
                     onSwipeTab = { delta -> tabController.swipeAdjacentTab(delta) }
                 )
             }
@@ -1856,14 +1903,18 @@ fun RufoxAppRoot(
                                         tabController.closeTabs(ids)
                                     },
                                     onCloseAllTabsOnPage = { page ->
-                                        engineState.tabs.filter { t ->
-                                            when (page) {
+                                        val unpinned = engineState.tabs.filter { t ->
+                                            !t.isPinned && when (page) {
                                                 TabsPage.NORMAL -> !t.isPrivate && t.contextId == null
                                                 TabsPage.INCOGNITO -> t.isPrivate
                                                 TabsPage.CONTAINERS -> !t.isPrivate && t.contextId != null
                                             }
-                                        }.forEach { RufoxTabThumbnailCache.remove(it.id) }
-                                        tabController.closeAllTabsOnPage(page)
+                                        }
+                                        unpinned.forEach { RufoxTabThumbnailCache.remove(it.id) }
+                                        val closedAny = tabController.closeAllTabsOnPage(page)
+                                        if (!closedAny) {
+                                            showNotice("Закреплённые вкладки не закрываются массово", tone = RufoxNoticeTone.NEUTRAL, icon = Icons.Rounded.PushPin)
+                                        }
                                     },
                                     onCreateTab = { isPriv, ctxId ->
                                         pendingHomeGroupId = null
@@ -1900,6 +1951,24 @@ fun RufoxAppRoot(
                                         navigate(AppRoute.Browser)
                                     },
                                     onClearRecentlyClosedTabs = { tabController.clearRecentlyClosedTabs() },
+                                    onTogglePinTab = { tid ->
+                                        val pinned = tabController.togglePinTab(tid)
+                                        showNotice(
+                                            message = if (pinned) "Вкладка закреплена" else "Вкладка откреплена",
+                                            tone = RufoxNoticeTone.OK,
+                                            icon = Icons.Rounded.PushPin,
+                                            durationMillis = 2200L
+                                        )
+                                    },
+                                    onToggleTabMute = { tid ->
+                                        val muted = tabController.toggleTabAudioMute(tid)
+                                        showNotice(
+                                            message = if (muted) "Звук вкладки выключен" else "Звук вкладки включён",
+                                            tone = RufoxNoticeTone.NEUTRAL,
+                                            icon = if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                            durationMillis = 2000L
+                                        )
+                                    },
                                     onCopyTabUrl = { copyToClipboard(it) },
                                     onShareTabUrl = { shareText(it) }
                                 )
@@ -1988,6 +2057,13 @@ fun RufoxAppRoot(
                                         settings = stored.settings,
                                         listState = listState,
                                         onUpdateSettings = { transform -> scope.launch { repository.updateSettings(transform) } },
+                                        onBack = { navigateBack() }
+                                    )
+                                    SettingsDestination.EXIT_CLEAR -> ExitClearScreen(
+                                        settings = stored.settings,
+                                        listState = listState,
+                                        onUpdateSettings = { transform -> scope.launch { repository.updateSettings(transform) } },
+                                        onRunClearNow = { onRunExitClear(false) },
                                         onBack = { navigateBack() }
                                     )
                                     SettingsDestination.COOKIES -> {
@@ -2626,6 +2702,9 @@ fun RufoxAppRoot(
                     activeGroupMenuOpen = false
                     tabController.selectTab(tid)
                 },
+                onToggleTabMute = { tid ->
+                    tabController.toggleTabAudioMute(tid)
+                },
                 onCloseTab = { tid ->
                     RufoxTabThumbnailCache.remove(tid)
                     val closingTab = engineState.tabs.firstOrNull { it.id == tid }
@@ -2777,6 +2856,8 @@ fun RufoxAppRoot(
             activeExtensions = installedExtensions,
             activeDownloadCount = activeDownloadCount,
             activeDownloadProgress = activeDownloadProgress,
+            fontSizePercent = stored.settings.fontSizePercent,
+            exitClearEnabled = stored.settings.exitClear.enabled,
             hapticsEnabled = stored.settings.hapticsEnabled,
             onDismiss = { menuOpen = false },
             onGoBack = {
@@ -2855,6 +2936,19 @@ fun RufoxAppRoot(
                 }
                 findBarOpen = true
             },
+            onChangeFontSize = { nextPct ->
+                scope.launch {
+                    repository.updateSettings { it.copy(fontSizePercent = nextPct.coerceIn(50, 200)) }
+                }
+            },
+            onSaveAsPdf = {
+                showNotice("Сохранение PDF…", tone = RufoxNoticeTone.PROGRESS)
+                onSavePageAsPdf()
+            },
+            onPrintPage = {
+                showNotice("Подготовка к печати…", tone = RufoxNoticeTone.PROGRESS)
+                onPrintPage()
+            },
             onOpenBookmarks = { navigate(AppRoute.Settings(SettingsDestination.BOOKMARKS)) },
             onOpenHistory = { navigate(AppRoute.Settings(SettingsDestination.HISTORY)) },
             onOpenDownloads = { navigate(AppRoute.Settings(SettingsDestination.DOWNLOADS_LIST)) },
@@ -2870,7 +2964,8 @@ fun RufoxAppRoot(
                     }
                 }
             },
-            onOpenSettings = { navigate(AppRoute.Settings(SettingsDestination.HUB)) }
+            onOpenSettings = { navigate(AppRoute.Settings(SettingsDestination.HUB)) },
+            onExitBrowser = { onRunExitClear(true) }
         )
 
         val trackingLabel = when (stored.settings.trackingLevel) {
@@ -2887,6 +2982,7 @@ fun RufoxAppRoot(
         RufoxSiteInfoSheet(
             visible = siteInfoOpen && activeTab != null && !isInPipMode,
             tab = activeTab,
+            certificateInfo = engineState.activeTabCertificate,
             trackingLabel = trackingLabel,
             trackingEnabledOnSite = trackingOnSite,
             sitePermissions = stored.settings.sitePermissions,
@@ -2954,6 +3050,9 @@ fun RufoxAppRoot(
                     }
                 }
             },
+            onCopyCertificateFingerprint = { fp ->
+                copyToClipboard(fp, "Отпечаток SHA-256 скопирован")
+            },
             onOpenGlobalPermissions = { navigate(AppRoute.Settings(SettingsDestination.SITE_PERMISSIONS)) },
             onOpenGlobalMinistry = { navigate(AppRoute.Settings(SettingsDestination.MINISTRY)) }
         )
@@ -3020,13 +3119,11 @@ fun RufoxAppRoot(
 
         when (val prompt = pendingWebPrompt) {
             is WebPromptRequest.Alert -> {
-                AlertDialog(
+                RufoxGlassDialog(
                     onDismissRequest = {
                         prompt.onDismiss()
                         onClearWebPrompt()
                     },
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RufoxShapes.Dialog,
                     title = { Text(prompt.title, style = MaterialTheme.typography.titleMedium) },
                     text = {
                         if (prompt.message.isNotBlank()) {
@@ -3042,13 +3139,11 @@ fun RufoxAppRoot(
                 )
             }
             is WebPromptRequest.Confirm -> {
-                AlertDialog(
+                RufoxGlassDialog(
                     onDismissRequest = {
                         prompt.onResult(false)
                         onClearWebPrompt()
                     },
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RufoxShapes.Dialog,
                     title = { Text(prompt.title, style = MaterialTheme.typography.titleMedium) },
                     text = {
                         if (prompt.message.isNotBlank()) {
@@ -3071,13 +3166,11 @@ fun RufoxAppRoot(
             }
             is WebPromptRequest.TextInput -> {
                 var value by remember(prompt) { mutableStateOf(prompt.defaultValue) }
-                AlertDialog(
+                RufoxGlassDialog(
                     onDismissRequest = {
                         prompt.onResult(null)
                         onClearWebPrompt()
                     },
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RufoxShapes.Dialog,
                     title = { Text(prompt.title, style = MaterialTheme.typography.titleMedium) },
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3110,13 +3203,11 @@ fun RufoxAppRoot(
                 var chosenIds by remember(prompt) {
                     mutableStateOf(prompt.options.filter { it.selected }.map { it.id }.toSet())
                 }
-                AlertDialog(
+                RufoxGlassDialog(
                     onDismissRequest = {
                         prompt.onResult(null)
                         onClearWebPrompt()
                     },
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RufoxShapes.Dialog,
                     title = { Text(prompt.title, style = MaterialTheme.typography.titleMedium) },
                     text = {
                         Column(
@@ -3276,13 +3367,11 @@ fun RufoxAppRoot(
             var allowPrivate by remember(extensionPrompt.id) { mutableStateOf(false) }
             val promptDownloadUrl = extensionPrompt.downloadUrl
             val isOptionalPrompt = extensionPrompt.isOptional
-            AlertDialog(
+            RufoxGlassDialog(
                 onDismissRequest = {
                     extensionPrompt.onRespond(false, false)
                     onClearExtensionPrompt()
                 },
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = RufoxShapes.Dialog,
                 title = {
                     Text(
                         text = if (isOptionalPrompt) "Разрешения для ${extensionPrompt.name}" else "Установить ${extensionPrompt.name}?",
@@ -3346,13 +3435,11 @@ fun RufoxAppRoot(
 
         lockedCookieEnvelope?.let { envelope ->
             var pass by remember(envelope) { mutableStateOf("") }
-            AlertDialog(
+            RufoxGlassDialog(
                 onDismissRequest = {
                     lockedCookieEnvelope = null
                     lockedCookieWrongPassword = false
                 },
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = RufoxShapes.Dialog,
                 title = { Text("Пароль от файла cookie", style = MaterialTheme.typography.titleMedium) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3420,10 +3507,8 @@ fun RufoxAppRoot(
             val siteCount = remember(incomingCookies) {
                 incomingCookies.map { RufoxUrlResolver.baseDomain(it.host) }.distinct().size
             }
-            AlertDialog(
+            RufoxGlassDialog(
                 onDismissRequest = { pendingCookieImportList = null },
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = RufoxShapes.Dialog,
                 title = { Text("Импорт cookie", style = MaterialTheme.typography.titleMedium) },
                 text = {
                     Text(
@@ -3449,10 +3534,8 @@ fun RufoxAppRoot(
         }
 
         containerPickerUrl?.let { targetUrl ->
-            AlertDialog(
+            RufoxGlassDialog(
                 onDismissRequest = { containerPickerUrl = null },
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = RufoxShapes.Dialog,
                 title = { Text("Открыть в контейнере", style = MaterialTheme.typography.titleMedium) },
                 text = {
                     RufoxSegmentedGroup {
@@ -3481,13 +3564,11 @@ fun RufoxAppRoot(
         if (needsImportPassword && pendingRawImportJson != null) {
             var pass by remember { mutableStateOf("") }
             var passErr by remember { mutableStateOf<String?>(null) }
-            AlertDialog(
+            RufoxGlassDialog(
                 onDismissRequest = {
                     needsImportPassword = false
                     pendingRawImportJson = null
                 },
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = RufoxShapes.Dialog,
                 title = { Text("Пароль от резервной копии", style = MaterialTheme.typography.titleMedium) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3789,13 +3870,14 @@ fun RufoxAppRoot(
             currentRoute !is AppRoute.Settings &&
             !hasUndoBlockingOverlay
         val showFloatingNotice = floatingNotice != null && !engineState.isInFullscreen && !isInPipMode
+        val trackBrowserToolbar = currentRoute == AppRoute.Browser && !activeGroupMenuOpen && editingBrowserBookmark == null
         val floatingBottomPadding = when {
             editingBrowserBookmark != null -> 76.dp
             currentRoute is AppRoute.Settings -> 78.dp
             activeGroupMenuOpen -> 22.dp
             currentRoute == AppRoute.Tabs -> 148.dp
             currentRoute == AppRoute.Home -> 80.dp
-            currentRoute == AppRoute.Browser -> if (engineState.activeTabGroup != null) 110.dp else 72.dp
+            trackBrowserToolbar -> 12.dp
             else -> 80.dp
         }
         Box(modifier = Modifier.fillMaxSize()) {
@@ -3804,6 +3886,9 @@ fun RufoxAppRoot(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                    .offset {
+                        IntOffset(0, if (trackBrowserToolbar) -browserToolbarVisiblePx.intValue else 0)
+                    }
                     .padding(start = 16.dp, end = 16.dp, bottom = floatingBottomPadding),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -3824,12 +3909,99 @@ fun RufoxAppRoot(
             }
         }
 
+        val extAppReq = pendingExternalAppRequest
+        if (extAppReq != null && !isInPipMode) {
+            val resolvedAppLabel = remember(extAppReq.uri) { onResolveExternalAppLabel(extAppReq) }
+            val fallbackUrl = extAppReq.fallbackUrl
+            RufoxGlassDialog(
+                onDismissRequest = onClearExternalAppRequest,
+                title = {
+                    Text(
+                        text = if (resolvedAppLabel != null) "Открыть в «$resolvedAppLabel»?" else "Открыть во внешнем приложении?",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = buildString {
+                                if (extAppReq.triggerHost.isNotBlank()) {
+                                    append("Сайт ${extAppReq.triggerHost} запрашивает переход по схеме ${extAppReq.scheme}://.")
+                                } else {
+                                    append("Запрос перехода по схеме ${extAppReq.scheme}://.")
+                                }
+                                if (effectivePrivate) {
+                                    append(" Внешнее приложение работает вне режима Инкогнито.")
+                                }
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = extAppReq.uri,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                },
+                dismissButton = {
+                    RufoxPillButton(text = "Отмена", primary = false, hapticsEnabled = stored.settings.hapticsEnabled) {
+                        onClearExternalAppRequest()
+                    }
+                },
+                confirmButton = {
+                    if (resolvedAppLabel == null && fallbackUrl != null) {
+                        RufoxPillButton(text = "Открыть на сайте", hapticsEnabled = stored.settings.hapticsEnabled) {
+                            onClearExternalAppRequest()
+                            val tab = activeTab
+                            if (tab != null) {
+                                tabController.loadInActiveOrNew(
+                                    rawInput = fallbackUrl,
+                                    engine = activeEngine,
+                                    isPrivate = tab.isPrivate,
+                                    contextId = tab.contextId,
+                                    desktopMode = tab.isDesktopMode
+                                )
+                            } else {
+                                openUrlInContext(fallbackUrl, effectivePrivate, homeContainerId)
+                            }
+                        }
+                    } else {
+                        RufoxPillButton(text = "Открыть", hapticsEnabled = stored.settings.hapticsEnabled) {
+                            val reqCopy = extAppReq
+                            onClearExternalAppRequest()
+                            val launched = onLaunchExternalApp(reqCopy)
+                            if (!launched) {
+                                val fb = reqCopy.fallbackUrl
+                                if (fb != null) {
+                                    val tab = activeTab
+                                    if (tab != null) {
+                                        tabController.loadInActiveOrNew(
+                                            rawInput = fb,
+                                            engine = activeEngine,
+                                            isPrivate = tab.isPrivate,
+                                            contextId = tab.contextId,
+                                            desktopMode = tab.isDesktopMode
+                                        )
+                                    } else {
+                                        openUrlInContext(fb, effectivePrivate, homeContainerId)
+                                    }
+                                } else {
+                                    showNotice("Нет приложения для открытия (${reqCopy.scheme}://)", tone = RufoxNoticeTone.WARN)
+                                }
+                            }
+                        }
+                    }
+                }
+            )
+        }
+
         if (!pendingExternalUrl.isNullOrBlank() && stored.settings.askExternalLinkMode) {
             var urlExpanded by remember { mutableStateOf(false) }
-            AlertDialog(
+            RufoxGlassDialog(
                 onDismissRequest = onClearExternalUrl,
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = RufoxShapes.Dialog,
                 title = { Text("Открыть ссылку в", style = MaterialTheme.typography.titleMedium) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

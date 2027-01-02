@@ -43,7 +43,6 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -82,6 +81,7 @@ import org.rufox.next.core.design.RufoxBottomDock
 import org.rufox.next.core.design.RufoxCircleButton
 import org.rufox.next.core.design.RufoxExpandableSearchBar
 import org.rufox.next.core.design.RufoxFaviconIcon
+import org.rufox.next.core.design.RufoxGlassDialog
 import org.rufox.next.core.design.RufoxGlassDialogOverlay
 import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.design.RufoxIcons
@@ -916,10 +916,8 @@ fun BookmarksScreen(
     }
 
     if (showSortDialog) {
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { showSortDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text("Сортировка закладок", style = MaterialTheme.typography.titleMedium) },
             text = {
                 RufoxSegmentedGroup {
@@ -950,10 +948,8 @@ fun BookmarksScreen(
     }
 
     if (showTransferDialog) {
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { showTransferDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text("Импорт и экспорт закладок", style = MaterialTheme.typography.titleMedium) },
             text = {
                 RufoxSegmentedGroup {
@@ -1021,10 +1017,8 @@ fun BookmarksScreen(
             }
             else -> "Выбранные закладки ($nestedBookmarksCount) будут удалены без возможности восстановления."
         }
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { pendingDelete = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text(titleText, style = MaterialTheme.typography.titleMedium) },
             text = {
                 Text(

@@ -623,5 +623,87 @@ class DomainLogicTest {
         assertTrue(BookmarkFolderLogic.isDescendantOrSame(folders, "f-bar", "f-bar"))
         assertFalse(BookmarkFolderLogic.isDescendantOrSame(folders, "f-other", "f-bar"))
         assertEquals("Панель закладок / Mobile", BookmarkFolderLogic.folderBreadcrumb(folders, "f-mob"))
+        assertEquals(listOf("f-bar", "f-mob"), BookmarkFolderLogic.folderPath(folders, "f-mob").map { it.id })
+    }
+
+    @Test
+    fun gridDragSlotLogicDeduplicatesAdjacentGapAndSuppressesNoOp() {
+        val rightOfZero = GridDragSlotLogic.resolveCanonicalDrop(
+            fromIndex = 2,
+            targetIndex = 0,
+            pointerAfterCenter = true,
+            itemCount = 4,
+            columns = 2
+        )
+        val leftOfOne = GridDragSlotLogic.resolveCanonicalDrop(
+            fromIndex = 2,
+            targetIndex = 1,
+            pointerAfterCenter = false,
+            itemCount = 4,
+            columns = 2
+        )
+        assertNotNull(rightOfZero)
+        assertEquals(rightOfZero, leftOfOne)
+        assertEquals(0, leftOfOne?.targetIndex)
+        assertEquals(true, leftOfOne?.insertAfter)
+        assertEquals(1, leftOfOne?.canonicalGap)
+
+        val noOpRightOfOne = GridDragSlotLogic.resolveCanonicalDrop(
+            fromIndex = 2,
+            targetIndex = 1,
+            pointerAfterCenter = true,
+            itemCount = 4,
+            columns = 2
+        )
+        assertNull(noOpRightOfOne)
+
+        val swapZeroWithOne = GridDragSlotLogic.resolveCanonicalDrop(
+            fromIndex = 0,
+            targetIndex = 1,
+            pointerAfterCenter = false,
+            itemCount = 4,
+            columns = 2
+        )
+        assertEquals(1, swapZeroWithOne?.targetIndex)
+        assertEquals(true, swapZeroWithOne?.insertAfter)
+
+        val homeDedup = GridDragSlotLogic.resolveCanonicalDrop(
+            fromIndex = 0,
+            targetIndex = 2,
+            pointerAfterCenter = false,
+            itemCount = 6,
+            columns = 4
+        )
+        assertEquals(1, homeDedup?.targetIndex)
+        assertEquals(true, homeDedup?.insertAfter)
+        assertEquals(2, homeDedup?.canonicalGap)
+    }
+
+    @Test
+    fun externalAppSchemeClassificationAndCertificateParsingWork() {
+        assertNull(RufoxUrlResolver.classifyExternalAppRequest("https://github.com", null, true))
+        assertNull(RufoxUrlResolver.classifyExternalAppRequest("javascript:alert(1)", null, true))
+        assertNull(RufoxUrlResolver.classifyExternalAppRequest("file:///etc/hosts", null, true))
+        assertNull(RufoxUrlResolver.classifyExternalAppRequest("data:text/html,hi", null, true))
+
+        val tg = RufoxUrlResolver.classifyExternalAppRequest("tg://resolve?domain=rufox", "https://t.me/rufox", true)
+        assertNotNull(tg)
+        assertEquals("tg", tg?.scheme)
+        assertEquals("t.me", tg?.triggerHost)
+
+        val intentUri = "intent://pay#Intent;scheme=bank100000000111;package=ru.sberbankmobile;S.browser_fallback_url=https%3A%2F%2Fsberbank.ru%2Fpay;end"
+        val intentReq = RufoxUrlResolver.classifyExternalAppRequest(intentUri, "https://shop.ru", true)
+        assertNotNull(intentReq)
+        assertEquals("intent", intentReq?.scheme)
+        assertEquals("https://sberbank.ru/pay", intentReq?.fallbackUrl)
+
+        val unsafeFallbackIntent = "intent://x#Intent;S.browser_fallback_url=javascript%3Aalert(1);end"
+        val unsafeReq = RufoxUrlResolver.classifyExternalAppRequest(unsafeFallbackIntent, null, true)
+        assertNull(unsafeReq?.fallbackUrl)
+
+        val dn = "CN=Russian Trusted Sub CA, O=Ministry of Digital Development\\, Communications and Mass Media, C=RU"
+        assertEquals("Russian Trusted Sub CA", CertificateInfoParser.extractDnAttribute(dn, "CN"))
+        assertTrue(CertificateInfoParser.isMinistryCaIssuer("Russian Trusted Sub CA", "Ministry of Digital Development"))
+        assertFalse(CertificateInfoParser.isMinistryCaIssuer("Let's Encrypt E5", "Let's Encrypt"))
     }
 }

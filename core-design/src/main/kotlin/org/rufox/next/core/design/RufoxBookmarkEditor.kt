@@ -11,6 +11,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,7 +33,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,6 +61,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -101,10 +103,10 @@ fun RufoxBookmarkEditorOverlay(
     val startFolderId = editingBookmark?.folderId ?: initialFolderId
 
     var titleField by remember(editorKey) {
-        mutableStateOf(TextFieldValue(startTitle, TextRange(0, startTitle.length)))
+        mutableStateOf(TextFieldValue(startTitle, TextRange(startTitle.length)))
     }
     var urlField by remember(editorKey) {
-        mutableStateOf(TextFieldValue(startUrl, TextRange(0, startUrl.length)))
+        mutableStateOf(TextFieldValue(startUrl, TextRange(startUrl.length)))
     }
     var selectedFolderId by remember(editorKey) { mutableStateOf(startFolderId) }
     var folderPickerOpen by remember(editorKey) { mutableStateOf(false) }
@@ -228,7 +230,7 @@ fun RufoxBookmarkEditorOverlay(
                             Icon(
                                 imageVector = Icons.Rounded.DeleteOutline,
                                 contentDescription = "Удалить закладку",
-                                tint = colors.onSurface,
+                                tint = ext.danger,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -240,91 +242,90 @@ fun RufoxBookmarkEditorOverlay(
                         .weight(1f)
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    OutlinedTextField(
-                        value = titleField,
-                        onValueChange = { titleField = it },
-                        label = { Text("Название") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    RufoxSegmentedGroup {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RufoxShapes.segmented(0, 2))
+                                .background(colors.surfaceContainer)
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = titleField,
+                                onValueChange = { titleField = it },
+                                label = { Text("Название") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RufoxShapes.segmented(1, 2))
+                                .background(colors.surfaceContainer)
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = urlField,
+                                onValueChange = { urlField = it },
+                                label = { Text("URL") },
+                                singleLine = true,
+                                isError = showUrlError,
+                                supportingText = if (showUrlError) {
+                                    { Text("Укажите корректный адрес (http:// или https://)") }
+                                } else {
+                                    null
+                                },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
 
-                    OutlinedTextField(
-                        value = urlField,
-                        onValueChange = { urlField = it },
-                        label = { Text("URL") },
-                        singleLine = true,
-                        isError = showUrlError,
-                        supportingText = if (showUrlError) {
-                            { Text("Укажите корректный адрес (http:// или https://)") }
-                        } else {
-                            null
-                        },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "Папка",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 2.dp, top = 4.dp)
-                        )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        RufoxSectionLabel(text = "Папка", muted = true)
                         val folderObj = normalizedSelectedFolderId?.let { id -> folders.firstOrNull { it.id == id } }
                         val folderLabel = folderObj?.name ?: "Закладки"
+                        val folderSub = remember(folders, folderObj?.parentId) {
+                            val pid = folderObj?.parentId
+                            if (pid != null) BookmarkFolderLogic.folderBreadcrumb(folders, pid) else null
+                        }
                         val folderCount = remember(folders, bookmarks, folderObj?.id) {
                             BookmarkFolderLogic.countBookmarksInSubtree(folders, bookmarks, folderObj?.id)
                         }
-                        val folderRowInt = remember { MutableInteractionSource() }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .rufoxPressScale(folderRowInt, pressedScale = 0.985f)
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable(interactionSource = folderRowInt, indication = null) {
-                                    RufoxHaptics.tap(view, hapticsEnabled)
-                                    folderPickerOpen = true
+                        RufoxSegmentedGroup {
+                            RufoxSegmentedRow(
+                                title = folderLabel,
+                                subtitle = folderSub,
+                                shape = RufoxShapes.Card,
+                                icon = Icons.Rounded.Folder,
+                                iconTint = colors.primary,
+                                iconBackground = ext.primarySoft,
+                                hapticsEnabled = hapticsEnabled,
+                                onClick = { folderPickerOpen = true },
+                                trailing = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = "$folderCount",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.onSurfaceVariant
+                                        )
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                            contentDescription = null,
+                                            tint = colors.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                 }
-                                .defaultMinSize(minHeight = 60.dp)
-                                .padding(horizontal = 4.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .background(ext.primarySoft),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Folder,
-                                    contentDescription = null,
-                                    tint = colors.primary,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                            Text(
-                                text = "$folderLabel ($folderCount)",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = colors.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = colors.onSurfaceVariant,
-                                modifier = Modifier.size(22.dp)
                             )
                         }
                     }
@@ -401,6 +402,9 @@ fun RufoxBookmarkFolderPickerOverlay(
     val browsingFolder = browsingFolderId?.let { foldersById[it] }
     if (browsingFolderId != null && browsingFolder == null) {
         browsingFolderId = null
+    }
+    val breadcrumbPath = remember(folders, browsingFolderId) {
+        BookmarkFolderLogic.folderPath(folders, browsingFolderId)
     }
 
     val canMoveHere = browsingFolderId != normalizedInitial &&
@@ -494,6 +498,52 @@ fun RufoxBookmarkFolderPickerOverlay(
                     }
                 }
 
+                val crumbScroll = rememberScrollState()
+                LaunchedEffect(breadcrumbPath.size, browsingFolderId) {
+                    crumbScroll.animateScrollTo(crumbScroll.maxValue)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(crumbScroll)
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val rootActive = browsingFolderId == null
+                    BookmarkPathCrumb(
+                        label = "Закладки",
+                        active = rootActive,
+                        hapticsEnabled = hapticsEnabled,
+                        onClick = {
+                            if (!rootActive) {
+                                navForward = false
+                                browsingFolderId = null
+                            }
+                        }
+                    )
+                    breadcrumbPath.forEachIndexed { idx, crumb ->
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = colors.onSurfaceVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        val isLast = idx == breadcrumbPath.lastIndex
+                        BookmarkPathCrumb(
+                            label = crumb.name,
+                            active = isLast,
+                            hapticsEnabled = hapticsEnabled,
+                            onClick = {
+                                if (!isLast) {
+                                    navForward = false
+                                    browsingFolderId = crumb.id
+                                }
+                            }
+                        )
+                    }
+                }
+
                 AnimatedContent(
                     targetState = browsingFolderId,
                     transitionSpec = { RufoxMotion.sharedAxisX(forward = navForward) },
@@ -503,9 +553,18 @@ fun RufoxBookmarkFolderPickerOverlay(
                     val childList = remember(folders, levelFolderId, excludedFolderIds) {
                         BookmarkFolderLogic.childFolders(folders, levelFolderId, excludedFolderIds)
                     }
+                    val levelBookmarks = remember(bookmarks, levelFolderId, validIds) {
+                        bookmarks.filter { bm ->
+                            if (levelFolderId == null) {
+                                bm.folderId == null || bm.folderId !in validIds
+                            } else {
+                                bm.folderId == levelFolderId
+                            }
+                        }.sortedWith(compareBy<RufoxBookmark> { it.position }.thenBy { it.createdAt })
+                    }
                     val isRootLevel = levelFolderId == null
 
-                    if (childList.isEmpty()) {
+                    if (childList.isEmpty() && levelBookmarks.isEmpty()) {
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -529,14 +588,14 @@ fun RufoxBookmarkFolderPickerOverlay(
                             }
                             Spacer(Modifier.height(12.dp))
                             Text(
-                                text = if (isRootLevel) "Папок пока нет" else "Нет вложенных папок",
+                                text = if (isRootLevel) "Папок пока нет" else "Папка пуста",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = colors.onSurface,
                                 textAlign = TextAlign.Center
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "Нажмите «Переместить сюда» или создайте новую папку кнопкой сверху",
+                                text = "Нажмите «Переместить сюда» или создайте новую папку сверху",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant,
                                 textAlign = TextAlign.Center
@@ -546,55 +605,74 @@ fun RufoxBookmarkFolderPickerOverlay(
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            items(items = childList, key = { it.id }) { folder ->
-                                val itemCount = remember(folders, bookmarks, folder.id) {
-                                    BookmarkFolderLogic.countBookmarksInSubtree(folders, bookmarks, folder.id)
-                                }
-                                val rowInt = remember { MutableInteractionSource() }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .rufoxPressScale(rowInt, pressedScale = 0.985f)
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .clickable(interactionSource = rowInt, indication = null) {
-                                            RufoxHaptics.tap(view, hapticsEnabled)
+                            if (childList.isNotEmpty()) {
+                                itemsIndexed(items = childList, key = { _, f -> "folder:${f.id}" }) { idx, folder ->
+                                    val itemCount = remember(folders, bookmarks, folder.id) {
+                                        BookmarkFolderLogic.countBookmarksInSubtree(folders, bookmarks, folder.id)
+                                    }
+                                    RufoxSegmentedRow(
+                                        title = folder.name,
+                                        shape = RufoxShapes.segmented(idx, childList.size),
+                                        icon = Icons.Rounded.Folder,
+                                        iconTint = if (isRootLevel) colors.primary else colors.onSurfaceVariant,
+                                        iconBackground = if (isRootLevel) ext.primarySoft else colors.surfaceContainerHigh,
+                                        hapticsEnabled = hapticsEnabled,
+                                        onClick = {
                                             navForward = true
                                             browsingFolderId = folder.id
+                                        },
+                                        trailing = {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Text(
+                                                    text = "$itemCount",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = colors.onSurfaceVariant
+                                                )
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                                    contentDescription = null,
+                                                    tint = colors.onSurfaceVariant,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
                                         }
-                                        .defaultMinSize(minHeight = 64.dp)
-                                        .padding(horizontal = 4.dp, vertical = 8.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(44.dp)
-                                            .clip(CircleShape)
-                                            .background(if (isRootLevel) ext.primarySoft else colors.surfaceContainerHigh),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Folder,
-                                            contentDescription = null,
-                                            tint = if (isRootLevel) colors.primary else colors.onSurfaceVariant,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                    }
-                                    Text(
-                                        text = "${folder.name} ($itemCount)",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = colors.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
                                     )
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                        contentDescription = null,
-                                        tint = colors.onSurfaceVariant,
-                                        modifier = Modifier.size(22.dp)
+                                }
+                            }
+
+                            if (levelBookmarks.isNotEmpty()) {
+                                item(key = "bm_preview_header") {
+                                    RufoxSectionLabel(
+                                        text = "Закладки в папке (${levelBookmarks.size})",
+                                        muted = true
+                                    )
+                                }
+                                itemsIndexed(items = levelBookmarks, key = { _, b -> "bm:${b.id}" }) { idx, bm ->
+                                    val host = remember(bm.url) {
+                                        RufoxUrlResolver.extractHost(bm.url).ifEmpty { bm.url }
+                                    }
+                                    RufoxSegmentedRow(
+                                        title = bm.title.ifBlank { host },
+                                        subtitle = host,
+                                        shape = RufoxShapes.segmented(idx, levelBookmarks.size),
+                                        leadingContent = {
+                                            RufoxFaviconIcon(
+                                                url = bm.url,
+                                                fallbackText = bm.title.take(2),
+                                                fallbackColor = colors.surfaceContainerHigh,
+                                                size = 32.dp,
+                                                cornerRadius = 10.dp
+                                            )
+                                        },
+                                        iconBackground = Color.Transparent,
+                                        hapticsEnabled = false,
+                                        onClick = null,
+                                        modifier = Modifier.graphicsLayer { alpha = 0.46f }
                                     )
                                 }
                             }
@@ -672,6 +750,44 @@ fun RufoxBookmarkFolderPickerOverlay(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun BookmarkPathCrumb(
+    label: String,
+    active: Boolean,
+    hapticsEnabled: Boolean,
+    onClick: () -> Unit
+) {
+    val view = LocalView.current
+    val ext = LocalRufoxColors.current
+    val colors = MaterialTheme.colorScheme
+    val interactionSource = remember { MutableInteractionSource() }
+    Box(
+        modifier = Modifier
+            .height(32.dp)
+            .then(if (!active) Modifier.rufoxPressScale(interactionSource, pressedScale = 0.94f) else Modifier)
+            .clip(CircleShape)
+            .background(if (active) ext.primarySoft else colors.surfaceContainer)
+            .clickable(interactionSource = interactionSource, indication = null) {
+                if (!active) {
+                    RufoxHaptics.tap(view, hapticsEnabled)
+                    onClick()
+                }
+            }
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+            ),
+            color = if (active) colors.primary else colors.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

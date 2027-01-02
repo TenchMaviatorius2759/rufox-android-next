@@ -23,9 +23,11 @@ import org.mozilla.geckoview.WebRequestError
 import org.mozilla.geckoview.WebResponse
 import org.rufox.next.core.model.AutoplayPolicy
 import org.rufox.next.core.model.BrowserSettings
+import org.rufox.next.core.model.CertificateInfoParser
 import org.rufox.next.core.model.ClosedTabQueueLogic
 import org.rufox.next.core.model.ClosedTabSnapshot
 import org.rufox.next.core.model.ContextMenuData
+import org.rufox.next.core.model.ExternalAppRequest
 import org.rufox.next.core.model.MediaPlaybackState
 import org.rufox.next.core.model.MinistryCertPolicy
 import org.rufox.next.core.model.PermissionPolicy
@@ -39,6 +41,7 @@ import org.rufox.next.core.model.RufoxUrlResolver
 import org.rufox.next.core.model.SearchEngineConfig
 import org.rufox.next.core.model.SitePermissionsConfig
 import org.rufox.next.core.model.SnippetTranslationState
+import org.rufox.next.core.model.TabCertificateInfo
 import org.rufox.next.core.model.TabHistoryEntry
 import org.rufox.next.core.model.TabHistoryNavigationLogic
 import org.rufox.next.core.model.TabPartitionLogic
@@ -56,6 +59,7 @@ import org.rufox.next.core.model.WebChoiceOption
 import org.rufox.next.core.model.WebPromptRequest
 import java.io.InputStream
 import java.math.BigInteger
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 
@@ -75,6 +79,7 @@ data class BrowserEngineState(
     val activeTabId: String? = null,
     val fullscreenTabId: String? = null,
     val tabHistory: Map<String, List<TabHistoryEntry>> = emptyMap(),
+    val certificatesByTabId: Map<String, TabCertificateInfo> = emptyMap(),
     val awaitingFirstPaintTabIds: Set<String> = emptySet(),
     val undoActionsQueue: List<UndoTabAction> = emptyList(),
     val recentlyClosedTabs: List<ClosedTabSnapshot> = emptyList(),
@@ -84,6 +89,8 @@ data class BrowserEngineState(
         get() = undoActionsQueue.lastOrNull()
     val activeTab: RufoxTab?
         get() = tabs.firstOrNull { it.id == activeTabId }
+    val activeTabCertificate: TabCertificateInfo?
+        get() = activeTabId?.let { certificatesByTabId[it] }
 
     val activeTabGroup: RufoxTabGroup?
         get() = TabPartitionLogic.groupForTab(activeTab, groups)
@@ -135,6 +142,7 @@ class RufoxTabController(
     private val onHistoryVisit: (url: String, title: String, contextId: String?) -> Unit,
     private val onContextMenu: (ContextMenuData) -> Unit,
     private val onExternalDownload: (PendingDownloadRequest) -> Unit,
+    private val onExternalAppRequest: (ExternalAppRequest) -> Unit = {},
     private val onWebPrompt: (WebPromptRequest) -> Unit = {},
     private val onMediaPlaybackChanged: (MediaPlaybackState) -> Unit = {},
     private val onActiveScrollChanged: (scrollY: Int) -> Unit = {},
@@ -159,6 +167,7 @@ class RufoxTabController(
     val activeScrollY: StateFlow<Int> = _activeScrollY.asStateFlow()
     private var restored = false
     private var activeMediaSession: MediaSession? = null
+    private val tabMediaSessions = HashMap<String, MediaSession>()
     private var currentMediaState: MediaPlaybackState = MediaPlaybackState()
     @Volatile
     private var currentMediaArtwork: Bitmap? = null
@@ -494,7 +503,9 @@ class RufoxTabController(
         if (restored) return
         restored = true
         if (saved.tabs.isEmpty() || _state.value.tabs.isNotEmpty()) return
-        val safeTabs = saved.tabs.filter { it.url != "about:blank" && RufoxUrlResolver.isSafeNavigableUrl(it.url) }
+        val safeTabs = saved.tabs
+            .filter { it.url != "about:blank" && RufoxUrlResolver.isSafeNavigableUrl(it.url) }
+            .map { it.copy(isPlayingMedia = false, isAudioMuted = false, isLoading = false, progress = 0) }
         if (safeTabs.isEmpty()) return
         val prunedGroups = TabPartitionLogic.pruneEmptyGroups(safeTabs, saved.groups)
         val activeId = saved.activeTabId?.takeIf { id -> safeTabs.any { it.id == id } } ?: safeTabs.lastOrNull()?.id
@@ -1060,6 +1071,7 @@ class RufoxTabController(
             session.mediaSessionDelegate = null
             runCatching { session.close() }
         }
+        tabMediaSessions.remove(tabId)
         committedUrls.remove(tabId)
         recentActiveTabIds.remove(tabId)
         paintCurtainRunnables.remove(tabId)?.let { mainHandler.removeCallbacks(it) }
@@ -1067,6 +1079,85 @@ class RufoxTabController(
             pipKeepActiveTabId = null
         }
         RufoxWebExtensionManager.detachSession(tabId)
+    }
+
+    fun togglePinTab(tabId: String): Boolean {
+        var nextPinned = false
+        var changed = false
+        _state.update { cur ->
+            val target = cur.tabs.firstOrNull { it.id == tabId } ?: return@update cur
+            nextPinned = !target.isPinned
+            changed = true
+            val updatedTab = target.copy(
+                isPinned = nextPinned,
+                groupId = if (nextPinned) null else target.groupId
+            )
+            val withoutTarget = cur.tabs.filterNot { it.id == tabId }
+            val nextTabs = if (nextPinned) {
+                val lastPinnedIdx = withoutTarget.indexOfLast {
+                    it.isPinned && it.isPrivate == target.isPrivate && it.contextId == target.contextId
+                }
+                val list = ArrayList<RufoxTab>(cur.tabs.size)
+                list.addAll(withoutTarget)
+                if (lastPinnedIdx >= 0) list.add(lastPinnedIdx + 1, updatedTab) else list.add(0, updatedTab)
+                list
+            } else {
+                val lastPinnedIdx = withoutTarget.indexOfLast {
+                    it.isPinned && it.isPrivate == target.isPrivate && it.contextId == target.contextId
+                }
+                val list = ArrayList<RufoxTab>(cur.tabs.size)
+                list.addAll(withoutTarget)
+                list.add((lastPinnedIdx + 1).coerceAtMost(list.size), updatedTab)
+                list
+            }
+            cur.copy(
+                tabs = nextTabs,
+                groups = TabPartitionLogic.pruneEmptyGroups(nextTabs, cur.groups)
+            )
+        }
+        if (changed) persistCurrent()
+        return nextPinned
+    }
+
+    fun toggleTabAudioMute(tabId: String): Boolean {
+        val tab = _state.value.tabs.firstOrNull { it.id == tabId } ?: return false
+        val nextMuted = !tab.isAudioMuted
+        runCatching { tabMediaSessions[tabId]?.muteAudio(nextMuted) }
+        updateTab(tabId) { it.copy(isAudioMuted = nextMuted) }
+        return nextMuted
+    }
+
+    fun reloadActiveTab() {
+        val activeId = _state.value.activeTabId ?: return
+        val session = sessions[activeId] ?: return
+        if (session.isOpen) {
+            runCatching { session.reload() }
+        }
+    }
+
+    fun saveActivePageAsPdf(onResult: (InputStream?) -> Unit) {
+        val activeId = _state.value.activeTabId
+        val session = activeId?.let { sessions[it] }
+        if (session == null || !session.isOpen) {
+            onResult(null)
+            return
+        }
+        runCatching {
+            session.saveAsPdf().accept(
+                { stream -> onResult(stream) },
+                { onResult(null) }
+            )
+        }.onFailure {
+            onResult(null)
+        }
+    }
+
+    fun closeAllTabsForExit() {
+        val allIds = _state.value.tabs.map { it.id }.toSet()
+        stopMediaIfInTabs(allIds)
+        allIds.forEach { closeSessionForTab(it) }
+        _state.value = BrowserEngineState()
+        onPersistSession(PersistedSessionState())
     }
 
     fun closeTab(tabId: String): Boolean {
@@ -1424,7 +1515,7 @@ class RufoxTabController(
     fun closeAllTabsOnPage(page: TabsPage): Boolean {
         val cur = _state.value
         val matching = cur.tabs.filter { tab ->
-            when (page) {
+            !tab.isPinned && when (page) {
                 TabsPage.NORMAL -> !tab.isPrivate && tab.contextId == null
                 TabsPage.INCOGNITO -> tab.isPrivate
                 TabsPage.CONTAINERS -> !tab.isPrivate && tab.contextId != null
@@ -1458,6 +1549,7 @@ class RufoxTabController(
             activeTabId = nextActive,
             fullscreenTabId = if (cur.fullscreenTabId in removeIds) null else cur.fullscreenTabId,
             tabHistory = cur.tabHistory - removeIds,
+            certificatesByTabId = cur.certificatesByTabId - removeIds,
             recentlyClosedTabs = nextRecent
         )
         updateSessionActivity(nextActive)
@@ -2354,6 +2446,7 @@ class RufoxTabController(
         session.mediaSessionDelegate = object : MediaSession.Delegate {
             override fun onActivated(session: GeckoSession, mediaSession: MediaSession) {
                 if (sessions[tabId] !== session) return
+                tabMediaSessions[tabId] = mediaSession
                 val switchedTab = currentMediaState.tabId != tabId
                 activeMediaSession = mediaSession
                 if (switchedTab) {
@@ -2361,6 +2454,10 @@ class RufoxTabController(
                     currentMediaArtwork = null
                 }
                 val currentTab = _state.value.tabs.firstOrNull { it.id == tabId }
+                if (currentTab?.isAudioMuted == true) {
+                    runCatching { mediaSession.muteAudio(true) }
+                }
+                updateTab(tabId) { it.copy(isPlayingMedia = true) }
                 val tabTitle = currentTab?.title ?: "Медиа"
                 val host = currentTab?.let { RufoxUrlResolver.extractHost(it.url) }.orEmpty()
                 currentMediaState = MediaPlaybackState(
@@ -2375,6 +2472,10 @@ class RufoxTabController(
 
             override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) {
                 if (sessions[tabId] !== session) return
+                if (tabMediaSessions[tabId] === mediaSession) {
+                    tabMediaSessions.remove(tabId)
+                }
+                updateTab(tabId) { it.copy(isPlayingMedia = false) }
                 if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
                     clearActiveMediaState()
                 }
@@ -2465,13 +2566,20 @@ class RufoxTabController(
 
             override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
                 if (sessions[tabId] !== session) return
+                tabMediaSessions[tabId] = mediaSession
                 activeMediaSession = mediaSession
+                val currentTab = _state.value.tabs.firstOrNull { it.id == tabId }
+                if (currentTab?.isAudioMuted == true) {
+                    runCatching { mediaSession.muteAudio(true) }
+                }
+                updateTab(tabId) { it.copy(isPlayingMedia = true) }
                 currentMediaState = currentMediaState.copy(tabId = tabId, isPlaying = true, isActive = true)
                 onMediaPlaybackChanged(currentMediaState)
             }
 
             override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
                 if (sessions[tabId] !== session) return
+                updateTab(tabId) { it.copy(isPlayingMedia = false) }
                 if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
                     currentMediaState = currentMediaState.copy(isPlaying = false, isActive = true)
                     onMediaPlaybackChanged(currentMediaState)
@@ -2480,6 +2588,7 @@ class RufoxTabController(
 
             override fun onStop(session: GeckoSession, mediaSession: MediaSession) {
                 if (sessions[tabId] !== session) return
+                updateTab(tabId) { it.copy(isPlayingMedia = false) }
                 if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
                     clearActiveMediaState()
                 }
@@ -2569,7 +2678,52 @@ class RufoxTabController(
                 session: GeckoSession,
                 securityInfo: GeckoSession.ProgressDelegate.SecurityInformation
             ) {
-                updateTab(tabId) { it.copy(isSecure = securityInfo.isSecure) }
+                val cert = securityInfo.certificate
+                val info = if (cert != null) {
+                    val subjectDn = cert.subjectX500Principal?.name.orEmpty()
+                    val issuerDn = cert.issuerX500Principal?.name.orEmpty()
+                    val subjectCn = CertificateInfoParser.extractDnAttribute(subjectDn, "CN")
+                    val subjectOrg = CertificateInfoParser.extractDnAttribute(subjectDn, "O")
+                    val issuerCn = CertificateInfoParser.extractDnAttribute(issuerDn, "CN")
+                    val issuerOrg = CertificateInfoParser.extractDnAttribute(issuerDn, "O")
+                    val fp = runCatching {
+                        val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+                        digest.joinToString(":") { b -> String.format(Locale.ROOT, "%02X", b) }
+                    }.getOrDefault("")
+                    val ministryVerified = CertificateInfoParser.isMinistryCaIssuer(issuerCn, issuerOrg) ||
+                        RufoxMinistryCertVerifier.verifyLeafForHost(
+                            context = appContext,
+                            leafCert = cert,
+                            host = securityInfo.host,
+                            config = settingsProvider().ministryCert
+                        )
+                    TabCertificateInfo(
+                        host = securityInfo.host,
+                        isSecure = securityInfo.isSecure,
+                        isException = securityInfo.isException,
+                        isMinistryCa = ministryVerified,
+                        subjectCn = subjectCn.ifBlank { securityInfo.host },
+                        subjectOrg = subjectOrg,
+                        issuerCn = issuerCn,
+                        issuerOrg = issuerOrg,
+                        validFromMillis = cert.notBefore?.time ?: 0L,
+                        validToMillis = cert.notAfter?.time ?: 0L,
+                        sha256Fingerprint = fp,
+                        signatureAlgorithm = cert.sigAlgName.orEmpty()
+                    )
+                } else {
+                    TabCertificateInfo(
+                        host = securityInfo.host,
+                        isSecure = securityInfo.isSecure,
+                        isException = securityInfo.isException
+                    )
+                }
+                _state.update { cur ->
+                    cur.copy(
+                        tabs = cur.tabs.map { if (it.id == tabId) it.copy(isSecure = securityInfo.isSecure) else it },
+                        certificatesByTabId = cur.certificatesByTabId + (tabId to info)
+                    )
+                }
             }
         }
 
@@ -2778,6 +2932,17 @@ class RufoxTabController(
                 session: GeckoSession,
                 request: GeckoSession.NavigationDelegate.LoadRequest
             ): GeckoResult<AllowOrDeny> {
+                val externalReq = RufoxUrlResolver.classifyExternalAppRequest(
+                    uri = request.uri,
+                    triggerUri = request.triggerUri,
+                    isUserGesture = request.hasUserGesture || request.isDirectNavigation
+                )
+                if (externalReq != null) {
+                    if (externalReq.isUserGesture) {
+                        mainHandler.post { onExternalAppRequest(externalReq) }
+                    }
+                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                }
                 if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_CURRENT) {
                     val isWeb = request.uri.startsWith("http://") || request.uri.startsWith("https://")
                     val isExt = request.uri.startsWith("moz-extension://")

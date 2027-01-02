@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Search
@@ -57,7 +58,6 @@ import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -83,6 +83,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import org.rufox.next.core.design.LocalRufoxColors
+import org.rufox.next.core.design.RufoxGlassDialog
 import org.rufox.next.core.design.RufoxBottomDock
 import org.rufox.next.core.design.RufoxCircleButton
 import org.rufox.next.core.design.RufoxExpandableSearchBar
@@ -127,6 +128,7 @@ enum class SettingsDestination {
     SITE_PERMISSIONS,
     TRACKING_PROTECTION,
     DNS,
+    EXIT_CLEAR,
     COOKIES,
     CONTAINERS,
     DOWNLOADS_LIST,
@@ -180,6 +182,7 @@ fun SettingsHubScreen(
         SearchableSettingEntry("Разрешения сайтов", "Конфиденциальность", Icons.Rounded.Tune) { onNavigate(SettingsDestination.SITE_PERMISSIONS) },
         SearchableSettingEntry("Параметры защиты от отслеживания", "Конфиденциальность", Icons.Rounded.Security) { onNavigate(SettingsDestination.TRACKING_PROTECTION) },
         SearchableSettingEntry("Настройка DNS", "Конфиденциальность", Icons.Rounded.Dns) { onNavigate(SettingsDestination.DNS) },
+        SearchableSettingEntry("Автоочистка при выходе", "Конфиденциальность", Icons.Rounded.PowerSettingsNew) { onNavigate(SettingsDestination.EXIT_CLEAR) },
         SearchableSettingEntry("Группы уведомлений", "Конфиденциальность", Icons.Rounded.Notifications) { onNavigate(SettingsDestination.PRIVACY_SECTION) },
         SearchableSettingEntry("Только HTTPS", "Конфиденциальность", Icons.Rounded.Security) { onNavigate(SettingsDestination.PRIVACY_SECTION) },
         SearchableSettingEntry("Режим открытия ссылок", "Конфиденциальность", Icons.Rounded.Language) { onNavigate(SettingsDestination.PRIVACY_SECTION) },
@@ -382,10 +385,8 @@ fun AppearanceSectionScreen(
     }
 
     if (showStartupDialog) {
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { showStartupDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text("Начальный экран", style = MaterialTheme.typography.titleMedium) },
             text = {
                 RufoxSegmentedGroup {
@@ -440,35 +441,57 @@ fun PrivacySectionScreen(
                 RufoxSegmentedGroup {
                     RufoxSegmentedRow(
                         title = "Сертификаты Минцифры",
-                        shape = RufoxShapes.segmented(0, 5),
+                        shape = RufoxShapes.segmented(0, 6),
                         icon = Icons.Rounded.Shield,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { onNavigate(SettingsDestination.MINISTRY) }
                     )
                     RufoxSegmentedRow(
                         title = "Разрешения сайтов",
-                        shape = RufoxShapes.segmented(1, 5),
+                        shape = RufoxShapes.segmented(1, 6),
                         icon = Icons.Rounded.Tune,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { onNavigate(SettingsDestination.SITE_PERMISSIONS) }
                     )
                     RufoxSegmentedRow(
                         title = "Параметры защиты от отслеживания",
-                        shape = RufoxShapes.segmented(2, 5),
+                        shape = RufoxShapes.segmented(2, 6),
                         icon = Icons.Rounded.Security,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { onNavigate(SettingsDestination.TRACKING_PROTECTION) }
                     )
                     RufoxSegmentedRow(
                         title = "Настройка DNS",
-                        shape = RufoxShapes.segmented(3, 5),
+                        shape = RufoxShapes.segmented(3, 6),
                         icon = Icons.Rounded.Dns,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = { onNavigate(SettingsDestination.DNS) }
                     )
+                    val exitSub = remember(settings.exitClear) {
+                        val ec = settings.exitClear
+                        if (!ec.enabled) {
+                            "Выкл"
+                        } else {
+                            buildList<String> {
+                                if (ec.clearOpenTabs) add("вкладки")
+                                if (ec.clearHistory) add("история")
+                                if (ec.clearCookiesAndSiteData) add("cookie")
+                                if (ec.clearCache) add("кэш")
+                                if (ec.clearDownloadsList) add("загрузки")
+                            }.joinToString(", ").ifEmpty { "Вкл" }
+                        }
+                    }
+                    RufoxSegmentedRow(
+                        title = "Очистка при выходе",
+                        subtitle = exitSub,
+                        shape = RufoxShapes.segmented(4, 6),
+                        icon = Icons.Rounded.PowerSettingsNew,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onClick = { onNavigate(SettingsDestination.EXIT_CLEAR) }
+                    )
                     RufoxSegmentedRow(
                         title = "Группы уведомлений",
-                        shape = RufoxShapes.segmented(4, 5),
+                        shape = RufoxShapes.segmented(5, 6),
                         icon = Icons.Rounded.Notifications,
                         hapticsEnabled = settings.hapticsEnabled,
                         onClick = onOpenSystemNotifications
@@ -901,13 +924,11 @@ fun SearchSettingsScreen(
         var template by remember(target?.id) { mutableStateOf(target?.searchTemplate ?: "https://example.com/search?q={query}") }
         var error by remember(target?.id) { mutableStateOf<String?>(null) }
 
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = {
                 showAddDialog = false
                 editingEngine = null
             },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = {
                 Text(
                     text = if (target == null) "Новая поисковая система" else "Изменить поисковик",
@@ -1190,10 +1211,8 @@ fun TranslatorSettingsScreen(
             }
         }
         val sysName = RufoxTranslationLanguages.displayName(RufoxTranslationLanguages.effectiveTargetCode(""))
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { showTargetLanguagePicker = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text("Целевой язык", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1259,10 +1278,8 @@ fun TranslatorSettingsScreen(
 
     if (showAddNeverHost) {
         var hostInput by remember { mutableStateOf("") }
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { showAddNeverHost = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text("Не переводить сайт", style = MaterialTheme.typography.titleMedium) },
             text = {
                 OutlinedTextField(
@@ -1304,10 +1321,8 @@ fun TranslatorSettingsScreen(
                 c.contains(q) || RufoxTranslationLanguages.displayName(c).lowercase().contains(q)
             }
         }
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { showAddNeverLanguage = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text("Не переводить язык", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1499,10 +1514,8 @@ fun MinistryCertScreen(
     }
 
     if (showCertInfo) {
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { showCertInfo = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text("Закреплённые сертификаты Минцифры", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1521,10 +1534,8 @@ fun MinistryCertScreen(
     }
 
     overlapDetail?.let { (domain, rules) ->
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { overlapDetail = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text("Пересечение правил", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Text(
@@ -1540,10 +1551,8 @@ fun MinistryCertScreen(
         var input by remember { mutableStateOf("") }
         var errorText by remember { mutableStateOf<String?>(null) }
 
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { showAddDomain = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text("Добавить домен", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1701,10 +1710,8 @@ fun SitePermissionsScreen(
     val activePickingTitle = pickingTitle
     val activePickingSelect = pickingOnSelect
     if (activePickingTitle != null && activePickingSelect != null) {
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { pickingTitle = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text(activePickingTitle, style = MaterialTheme.typography.titleMedium) },
             text = {
                 RufoxSegmentedGroup {
@@ -1733,10 +1740,8 @@ fun SitePermissionsScreen(
     }
 
     if (showAutoplayPicker) {
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { showAutoplayPicker = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text("Автовоспроизведение", style = MaterialTheme.typography.titleMedium) },
             text = {
                 RufoxSegmentedGroup {
@@ -1766,10 +1771,8 @@ fun SitePermissionsScreen(
 
     if (showExceptionsDialog) {
         var newDomain by remember { mutableStateOf("") }
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { showExceptionsDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text("Исключения сайтов", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2042,10 +2045,8 @@ fun DnsSettingsScreen(
         var uri by remember { mutableStateOf(dns.customUri) }
         var error by remember { mutableStateOf<String?>(null) }
 
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { showEditCustom = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text("Настройка своего DNS", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2434,10 +2435,8 @@ fun ContainersScreen(
 
     newTabTarget?.let { target ->
         var input by remember(target.id) { mutableStateOf("") }
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { newTabTarget = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text("Открыть в «${target.name}»", style = MaterialTheme.typography.titleMedium) },
             text = {
                 OutlinedTextField(
@@ -2468,10 +2467,8 @@ fun ContainersScreen(
     }
 
     clearTarget?.let { target ->
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { clearTarget = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text("Очистить «${target.name}»?", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Text(
@@ -2491,10 +2488,8 @@ fun ContainersScreen(
     }
 
     deleteTarget?.let { target ->
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { deleteTarget = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text("Удалить «${target.name}»?", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Text(
@@ -2522,10 +2517,8 @@ fun ContainersScreen(
         val previewColor = Color(RufoxContainerSpec.colorArgbForKey(colorKey))
         val previewIcon = RufoxIcons.containerIcon(iconKey)
 
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { editDraft = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -2766,10 +2759,8 @@ fun DownloadsSettingsScreen(
             "/storage/emulated/0/Download" to "Общая папка загрузок системы",
             "/storage/emulated/0/Download/Rufox" to "Отдельная подпапка Rufox"
         )
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { showFolderDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text("Папка для загрузок", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2937,5 +2928,141 @@ fun AboutScreen(
         }
 
         RufoxBottomDock(onBack = onBack, hapticsEnabled = hapticsEnabled)
+    }
+}
+
+@Composable
+fun ExitClearScreen(
+    settings: BrowserSettings,
+    listState: LazyListState = rememberLazyListState(),
+    onUpdateSettings: ((BrowserSettings) -> BrowserSettings) -> Unit,
+    onRunClearNow: () -> Unit,
+    onBack: () -> Unit
+) {
+    val cfg = settings.exitClear
+    var confirmClearNow by remember { mutableStateOf(false) }
+
+    Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+        RufoxTopTitle(
+            title = "Очистка при выходе",
+            subtitle = "Добавляет кнопку «Выход с очисткой» в панель управления"
+        )
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                RufoxSegmentedGroup {
+                    RufoxSwitchRow(
+                        title = "Очищать данные при выходе",
+                        subtitle = "Показывает кнопку выхода с автоматической очисткой выбранных данных",
+                        checked = cfg.enabled,
+                        shape = RufoxShapes.Card,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onCheckedChange = { enabled ->
+                            onUpdateSettings { it.copy(exitClear = it.exitClear.copy(enabled = enabled)) }
+                        }
+                    )
+                }
+            }
+
+            item {
+                RufoxSectionLabel(text = "Что очищать")
+                RufoxSegmentedGroup {
+                    RufoxSwitchRow(
+                        title = "Открытые вкладки",
+                        subtitle = "Закрыть все вкладки, включая закреплённые и Инкогнито",
+                        checked = cfg.clearOpenTabs,
+                        shape = RufoxShapes.segmented(0, 5),
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onCheckedChange = { v ->
+                            onUpdateSettings { it.copy(exitClear = it.exitClear.copy(clearOpenTabs = v)) }
+                        }
+                    )
+                    RufoxSwitchRow(
+                        title = "История посещений",
+                        checked = cfg.clearHistory,
+                        shape = RufoxShapes.segmented(1, 5),
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onCheckedChange = { v ->
+                            onUpdateSettings { it.copy(exitClear = it.exitClear.copy(clearHistory = v)) }
+                        }
+                    )
+                    RufoxSwitchRow(
+                        title = "Cookie и данные сайтов",
+                        subtitle = "Выходит из аккаунтов на сайтах",
+                        checked = cfg.clearCookiesAndSiteData,
+                        shape = RufoxShapes.segmented(2, 5),
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onCheckedChange = { v ->
+                            onUpdateSettings { it.copy(exitClear = it.exitClear.copy(clearCookiesAndSiteData = v)) }
+                        }
+                    )
+                    RufoxSwitchRow(
+                        title = "Кэш браузера",
+                        subtitle = "Сетевой кэш и кэш изображений",
+                        checked = cfg.clearCache,
+                        shape = RufoxShapes.segmented(3, 5),
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onCheckedChange = { v ->
+                            onUpdateSettings { it.copy(exitClear = it.exitClear.copy(clearCache = v)) }
+                        }
+                    )
+                    RufoxSwitchRow(
+                        title = "Список загрузок",
+                        subtitle = "Скачанные файлы на устройстве сохраняются",
+                        checked = cfg.clearDownloadsList,
+                        shape = RufoxShapes.segmented(4, 5),
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onCheckedChange = { v ->
+                            onUpdateSettings { it.copy(exitClear = it.exitClear.copy(clearDownloadsList = v)) }
+                        }
+                    )
+                }
+            }
+
+            item {
+                val hasAny = cfg.clearOpenTabs || cfg.clearHistory || cfg.clearCookiesAndSiteData || cfg.clearCache || cfg.clearDownloadsList
+                if (hasAny) {
+                    RufoxPillButton(
+                        text = "Очистить выбранное сейчас",
+                        primary = false,
+                        danger = true,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onClick = { confirmClearNow = true }
+                    )
+                }
+            }
+        }
+
+        RufoxBottomDock(onBack = onBack, hapticsEnabled = settings.hapticsEnabled)
+    }
+
+    if (confirmClearNow) {
+        RufoxGlassDialog(
+            onDismissRequest = { confirmClearNow = false },
+            title = { Text("Очистить выбранные данные?", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Text(
+                    text = "Выбранные категории данных будут удалены немедленно.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            dismissButton = {
+                RufoxPillButton(text = "Отмена", primary = false, hapticsEnabled = settings.hapticsEnabled) {
+                    confirmClearNow = false
+                }
+            },
+            confirmButton = {
+                RufoxPillButton(text = "Очистить", primary = false, danger = true, hapticsEnabled = settings.hapticsEnabled) {
+                    confirmClearNow = false
+                    onRunClearNow()
+                }
+            }
+        )
     }
 }

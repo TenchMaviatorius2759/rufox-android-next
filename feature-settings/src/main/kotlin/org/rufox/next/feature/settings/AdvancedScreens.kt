@@ -30,7 +30,6 @@ import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Upload
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -48,6 +47,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import org.rufox.next.core.design.LocalRufoxColors
+import org.rufox.next.core.design.RufoxGlassDialog
 import org.rufox.next.core.design.RufoxBottomDock
 import org.rufox.next.core.design.RufoxCircleButton
 import org.rufox.next.core.design.RufoxExpandableSearchBar
@@ -186,10 +186,8 @@ fun ExtensionsScreen(
 
     if (showUrlDialog) {
         var url by remember { mutableStateOf("") }
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { showUrlDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text("Ссылка на .xpi", style = MaterialTheme.typography.titleMedium) },
             text = {
                 OutlinedTextField(
@@ -408,10 +406,8 @@ fun ExtensionDetailScreen(
     }
 
     if (confirmDelete) {
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { confirmDelete = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text("Удалить ${extension.name}?", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Text(
@@ -576,10 +572,8 @@ fun AboutConfigScreen(
     }
 
     pickingChoicePref?.let { prefState ->
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { pickingChoicePref = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text(prefState.spec.title, style = MaterialTheme.typography.titleMedium) },
             text = {
                 RufoxSegmentedGroup {

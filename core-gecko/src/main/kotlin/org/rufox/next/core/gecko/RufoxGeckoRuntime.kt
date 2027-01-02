@@ -149,6 +149,29 @@ object RufoxGeckoRuntime {
         )
     }
 
+    fun clearDataForExit(
+        runtime: GeckoRuntime,
+        clearCookiesAndSiteData: Boolean,
+        clearCache: Boolean,
+        onComplete: () -> Unit
+    ) {
+        var flags = 0L
+        if (clearCookiesAndSiteData) {
+            flags = flags or StorageController.ClearFlags.COOKIES or StorageController.ClearFlags.SITE_DATA
+        }
+        if (clearCache) {
+            flags = flags or StorageController.ClearFlags.ALL_CACHES
+        }
+        if (flags == 0L) {
+            onComplete()
+            return
+        }
+        runtime.storageController.clearData(flags).accept(
+            { onComplete() },
+            { onComplete() }
+        )
+    }
+
     fun clearContainerData(runtime: GeckoRuntime, contextId: String) {
         runtime.storageController.clearDataForSessionContext(contextId)
     }

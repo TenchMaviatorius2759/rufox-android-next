@@ -54,7 +54,6 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -85,6 +84,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.rufox.next.core.design.LocalRufoxColors
+import org.rufox.next.core.design.RufoxGlassDialog
 import org.rufox.next.core.design.RufoxAnimatedDownloadIcon
 import org.rufox.next.core.design.RufoxBottomDock
 import org.rufox.next.core.design.RufoxCircleButton
@@ -673,10 +673,8 @@ fun HistoryScreen(
     }
 
     pendingDeleteBatch?.let { batch ->
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { pendingDeleteBatch = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = {
                 Text(
                     text = if (batch.size == 1) "Удалить запись?" else "Удалить записи (${batch.size})?",
@@ -706,10 +704,8 @@ fun HistoryScreen(
     }
 
     if (showClearDialog) {
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { showClearDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text("Очистить историю", style = MaterialTheme.typography.titleMedium) },
             text = {
                 RufoxSegmentedGroup {
@@ -1395,10 +1391,8 @@ fun DownloadsScreen(
             mutableStateOf(deletePolicy == DownloadDeletePolicy.HISTORY_AND_FILE)
         }
         val titleText = if (batch.size == 1) "Удалить загрузку?" else "Удалить загрузки (${batch.size})?"
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { pendingDeleteBatch = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text(titleText, style = MaterialTheme.typography.titleMedium) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1465,10 +1459,8 @@ fun DownloadsScreen(
         var alsoDeleteFiles by remember(deletePolicy) {
             mutableStateOf(deletePolicy == DownloadDeletePolicy.HISTORY_AND_FILE)
         }
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { showClearDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text("Очистить список загрузок", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1874,10 +1866,8 @@ fun CookiesScreen(
             if (c.httpOnly) add("HttpOnly")
             if (c.sameSite.isNotBlank()) add("SameSite=${c.sameSite}")
         }.joinToString(" · ")
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { inspectedCookie = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = {
                 Text(
                     text = c.name.ifEmpty { "—" },
@@ -1923,10 +1913,8 @@ fun CookiesScreen(
 
     deleteSiteTarget?.let { target ->
         var everything by remember(target.host) { mutableStateOf(true) }
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { deleteSiteTarget = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text("Удалить данные ${target.host}?", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1962,10 +1950,8 @@ fun CookiesScreen(
 
     if (showTransferMenu) {
         val visibleCookies = filtered.flatMap { it.cookies }
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { showTransferMenu = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text("Перенос cookie", style = MaterialTheme.typography.titleMedium) },
             text = {
                 RufoxSegmentedGroup {
@@ -2009,10 +1995,8 @@ fun CookiesScreen(
         val mismatch = password != repeat
         val canSave = withoutPassword || (!tooShort && !mismatch)
 
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { exportRequest = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text("Экспорт cookie", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Column(
@@ -2097,10 +2081,8 @@ fun CookiesScreen(
     }
 
     if (showClearAllDialog) {
-        AlertDialog(
+        RufoxGlassDialog(
             onDismissRequest = { showClearAllDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
             title = { Text("Очистить все cookie", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Text(

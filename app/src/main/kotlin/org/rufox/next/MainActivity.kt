@@ -11,10 +11,18 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.Icon
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.Environment
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.print.PageRange
+import android.print.PrintAttributes
+import android.print.PrintDocumentAdapter
+import android.print.PrintDocumentInfo
+import android.print.PrintManager
 import android.provider.MediaStore
 import android.provider.Settings
 import android.security.KeyChain
@@ -64,6 +72,7 @@ import org.rufox.next.core.gecko.RufoxWebExtensionManager
 import org.rufox.next.core.model.BrowserSettings
 import org.rufox.next.core.model.ContextMenuData
 import org.rufox.next.core.model.DownloadStatus
+import org.rufox.next.core.model.ExternalAppRequest
 import org.rufox.next.core.model.MediaPlaybackState
 import org.rufox.next.core.model.PendingExtensionInstallPrompt
 import org.rufox.next.core.model.PermissionPolicy
@@ -77,6 +86,10 @@ import org.rufox.next.core.storage.RufoxDownloadManager
 import org.rufox.next.core.storage.RufoxPreferencesRepository
 import org.rufox.next.core.storage.StoredBrowserData
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.util.UUID
 import kotlin.math.abs
 
 class MainActivity : ComponentActivity() {
@@ -100,6 +113,10 @@ class MainActivity : ComponentActivity() {
     private var pendingWebPrompt by mutableStateOf<WebPromptRequest?>(null)
     private var pendingExtensionOptionsUrl by mutableStateOf<String?>(null)
     private var pendingActivityNotice by mutableStateOf<Pair<String, Boolean>?>(null)
+    private var pendingExternalAppRequest by mutableStateOf<ExternalAppRequest?>(null)
+    private var pendingDownloadNotice by mutableStateOf<RufoxDownloadItem?>(null)
+    private val notifiedDownloadStates = HashMap<String, DownloadStatus>()
+    private var lastAppliedFontSizePercent: Int? = null
     private var popupRouteRequest by mutableIntStateOf(0)
     private var settledImeBottomPx by mutableIntStateOf(0)
     private var imeAnimationRunning: Boolean = false
@@ -152,6 +169,13 @@ class MainActivity : ComponentActivity() {
             onDownloadNotification = { item ->
                 requestPostNotificationsIfNeeded()
                 RufoxNotificationHub.updateDownloadNotification(applicationContext, item)
+                val prevStatus = notifiedDownloadStates[item.id]
+                if ((item.status == DownloadStatus.COMPLETED || item.status == DownloadStatus.FAILED) && prevStatus != item.status) {
+                    notifiedDownloadStates[item.id] = item.status
+                    runOnUiThread { pendingDownloadNotice = item }
+                } else if (item.status == DownloadStatus.IN_PROGRESS) {
+                    notifiedDownloadStates[item.id] = item.status
+                }
             }
         )
         val runtime = RufoxGeckoRuntime.getOrCreate(applicationContext, BrowserSettings())
@@ -182,6 +206,9 @@ class MainActivity : ComponentActivity() {
             },
             onExternalDownload = { req ->
                 handleIncomingDownload(req, onFinished = null)
+            },
+            onExternalAppRequest = { req ->
+                pendingExternalAppRequest = req
             },
             onWebPrompt = { request ->
                 pendingWebPrompt = request
@@ -410,7 +437,13 @@ class MainActivity : ComponentActivity() {
                 barController.isAppearanceLightNavigationBars = lightNavBarActive
                 tabController.updateSurfaceClearColor(bgInt)
                 if (!stored.isLoaded) return@LaunchedEffect
+                val prevFont = lastAppliedFontSizePercent
+                val nextFont = stored.settings.fontSizePercent
+                lastAppliedFontSizePercent = nextFont
                 RufoxGeckoRuntime.applyRuntimeSettings(runtime, stored.settings)
+                if (prevFont != null && prevFont != nextFont) {
+                    tabController.reloadActiveTab()
+                }
                 RufoxDarkModeBridge.syncSettings(runtime, stored.settings)
                 RufoxPageTranslator.syncRuntime(runtime, stored.settings.translator)
                 tabController.syncMediaSettings(stored.settings.backgroundMediaPlayback)
@@ -470,6 +503,8 @@ class MainActivity : ComponentActivity() {
                 pendingWebPrompt = pendingWebPrompt,
                 pendingExtensionOptionsUrl = pendingExtensionOptionsUrl,
                 pendingActivityNotice = pendingActivityNotice,
+                pendingExternalAppRequest = pendingExternalAppRequest,
+                pendingDownloadNotice = pendingDownloadNotice,
                 extensionsRevision = extensionsRevision,
                 popupRouteRequest = popupRouteRequest,
                 onClearExternalUrl = { pendingExternalUrl = null },
@@ -486,6 +521,13 @@ class MainActivity : ComponentActivity() {
                 onClearWebPrompt = { pendingWebPrompt = null },
                 onClearExtensionOptionsUrl = { pendingExtensionOptionsUrl = null },
                 onClearActivityNotice = { pendingActivityNotice = null },
+                onClearExternalAppRequest = { pendingExternalAppRequest = null },
+                onClearDownloadNotice = { pendingDownloadNotice = null },
+                onResolveExternalAppLabel = { req -> resolveExternalAppLabel(req) },
+                onLaunchExternalApp = { req -> launchExternalApp(req) },
+                onSavePageAsPdf = { saveCurrentPageAsPdf() },
+                onPrintPage = { printCurrentPage() },
+                onRunExitClear = { finishApp -> performExitClear(runtime, finishApp) },
                 onOpenSystemNotifications = {
                     RufoxNotificationHub.openSystemNotificationSettings(this@MainActivity)
                 },
@@ -1008,6 +1050,197 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun buildSafeExternalAppIntent(req: ExternalAppRequest): Intent? {
+        return runCatching {
+            val base = if (req.scheme == "intent") {
+                Intent.parseUri(req.uri, Intent.URI_INTENT_SCHEME).apply {
+                    component = null
+                    selector = null
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                }
+            } else {
+                Intent(Intent.ACTION_VIEW, Uri.parse(req.uri)).apply {
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                }
+            }
+            base.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            base
+        }.getOrNull()
+    }
+
+    private fun resolveExternalAppLabel(req: ExternalAppRequest): String? {
+        val intent = buildSafeExternalAppIntent(req) ?: return null
+        return runCatching {
+            val info = packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY) ?: return null
+            if (info.activityInfo?.packageName == packageName) return null
+            info.loadLabel(packageManager)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        }.getOrNull()
+    }
+
+    private fun launchExternalApp(req: ExternalAppRequest): Boolean {
+        val intent = buildSafeExternalAppIntent(req) ?: return false
+        return runCatching {
+            startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun sanitizePdfBaseName(rawTitle: String?): String {
+        val clean = rawTitle.orEmpty()
+            .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]+"), " ")
+            .trim()
+            .take(64)
+        return clean.ifEmpty { "rufox-page-${System.currentTimeMillis()}" }
+    }
+
+    private fun saveCurrentPageAsPdf() {
+        val activeTab = tabController.state.value.activeTab
+        val baseName = sanitizePdfBaseName(activeTab?.title)
+        val fileName = "$baseName.pdf"
+        tabController.saveActivePageAsPdf { pdfStream ->
+            if (pdfStream == null) {
+                runOnUiThread {
+                    pendingActivityNotice = "Не удалось сформировать PDF страницы" to true
+                }
+                return@saveActivePageAsPdf
+            }
+            lifecycleScope.launch(Dispatchers.IO) {
+                val savedResult = writePdfToDownloads(fileName, pdfStream)
+                withContext(Dispatchers.Main) {
+                    if (savedResult != null) {
+                        val (uriStr, totalBytes) = savedResult
+                        val item = RufoxDownloadItem(
+                            id = UUID.randomUUID().toString(),
+                            fileName = fileName,
+                            url = activeTab?.url.orEmpty(),
+                            mimeType = "application/pdf",
+                            totalBytes = totalBytes,
+                            downloadedBytes = totalBytes,
+                            status = DownloadStatus.COMPLETED,
+                            contentUri = uriStr,
+                            createdAt = System.currentTimeMillis(),
+                            supportsResume = false
+                        )
+                        lifecycleScope.launch { repository.upsertDownload(item) }
+                        pendingDownloadNotice = item
+                    } else {
+                        pendingActivityNotice = "Не удалось сохранить PDF в Загрузки" to true
+                    }
+                }
+            }
+        }
+    }
+
+    private fun writePdfToDownloads(fileName: String, stream: InputStream): Pair<String, Long>? {
+        return stream.use { input ->
+            val resolver = applicationContext.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, "application/pdf")
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = runCatching {
+                resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            }.getOrNull() ?: return null
+            var total = 0L
+            val ok = runCatching {
+                resolver.openOutputStream(uri)?.use { out ->
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        total += n
+                    }
+                    out.flush()
+                    total > 0L
+                } ?: false
+            }.getOrDefault(false)
+            if (!ok) {
+                runCatching { resolver.delete(uri, null, null) }
+                return null
+            }
+            val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+            runCatching { resolver.update(uri, done, null, null) }
+            uri.toString() to total
+        }
+    }
+
+    private fun printCurrentPage() {
+        val activeTab = tabController.state.value.activeTab
+        val jobName = sanitizePdfBaseName(activeTab?.title)
+        tabController.saveActivePageAsPdf { pdfStream ->
+            if (pdfStream == null) {
+                runOnUiThread {
+                    pendingActivityNotice = "Не удалось подготовить страницу к печати" to true
+                }
+                return@saveActivePageAsPdf
+            }
+            lifecycleScope.launch(Dispatchers.IO) {
+                val tempFile = runCatching {
+                    val file = File(cacheDir, "print_${System.currentTimeMillis()}.pdf")
+                    pdfStream.use { input ->
+                        FileOutputStream(file).use { out -> input.copyTo(out) }
+                    }
+                    file.takeIf { it.length() > 0L }
+                }.getOrNull()
+                withContext(Dispatchers.Main) {
+                    if (tempFile == null) {
+                        pendingActivityNotice = "Не удалось подготовить страницу к печати" to true
+                        return@withContext
+                    }
+                    val pm = getSystemService(PRINT_SERVICE) as? PrintManager
+                    if (pm == null) {
+                        tempFile.delete()
+                        pendingActivityNotice = "Сервис печати недоступен" to true
+                        return@withContext
+                    }
+                    runCatching {
+                        pm.print(
+                            jobName,
+                            RufoxPdfPrintAdapter(tempFile, "$jobName.pdf"),
+                            PrintAttributes.Builder().build()
+                        )
+                    }.onFailure {
+                        tempFile.delete()
+                        pendingActivityNotice = "Не удалось открыть печать" to true
+                    }
+                }
+            }
+        }
+    }
+
+    private fun performExitClear(runtime: org.mozilla.geckoview.GeckoRuntime, finishApp: Boolean) {
+        val cfg = currentSettings.exitClear
+        if (cfg.clearOpenTabs) {
+            tabController.closeAllTabsForExit()
+        }
+        lifecycleScope.launch {
+            if (cfg.clearHistory) {
+                repository.clearHistorySince(0L)
+            }
+            if (cfg.clearDownloadsList) {
+                repository.clearAllDownloadsList()
+            }
+            RufoxGeckoRuntime.clearDataForExit(
+                runtime = runtime,
+                clearCookiesAndSiteData = cfg.clearCookiesAndSiteData,
+                clearCache = cfg.clearCache
+            ) {
+                runOnUiThread {
+                    if (finishApp) {
+                        RufoxNotificationHub.updatePrivateTabsNotification(applicationContext, 0)
+                        RufoxMediaPlaybackService.shutdownService(applicationContext)
+                        finishAndRemoveTask()
+                    } else {
+                        pendingActivityNotice = "Выбранные данные очищены" to false
+                    }
+                }
+            }
+        }
+    }
+
     private fun installMinistryRootCaInAndroid() {
         val der = RufoxMinistryCertVerifier.loadRootCaDer(applicationContext) ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -1132,5 +1365,64 @@ class MainActivity : ComponentActivity() {
         const val ACTION_NEW_PRIVATE_TAB = "org.rufox.next.ACTION_NEW_PRIVATE_TAB"
         const val ACTION_OPEN_DOWNLOADS = "org.rufox.next.ACTION_OPEN_DOWNLOADS"
         const val ACTION_OPEN_BROWSER = "org.rufox.next.ACTION_OPEN_BROWSER"
+    }
+}
+
+private class RufoxPdfPrintAdapter(
+    private val pdfFile: File,
+    private val documentName: String
+) : PrintDocumentAdapter() {
+    override fun onLayout(
+        oldAttributes: PrintAttributes?,
+        newAttributes: PrintAttributes?,
+        cancellationSignal: CancellationSignal?,
+        callback: LayoutResultCallback,
+        extras: Bundle?
+    ) {
+        if (cancellationSignal?.isCanceled == true) {
+            callback.onLayoutCancelled()
+            return
+        }
+        val info = PrintDocumentInfo.Builder(documentName)
+            .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
+            .setPageCount(PrintDocumentInfo.PAGE_COUNT_UNKNOWN)
+            .build()
+        callback.onLayoutFinished(info, true)
+    }
+
+    override fun onWrite(
+        pages: Array<out PageRange>?,
+        destination: ParcelFileDescriptor,
+        cancellationSignal: CancellationSignal?,
+        callback: WriteResultCallback
+    ) {
+        if (cancellationSignal?.isCanceled == true) {
+            callback.onWriteCancelled()
+            return
+        }
+        runCatching {
+            FileInputStream(pdfFile).use { input ->
+                FileOutputStream(destination.fileDescriptor).use { output ->
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        if (cancellationSignal?.isCanceled == true) {
+                            callback.onWriteCancelled()
+                            return
+                        }
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        output.write(buf, 0, n)
+                    }
+                    output.flush()
+                }
+            }
+            callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+        }.onFailure { err ->
+            callback.onWriteFailed(err.localizedMessage)
+        }
+    }
+
+    override fun onFinish() {
+        runCatching { pdfFile.delete() }
     }
 }

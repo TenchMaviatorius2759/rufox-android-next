@@ -39,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Close
@@ -49,10 +50,15 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
@@ -120,6 +126,10 @@ import org.rufox.next.core.model.RufoxTab
 import org.rufox.next.core.model.RufoxUrlResolver
 import org.rufox.next.core.model.SiteHostPermissions
 import org.rufox.next.core.model.SitePermissionsConfig
+import org.rufox.next.core.model.TabCertificateInfo
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun RufoxMenuBottomSheet(
@@ -131,6 +141,8 @@ fun RufoxMenuBottomSheet(
     activeExtensions: List<InstalledExtensionInfo>,
     activeDownloadCount: Int = 0,
     activeDownloadProgress: Float? = null,
+    fontSizePercent: Int = 100,
+    exitClearEnabled: Boolean = false,
     hapticsEnabled: Boolean,
     onDismiss: () -> Unit,
     onGoBack: () -> Unit = {},
@@ -146,11 +158,15 @@ fun RufoxMenuBottomSheet(
     onTranslatePage: () -> Unit,
     onLongPressTranslate: () -> Unit = onTranslatePage,
     onFindInPage: () -> Unit,
+    onChangeFontSize: (Int) -> Unit = {},
+    onSaveAsPdf: () -> Unit = {},
+    onPrintPage: () -> Unit = {},
     onOpenBookmarks: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenDownloads: () -> Unit,
     onOpenExtensionAction: (InstalledExtensionInfo) -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onExitBrowser: () -> Unit = {}
 ) {
     val view = LocalView.current
     val density = LocalDensity.current
@@ -412,6 +428,105 @@ fun RufoxMenuBottomSheet(
                                 )
                             }
 
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val clampedFont = fontSizePercent.coerceIn(50, 200)
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1.6f)
+                                        .height(48.dp)
+                                        .clip(RufoxShapes.Tile)
+                                        .background(innerCardBg)
+                                        .padding(horizontal = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(innerChipBg)
+                                            .clickable(enabled = clampedFont > 50) {
+                                                RufoxHaptics.tap(view, hapticsEnabled)
+                                                onChangeFontSize((clampedFont - 10).coerceIn(50, 200))
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Remove,
+                                            contentDescription = "Уменьшить шрифт",
+                                            tint = if (clampedFont > 50) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable(enabled = clampedFont != 100) {
+                                                RufoxHaptics.tap(view, hapticsEnabled)
+                                                onChangeFontSize(100)
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "$clampedFont%",
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontFeatureSettings = "tnum"
+                                            ),
+                                            color = if (clampedFont != 100) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(innerChipBg)
+                                            .clickable(enabled = clampedFont < 200) {
+                                                RufoxHaptics.tap(view, hapticsEnabled)
+                                                onChangeFontSize((clampedFont + 10).coerceIn(50, 200))
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = "Увеличить шрифт",
+                                            tint = if (clampedFont < 200) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                MenuToolIconTile(
+                                    icon = Icons.Rounded.PictureAsPdf,
+                                    contentDescription = "Сохранить страницу как PDF",
+                                    active = false,
+                                    containerColor = innerCardBg,
+                                    onClick = {
+                                        RufoxHaptics.tap(view, hapticsEnabled)
+                                        onDismiss()
+                                        onSaveAsPdf()
+                                    },
+                                    modifier = Modifier.weight(0.75f)
+                                )
+                                MenuToolIconTile(
+                                    icon = Icons.Rounded.Print,
+                                    contentDescription = "Печать страницы",
+                                    active = false,
+                                    containerColor = innerCardBg,
+                                    onClick = {
+                                        RufoxHaptics.tap(view, hapticsEnabled)
+                                        onDismiss()
+                                        onPrintPage()
+                                    },
+                                    modifier = Modifier.weight(0.75f)
+                                )
+                            }
+
                             val enabledExts = remember(activeExtensions) { activeExtensions.filter { it.enabled } }
                             if (enabledExts.isNotEmpty()) {
                                 Row(
@@ -521,19 +636,52 @@ fun RufoxMenuBottomSheet(
                             )
                         }
 
-                        RufoxSegmentedRow(
-                            title = "Настройки",
-                            icon = Icons.Rounded.Settings,
-                            iconTint = MaterialTheme.colorScheme.primary,
-                            iconBackground = ext.primarySoft,
-                            containerColor = innerCardBg,
-                            showChevron = false,
-                            hapticsEnabled = hapticsEnabled,
-                            onClick = {
-                                onDismiss()
-                                onOpenSettings()
+                        if (exitClearEnabled) {
+                            RufoxSegmentedGroup {
+                                RufoxSegmentedRow(
+                                    title = "Настройки",
+                                    shape = RufoxShapes.segmented(0, 2),
+                                    icon = Icons.Rounded.Settings,
+                                    iconTint = MaterialTheme.colorScheme.primary,
+                                    iconBackground = ext.primarySoft,
+                                    containerColor = innerCardBg,
+                                    showChevron = false,
+                                    hapticsEnabled = hapticsEnabled,
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenSettings()
+                                    }
+                                )
+                                RufoxSegmentedRow(
+                                    title = "Выход с очисткой",
+                                    shape = RufoxShapes.segmented(1, 2),
+                                    icon = Icons.Rounded.PowerSettingsNew,
+                                    iconTint = ext.danger,
+                                    iconBackground = ext.dangerSoft,
+                                    containerColor = innerCardBg,
+                                    showChevron = false,
+                                    hapticsEnabled = hapticsEnabled,
+                                    onClick = {
+                                        onDismiss()
+                                        onExitBrowser()
+                                    }
+                                )
                             }
-                        )
+                        } else {
+                            RufoxSegmentedRow(
+                                title = "Настройки",
+                                icon = Icons.Rounded.Settings,
+                                iconTint = MaterialTheme.colorScheme.primary,
+                                iconBackground = ext.primarySoft,
+                                containerColor = innerCardBg,
+                                showChevron = false,
+                                hapticsEnabled = hapticsEnabled,
+                                onClick = {
+                                    onDismiss()
+                                    onOpenSettings()
+                                }
+                            )
+                        }
                     }
 
                     if (!isHomeScreen && activeTab != null) {
@@ -907,6 +1055,7 @@ private data class SitePermPickerState(
 fun RufoxSiteInfoSheet(
     visible: Boolean = true,
     tab: RufoxTab?,
+    certificateInfo: TabCertificateInfo? = null,
     trackingLabel: String,
     trackingEnabledOnSite: Boolean,
     sitePermissions: SitePermissionsConfig,
@@ -916,6 +1065,7 @@ fun RufoxSiteInfoSheet(
     onToggleTrackingForSite: (Boolean) -> Unit,
     onUpdateHostPermissions: (host: String, updated: SiteHostPermissions?) -> Unit,
     onToggleMinistryHost: (host: String, enable: Boolean) -> Unit,
+    onCopyCertificateFingerprint: (String) -> Unit = {},
     onOpenGlobalPermissions: () -> Unit,
     onOpenGlobalMinistry: () -> Unit
 ) {
@@ -1178,7 +1328,7 @@ fun RufoxSiteInfoSheet(
                                             title = "Защита от отслеживания на сайте",
                                             subtitle = if (trackingEnabledOnSite) trackingLabel else "Отключена для $host",
                                             checked = trackingEnabledOnSite,
-                                            shape = RufoxShapes.segmented(0, 3),
+                                            shape = RufoxShapes.segmented(0, 4),
                                             containerColor = innerCardBg,
                                             hapticsEnabled = hapticsEnabled,
                                             onCheckedChange = { enabled ->
@@ -1187,9 +1337,26 @@ fun RufoxSiteInfoSheet(
                                             }
                                         )
                                         RufoxSegmentedRow(
+                                            title = "Сертификат сайта (SSL)",
+                                            subtitle = when {
+                                                certificateInfo?.isMinistryCa == true -> "УЦ Минцифры · ${certificateInfo.issuerCn.ifBlank { "Russian Trusted CA" }}"
+                                                certificateInfo?.issuerCn?.isNotBlank() == true -> certificateInfo.issuerCn
+                                                currentTab.isSecure -> "Защищённое HTTPS-соединение"
+                                                else -> "Сертификат отсутствует (HTTP)"
+                                            },
+                                            shape = RufoxShapes.segmented(1, 4),
+                                            icon = Icons.Rounded.Lock,
+                                            iconTint = if (currentTab.isSecure) MaterialTheme.colorScheme.primary else ext.warn,
+                                            iconBackground = if (currentTab.isSecure) ext.primarySoft else ext.warnSoft,
+                                            containerColor = innerCardBg,
+                                            showChevron = true,
+                                            hapticsEnabled = hapticsEnabled,
+                                            onClick = { page = 4 }
+                                        )
+                                        RufoxSegmentedRow(
                                             title = "Разрешения для сайта",
                                             subtitle = if (overrideCount > 0) "Изменено правил: $overrideCount" else "По умолчанию для $host",
-                                            shape = RufoxShapes.segmented(1, 3),
+                                            shape = RufoxShapes.segmented(2, 4),
                                             containerColor = innerCardBg,
                                             showChevron = true,
                                             hapticsEnabled = hapticsEnabled,
@@ -1209,7 +1376,7 @@ fun RufoxSiteInfoSheet(
                                                 isCustomMinistryHost -> "Активно (добавлен домен)"
                                                 else -> MinistryCertPolicy.summary(ministryConfig)
                                             },
-                                            shape = RufoxShapes.segmented(2, 3),
+                                            shape = RufoxShapes.segmented(3, 4),
                                             containerColor = innerCardBg,
                                             showChevron = true,
                                             hapticsEnabled = hapticsEnabled,
@@ -1491,6 +1658,131 @@ fun RufoxSiteInfoSheet(
                                                         )
                                                     }
                                                 )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                4 -> {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        RufoxCircleButton(
+                                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                                            contentDescription = "Назад",
+                                            containerColor = glass.modalInnerCardElevated,
+                                            hapticsEnabled = hapticsEnabled,
+                                            onClick = { page = 0 }
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Сертификат сайта",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = host,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+
+                                    val cert = certificateInfo
+                                    val dateFmt = remember { SimpleDateFormat("dd.MM.yyyy", Locale.forLanguageTag("ru")) }
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RufoxShapes.Card)
+                                            .background(innerCardBg)
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            RufoxStatusPill(
+                                                text = when {
+                                                    cert?.isMinistryCa == true -> "УЦ Минцифры"
+                                                    cert?.isException == true -> "Исключение TLS"
+                                                    currentTab.isSecure -> "Подтверждён TLS"
+                                                    else -> "Без TLS (HTTP)"
+                                                },
+                                                tone = when {
+                                                    cert?.isMinistryCa == true -> StatusTone.PRIMARY
+                                                    cert?.isException == true -> StatusTone.WARN
+                                                    currentTab.isSecure -> StatusTone.OK
+                                                    else -> StatusTone.WARN
+                                                }
+                                            )
+                                        }
+                                        if (cert == null || (!cert.isSecure && cert.issuerCn.isBlank())) {
+                                            Text(
+                                                text = "Для этой страницы TLS-сертификат не используется.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+
+                                    if (cert != null && (cert.issuerCn.isNotBlank() || cert.subjectCn.isNotBlank() || cert.sha256Fingerprint.isNotBlank())) {
+                                        val certRows = buildList<Triple<String, String, Boolean>> {
+                                            val issuedTo = listOf(cert.subjectCn, cert.subjectOrg)
+                                                .filter { it.isNotBlank() }
+                                                .distinct()
+                                                .joinToString(" · ")
+                                            if (issuedTo.isNotBlank()) add(Triple("Выдан", issuedTo, false))
+                                            val issuedBy = listOf(cert.issuerCn, cert.issuerOrg)
+                                                .filter { it.isNotBlank() }
+                                                .distinct()
+                                                .joinToString(" · ")
+                                            if (issuedBy.isNotBlank()) add(Triple("Издатель", issuedBy, false))
+                                            if (cert.validFromMillis > 0L && cert.validToMillis > 0L) {
+                                                val range = "${dateFmt.format(Date(cert.validFromMillis))} — ${dateFmt.format(Date(cert.validToMillis))}"
+                                                add(Triple("Срок действия", range, false))
+                                            }
+                                            if (cert.signatureAlgorithm.isNotBlank()) {
+                                                add(Triple("Алгоритм подписи", cert.signatureAlgorithm, false))
+                                            }
+                                            if (cert.sha256Fingerprint.isNotBlank()) {
+                                                add(Triple("Отпечаток SHA-256", cert.sha256Fingerprint, true))
+                                            }
+                                        }
+                                        if (certRows.isNotEmpty()) {
+                                            RufoxSegmentedGroup {
+                                                certRows.forEachIndexed { idx, (label, value, copyable) ->
+                                                    RufoxSegmentedRow(
+                                                        title = label,
+                                                        subtitle = value,
+                                                        shape = RufoxShapes.segmented(idx, certRows.size),
+                                                        containerColor = innerCardBg,
+                                                        hapticsEnabled = hapticsEnabled,
+                                                        onClick = if (copyable) {
+                                                            { onCopyCertificateFingerprint(value) }
+                                                        } else {
+                                                            null
+                                                        },
+                                                        trailing = if (copyable) {
+                                                            {
+                                                                Icon(
+                                                                    imageVector = Icons.Rounded.ContentCopy,
+                                                                    contentDescription = "Копировать отпечаток",
+                                                                    tint = MaterialTheme.colorScheme.primary,
+                                                                    modifier = Modifier.size(18.dp)
+                                                                )
+                                                            }
+                                                        } else {
+                                                            null
+                                                        }
+                                                    )
+                                                }
                                             }
                                         }
                                     }

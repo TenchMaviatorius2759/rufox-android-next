@@ -100,6 +100,7 @@ import org.rufox.next.core.design.rufoxLiquidBackdropSource
 import org.rufox.next.core.design.rufoxPressScale
 import org.rufox.next.core.design.spec
 import org.rufox.next.core.model.BrowserSettings
+import org.rufox.next.core.model.GridDragSlotLogic
 import org.rufox.next.core.model.HomeFolder
 import org.rufox.next.core.model.HomeFolderLogic
 import org.rufox.next.core.model.HomeShortcut
@@ -187,12 +188,14 @@ fun HomeScreen(
     var hoverInFolderInsert by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
 
     val rootShortcuts = remember(shortcuts) { shortcuts.filter { it.folderId == null } }
-    val gridItems = remember(rootShortcuts, folders, shortcuts, settings.homeTileOrder) {
+    val orderedTileKeys = remember(rootShortcuts, folders, shortcuts, settings.homeTileOrder) {
+        HomeFolderLogic.orderedRootKeys(folders, shortcuts, settings.homeTileOrder)
+    }
+    val gridItems = remember(rootShortcuts, folders, shortcuts, orderedTileKeys) {
         val siteByKey = rootShortcuts.associateBy { HomeFolderLogic.siteKey(it.id) }
         val folderByKey = folders.associateBy { HomeFolderLogic.folderKey(it.id) }
-        val orderedKeys = HomeFolderLogic.orderedRootKeys(folders, shortcuts, settings.homeTileOrder)
         buildList<HomeTileItem> {
-            orderedKeys.forEach { key ->
+            orderedTileKeys.forEach { key ->
                 siteByKey[key]?.let { add(HomeTileItem.Site(it)) }
                 folderByKey[key]?.let { folder ->
                     add(HomeTileItem.Folder(folder, shortcuts.filter { it.folderId == folder.id }))
@@ -244,6 +247,20 @@ fun HomeScreen(
         }
     }
 
+    fun resolveCanonicalHomeInsert(sourceKey: String, targetKey: String, pointerAfterCenter: Boolean): Pair<String, Boolean>? {
+        val fromIdx = orderedTileKeys.indexOf(sourceKey)
+        val toIdx = orderedTileKeys.indexOf(targetKey)
+        val canonical = GridDragSlotLogic.resolveCanonicalDrop(
+            fromIndex = fromIdx,
+            targetIndex = toIdx,
+            pointerAfterCenter = pointerAfterCenter,
+            itemCount = orderedTileKeys.size,
+            columns = 4
+        ) ?: return null
+        val anchorKey = orderedTileKeys.getOrNull(canonical.targetIndex) ?: return null
+        return anchorKey to canonical.insertAfter
+    }
+
     fun updateDropHover(sourceId: String, currentCenter: Offset, excludeFolderId: String? = null) {
         var matchedFolder: String? = null
         var matchedMergeSite: String? = null
@@ -260,7 +277,7 @@ fun HomeScreen(
                 if (inner.contains(currentCenter)) {
                     matchedFolder = fid
                 } else {
-                    matchedTile = key to (currentCenter.x >= rect.center.x)
+                    matchedTile = resolveCanonicalHomeInsert(sourceKey, key, currentCenter.x >= rect.center.x)
                 }
                 break
             } else if (key.startsWith("site_")) {
@@ -276,7 +293,7 @@ fun HomeScreen(
                 if (centerBox.contains(currentCenter)) {
                     matchedMergeSite = sid
                 } else {
-                    matchedTile = key to (currentCenter.x >= rect.center.x)
+                    matchedTile = resolveCanonicalHomeInsert(sourceKey, key, currentCenter.x >= rect.center.x)
                 }
                 break
             }
@@ -299,7 +316,7 @@ fun HomeScreen(
         for ((key, rect) in tileBounds) {
             if (key == sourceKey || !rect.contains(currentCenter)) continue
             if (key.startsWith("site_") || key.startsWith("folder_")) {
-                matchedTile = key to (currentCenter.x >= rect.center.x)
+                matchedTile = resolveCanonicalHomeInsert(sourceKey, key, currentCenter.x >= rect.center.x)
                 break
             }
         }
@@ -311,11 +328,23 @@ fun HomeScreen(
         hoverInsertTile = matchedTile
     }
 
-    fun updateInFolderHover(sourceId: String, currentCenter: Offset) {
+    fun updateInFolderHover(sourceId: String, folderId: String, currentCenter: Offset) {
+        val folderItems = shortcuts.filter { it.folderId == folderId }
+        val fromIdx = folderItems.indexOfFirst { it.id == sourceId }
         var matched: Pair<String, Boolean>? = null
         for ((sid, rect) in folderTileBounds) {
             if (sid != sourceId && rect.contains(currentCenter)) {
-                matched = sid to (currentCenter.x >= rect.center.x)
+                val toIdx = folderItems.indexOfFirst { it.id == sid }
+                val canonical = GridDragSlotLogic.resolveCanonicalDrop(
+                    fromIndex = fromIdx,
+                    targetIndex = toIdx,
+                    pointerAfterCenter = currentCenter.x >= rect.center.x,
+                    itemCount = folderItems.size,
+                    columns = 4
+                )
+                matched = canonical?.let { c ->
+                    folderItems.getOrNull(c.targetIndex)?.id?.let { it to c.insertAfter }
+                }
                 break
             }
         }
@@ -972,7 +1001,7 @@ fun HomeScreen(
                                                                                 RufoxHaptics.confirm(view, settings.hapticsEnabled)
                                                                                 updateDropHover(sc.id, centerNow, excludeFolderId = shownFolder.id)
                                                                             } else {
-                                                                                updateInFolderHover(sc.id, centerNow)
+                                                                                updateInFolderHover(sc.id, shownFolder.id, centerNow)
                                                                             }
                                                                         } else {
                                                                             updateDropHover(sc.id, centerNow, excludeFolderId = shownFolder.id)

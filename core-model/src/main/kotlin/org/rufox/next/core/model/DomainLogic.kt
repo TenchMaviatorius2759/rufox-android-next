@@ -2,6 +2,7 @@ package org.rufox.next.core.model
 
 import java.net.IDN
 import java.net.URI
+import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
@@ -170,6 +171,49 @@ object RufoxDefaults {
 object RufoxUrlResolver {
     private val hostPattern = Regex("^[a-zA-Z0-9а-яА-ЯёЁ.-]+\\.[a-zA-Zа-яА-ЯёЁ]{2,}(:\\d+)?(/.*)?$")
     private val allowedAboutPages = setOf("about:blank", "about:config", "about:support", "about:memory", "about:networking", "about:addons")
+    private val validSchemeRegex = Regex("^([a-zA-Z][a-zA-Z0-9+.-]{1,31}):")
+    private val internalOrBlockedSchemes = setOf(
+        "http", "https", "about", "moz-extension", "blob", "data",
+        "javascript", "vbscript", "file", "content", "resource", "chrome",
+        "view-source", "ws", "wss", "ftp"
+    )
+    private val intentFallbackRegex = Regex("(?:^|;)S\\.browser_fallback_url=([^;]+)")
+
+    fun classifyExternalAppRequest(
+        uri: String,
+        triggerUri: String?,
+        isUserGesture: Boolean
+    ): ExternalAppRequest? {
+        val trimmed = uri.trim()
+        if (trimmed.isEmpty()) return null
+        val match = validSchemeRegex.find(trimmed) ?: return null
+        val scheme = match.groupValues[1].lowercase(Locale.ROOT)
+        if (scheme in internalOrBlockedSchemes) return null
+        val fallbackUrl = if (scheme == "intent") {
+            val fragment = trimmed.substringAfter("#Intent;", "")
+            val rawFallback = if (fragment.isNotEmpty()) {
+                intentFallbackRegex.find(fragment)?.groupValues?.getOrNull(1)
+            } else {
+                null
+            }
+            val decoded = rawFallback?.let {
+                runCatching { URLDecoder.decode(it, StandardCharsets.UTF_8.name()) }.getOrNull()
+            }
+            decoded?.takeIf {
+                isSafeNavigableUrl(it) && (it.startsWith("http://", true) || it.startsWith("https://", true))
+            }
+        } else {
+            null
+        }
+        val triggerHost = triggerUri?.let { extractHost(it) }.orEmpty()
+        return ExternalAppRequest(
+            uri = trimmed,
+            scheme = scheme,
+            triggerHost = triggerHost,
+            fallbackUrl = fallbackUrl,
+            isUserGesture = isUserGesture
+        )
+    }
 
     fun isSafeNavigableUrl(url: String): Boolean {
         val trimmed = url.trim().lowercase(Locale.ROOT)
@@ -541,12 +585,13 @@ object TabPartitionLogic {
             .toSet()
         val emittedGroups = HashSet<String>()
         val result = ArrayList<RufoxTab>(partition.size)
-        partition.forEach { tab ->
+        partition.filter { it.isPinned }.forEach { result.add(it) }
+        partition.filterNot { it.isPinned }.forEach { tab ->
             val gid = tab.groupId
             if (gid != null && gid in knownGroupIds) {
                 if (emittedGroups.add(gid)) {
                     partition.forEach { member ->
-                        if (member.groupId == gid) {
+                        if (!member.isPinned && member.groupId == gid) {
                             result.add(member)
                         }
                     }
@@ -1410,16 +1455,106 @@ object BookmarkFolderLogic {
         folders: List<BookmarkFolder>,
         folderId: String?
     ): String {
+        return folderPath(folders, folderId).joinToString(" / ") { it.name }
+    }
+
+    fun folderPath(
+        folders: List<BookmarkFolder>,
+        folderId: String?
+    ): List<BookmarkFolder> {
         val byId = folders.associateBy { it.id }
-        val parts = mutableListOf<String>()
+        val parts = mutableListOf<BookmarkFolder>()
+        val visited = HashSet<String>()
         var cur = folderId
         var guard = 0
-        while (cur != null && guard < 32) {
+        while (cur != null && guard < 32 && visited.add(cur)) {
             val f = byId[cur] ?: break
-            parts.add(f.name)
+            parts.add(f)
             cur = f.parentId
             guard += 1
         }
-        return parts.asReversed().joinToString(" / ")
+        return parts.asReversed()
+    }
+}
+
+data class CanonicalGridDrop(
+    val targetIndex: Int,
+    val insertAfter: Boolean,
+    val canonicalGap: Int
+)
+
+object GridDragSlotLogic {
+    fun resolveCanonicalDrop(
+        fromIndex: Int,
+        targetIndex: Int,
+        pointerAfterCenter: Boolean,
+        itemCount: Int,
+        columns: Int
+    ): CanonicalGridDrop? {
+        if (fromIndex < 0 || targetIndex < 0 || fromIndex == targetIndex || itemCount <= 1) return null
+        val smartAfter = TabReorderLogic.resolveSmartInsertAfter(fromIndex, targetIndex, pointerAfterCenter)
+        val gap = if (smartAfter) targetIndex + 1 else targetIndex
+        if (gap == fromIndex || gap == fromIndex + 1) return null
+        val sameRowLeftNeighbor = !smartAfter &&
+            targetIndex > 0 &&
+            columns > 1 &&
+            (targetIndex % columns != 0) &&
+            (targetIndex - 1 != fromIndex)
+        return if (sameRowLeftNeighbor) {
+            CanonicalGridDrop(
+                targetIndex = targetIndex - 1,
+                insertAfter = true,
+                canonicalGap = gap
+            )
+        } else {
+            CanonicalGridDrop(
+                targetIndex = targetIndex,
+                insertAfter = smartAfter,
+                canonicalGap = gap
+            )
+        }
+    }
+}
+
+object CertificateInfoParser {
+    fun extractDnAttribute(dn: String, key: String): String {
+        if (dn.isBlank()) return ""
+        val target = key.uppercase(Locale.ROOT)
+        val parts = mutableListOf<String>()
+        val current = StringBuilder()
+        var escaped = false
+        for (ch in dn) {
+            if (escaped) {
+                current.append(ch)
+                escaped = false
+            } else if (ch == '\\') {
+                escaped = true
+            } else if (ch == ',') {
+                parts.add(current.toString().trim())
+                current.setLength(0)
+            } else {
+                current.append(ch)
+            }
+        }
+        if (current.isNotEmpty()) {
+            parts.add(current.toString().trim())
+        }
+        for (part in parts) {
+            val eq = part.indexOf('=')
+            if (eq > 0) {
+                val attr = part.substring(0, eq).trim().uppercase(Locale.ROOT)
+                if (attr == target) {
+                    return part.substring(eq + 1).trim().trim('"')
+                }
+            }
+        }
+        return ""
+    }
+
+    fun isMinistryCaIssuer(issuerCn: String, issuerOrg: String): Boolean {
+        val combined = "$issuerCn $issuerOrg".lowercase(Locale.ROOT)
+        return combined.contains("russian trusted") ||
+            combined.contains("ministry of digital development") ||
+            combined.contains("минцифр")
     }
 }
