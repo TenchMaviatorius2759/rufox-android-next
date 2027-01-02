@@ -648,14 +648,33 @@ class DomainLogicTest {
         assertEquals(true, leftOfOne?.insertAfter)
         assertEquals(1, leftOfOne?.canonicalGap)
 
-        val noOpRightOfOne = GridDragSlotLogic.resolveCanonicalDrop(
+        val smartSwapTwoWithOne = GridDragSlotLogic.resolveCanonicalDrop(
             fromIndex = 2,
             targetIndex = 1,
             pointerAfterCenter = true,
             itemCount = 4,
             columns = 2
         )
-        assertNull(noOpRightOfOne)
+        assertEquals(rightOfZero, smartSwapTwoWithOne)
+
+        assertNull(
+            GridDragSlotLogic.resolveCanonicalDrop(
+                fromIndex = 2,
+                targetIndex = 2,
+                pointerAfterCenter = true,
+                itemCount = 4,
+                columns = 2
+            )
+        )
+        assertNull(
+            GridDragSlotLogic.resolveCanonicalDrop(
+                fromIndex = 0,
+                targetIndex = 0,
+                pointerAfterCenter = false,
+                itemCount = 1,
+                columns = 2
+            )
+        )
 
         val swapZeroWithOne = GridDragSlotLogic.resolveCanonicalDrop(
             fromIndex = 0,
@@ -666,17 +685,37 @@ class DomainLogicTest {
         )
         assertEquals(1, swapZeroWithOne?.targetIndex)
         assertEquals(true, swapZeroWithOne?.insertAfter)
+        assertEquals(2, swapZeroWithOne?.canonicalGap)
 
-        val homeDedup = GridDragSlotLogic.resolveCanonicalDrop(
+        val homeDedupLeft = GridDragSlotLogic.resolveCanonicalDrop(
             fromIndex = 0,
             targetIndex = 2,
             pointerAfterCenter = false,
             itemCount = 6,
             columns = 4
         )
-        assertEquals(1, homeDedup?.targetIndex)
-        assertEquals(true, homeDedup?.insertAfter)
-        assertEquals(2, homeDedup?.canonicalGap)
+        val homeDedupRight = GridDragSlotLogic.resolveCanonicalDrop(
+            fromIndex = 0,
+            targetIndex = 1,
+            pointerAfterCenter = true,
+            itemCount = 6,
+            columns = 4
+        )
+        assertEquals(homeDedupRight, homeDedupLeft)
+        assertEquals(1, homeDedupLeft?.targetIndex)
+        assertEquals(true, homeDedupLeft?.insertAfter)
+        assertEquals(2, homeDedupLeft?.canonicalGap)
+
+        val nextRowStart = GridDragSlotLogic.resolveCanonicalDrop(
+            fromIndex = 0,
+            targetIndex = 4,
+            pointerAfterCenter = false,
+            itemCount = 6,
+            columns = 4
+        )
+        assertEquals(4, nextRowStart?.targetIndex)
+        assertEquals(false, nextRowStart?.insertAfter)
+        assertEquals(4, nextRowStart?.canonicalGap)
     }
 
     @Test
