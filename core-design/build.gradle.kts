@@ -27,6 +27,7 @@ android {
 
 dependencies {
     api(project(":core-model"))
+    implementation(libs.androidx.activity.compose)
     implementation(libs.kotlinx.coroutines.android)
     api(platform(libs.androidx.compose.bom))
     api(libs.androidx.compose.ui)
