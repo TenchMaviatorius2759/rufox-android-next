@@ -99,9 +99,7 @@ import org.rufox.next.core.design.RufoxSegmentedGroup
 import org.rufox.next.core.design.RufoxSwitchRow
 import org.rufox.next.core.design.RufoxSegmentedRow
 import org.rufox.next.core.design.RufoxShapes
-import org.rufox.next.core.design.RufoxStatusPill
 import org.rufox.next.core.design.RufoxTopTitle
-import org.rufox.next.core.design.StatusTone
 import org.rufox.next.core.design.rufoxPressScale
 import org.rufox.next.core.design.rufoxTopScrollFade
 import org.rufox.next.core.model.DomainCookieGroup
@@ -184,7 +182,6 @@ private fun formatLibraryTime(epochMs: Long): String {
 @Composable
 fun HistoryScreen(
     history: List<RufoxHistoryItem>,
-    statusMessage: String? = null,
     listState: LazyListState = rememberLazyListState(),
     hapticsEnabled: Boolean,
     onOpenUrl: (String) -> Unit,
@@ -283,12 +280,6 @@ fun HistoryScreen(
             title = if (inSelectionMode) "Выбрано: ${selectedKeys.size}" else "История",
             subtitle = if (inSelectionMode) "Нажмите на записи для выбора" else null
         )
-
-        if (!statusMessage.isNullOrBlank()) {
-            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                RufoxStatusPill(text = statusMessage, tone = StatusTone.OK)
-            }
-        }
 
         LazyColumn(
             state = listState,
@@ -759,7 +750,6 @@ fun DownloadsScreen(
     downloads: List<RufoxDownloadItem>,
     downloadFolderPath: String,
     deletePolicy: DownloadDeletePolicy,
-    statusMessage: String? = null,
     listState: LazyListState = rememberLazyListState(),
     hapticsEnabled: Boolean,
     onOpenDownload: (RufoxDownloadItem) -> Unit,
@@ -867,12 +857,6 @@ fun DownloadsScreen(
             title = if (inSelectionMode) "Выбрано: ${selectedIds.size}" else "Загрузки",
             subtitle = if (inSelectionMode) "Нажмите на загрузки для выбора" else downloadFolderPath
         )
-
-        if (!statusMessage.isNullOrBlank()) {
-            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                RufoxStatusPill(text = statusMessage, tone = StatusTone.OK)
-            }
-        }
 
         LazyColumn(
             state = listState,
@@ -1552,7 +1536,6 @@ fun CookiesScreen(
     cookieAutoDelete: Boolean,
     keptSites: Set<String>,
     isLoading: Boolean,
-    statusMessage: String?,
     listState: LazyListState = rememberLazyListState(),
     hapticsEnabled: Boolean,
     onToggleAutoDelete: (Boolean) -> Unit,
@@ -1630,18 +1613,6 @@ fun CookiesScreen(
                     )
                 }
                 Spacer(Modifier.height(8.dp))
-                AnimatedVisibility(
-                    visible = !statusMessage.isNullOrBlank(),
-                    enter = RufoxMotion.expandSectionEnter(),
-                    exit = RufoxMotion.expandSectionExit()
-                ) {
-                    if (!statusMessage.isNullOrBlank()) {
-                        Column {
-                            RufoxStatusPill(text = statusMessage, tone = StatusTone.OK)
-                            Spacer(Modifier.height(8.dp))
-                        }
-                    }
-                }
             }
 
             if (filtered.isEmpty()) {

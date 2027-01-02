@@ -99,6 +99,7 @@ class MainActivity : ComponentActivity() {
     private var pendingDownload by mutableStateOf<PendingDownloadRequest?>(null)
     private var pendingWebPrompt by mutableStateOf<WebPromptRequest?>(null)
     private var pendingExtensionOptionsUrl by mutableStateOf<String?>(null)
+    private var pendingActivityNotice by mutableStateOf<Pair<String, Boolean>?>(null)
     private var popupRouteRequest by mutableIntStateOf(0)
     private var settledImeBottomPx by mutableIntStateOf(0)
     private var imeAnimationRunning: Boolean = false
@@ -468,6 +469,7 @@ class MainActivity : ComponentActivity() {
                 pendingDownload = pendingDownload,
                 pendingWebPrompt = pendingWebPrompt,
                 pendingExtensionOptionsUrl = pendingExtensionOptionsUrl,
+                pendingActivityNotice = pendingActivityNotice,
                 extensionsRevision = extensionsRevision,
                 popupRouteRequest = popupRouteRequest,
                 onClearExternalUrl = { pendingExternalUrl = null },
@@ -483,6 +485,7 @@ class MainActivity : ComponentActivity() {
                 },
                 onClearWebPrompt = { pendingWebPrompt = null },
                 onClearExtensionOptionsUrl = { pendingExtensionOptionsUrl = null },
+                onClearActivityNotice = { pendingActivityNotice = null },
                 onOpenSystemNotifications = {
                     RufoxNotificationHub.openSystemNotificationSettings(this@MainActivity)
                 },
@@ -1011,13 +1014,12 @@ class MainActivity : ComponentActivity() {
             lifecycleScope.launch(Dispatchers.IO) {
                 val saved = exportRootCaToDownloads(der)
                 withContext(Dispatchers.Main) {
-                    val msg = if (saved) {
-                        "Файл russian_trusted_root_ca.cer сохранён в Загрузки. Откройте: Установить сертификат → Сертификат ЦС"
-                    } else {
-                        "Не удалось сохранить сертификат в Загрузки"
-                    }
-                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
                     if (saved) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Файл russian_trusted_root_ca.cer сохранён в Загрузки. Откройте: Установить сертификат → Сертификат ЦС",
+                            Toast.LENGTH_LONG
+                        ).show()
                         val opened = runCatching {
                             startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
                             true
@@ -1025,6 +1027,8 @@ class MainActivity : ComponentActivity() {
                         if (!opened) {
                             runCatching { startActivity(Intent(Settings.ACTION_SETTINGS)) }
                         }
+                    } else {
+                        pendingActivityNotice = "Не удалось сохранить сертификат в Загрузки" to true
                     }
                 }
             }

@@ -1335,3 +1335,91 @@ object DynamicToolbarSnapLogic {
         return prevPath != nextPath
     }
 }
+
+object BookmarkFolderLogic {
+    fun validFolderIds(folders: List<BookmarkFolder>): Set<String> {
+        return folders.mapTo(HashSet(folders.size)) { it.id }
+    }
+
+    fun isDescendantOrSame(
+        folders: List<BookmarkFolder>,
+        candidateId: String?,
+        ancestorId: String
+    ): Boolean {
+        val byId = folders.associateBy { it.id }
+        var cur = candidateId
+        var guard = 0
+        while (cur != null && guard < 64) {
+            if (cur == ancestorId) return true
+            cur = byId[cur]?.parentId
+            guard += 1
+        }
+        return false
+    }
+
+    fun collectSubtreeFolderIds(
+        folders: List<BookmarkFolder>,
+        rootFolderIds: Collection<String>
+    ): Set<String> {
+        val visited = rootFolderIds.toMutableSet()
+        val queue = ArrayDeque<String>()
+        rootFolderIds.forEach { queue.addLast(it) }
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            folders.forEach { child ->
+                if (child.parentId == cur && visited.add(child.id)) {
+                    queue.addLast(child.id)
+                }
+            }
+        }
+        return visited
+    }
+
+    fun childFolders(
+        folders: List<BookmarkFolder>,
+        parentId: String?,
+        excludedIds: Set<String> = emptySet()
+    ): List<BookmarkFolder> {
+        val valid = validFolderIds(folders)
+        return folders
+            .filter { folder ->
+                folder.id !in excludedIds &&
+                    if (parentId == null) {
+                        folder.parentId == null || folder.parentId !in valid
+                    } else {
+                        folder.parentId == parentId
+                    }
+            }
+            .sortedWith(compareBy<BookmarkFolder> { it.position }.thenBy { it.name.lowercase(Locale.ROOT) })
+    }
+
+    fun countBookmarksInSubtree(
+        folders: List<BookmarkFolder>,
+        bookmarks: List<RufoxBookmark>,
+        folderId: String?
+    ): Int {
+        val valid = validFolderIds(folders)
+        if (folderId == null) {
+            return bookmarks.count { it.folderId == null || it.folderId !in valid }
+        }
+        val subtree = collectSubtreeFolderIds(folders, listOf(folderId))
+        return bookmarks.count { it.folderId in subtree }
+    }
+
+    fun folderBreadcrumb(
+        folders: List<BookmarkFolder>,
+        folderId: String?
+    ): String {
+        val byId = folders.associateBy { it.id }
+        val parts = mutableListOf<String>()
+        var cur = folderId
+        var guard = 0
+        while (cur != null && guard < 32) {
+            val f = byId[cur] ?: break
+            parts.add(f.name)
+            cur = f.parentId
+            guard += 1
+        }
+        return parts.asReversed().joinToString(" / ")
+    }
+}

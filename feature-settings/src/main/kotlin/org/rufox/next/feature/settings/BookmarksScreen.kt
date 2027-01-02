@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,13 +22,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -78,31 +76,28 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import org.rufox.next.core.design.LocalRufoxColors
+import org.rufox.next.core.design.RufoxBookmarkEditorOverlay
+import org.rufox.next.core.design.RufoxBookmarkFolderPickerOverlay
 import org.rufox.next.core.design.RufoxBottomDock
 import org.rufox.next.core.design.RufoxCircleButton
 import org.rufox.next.core.design.RufoxExpandableSearchBar
 import org.rufox.next.core.design.RufoxFaviconIcon
+import org.rufox.next.core.design.RufoxGlassDialogOverlay
 import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.design.RufoxIcons
 import org.rufox.next.core.design.RufoxMotion
 import org.rufox.next.core.design.RufoxPillButton
-import org.rufox.next.core.design.RufoxSectionLabel
 import org.rufox.next.core.design.RufoxSegmentedGroup
 import org.rufox.next.core.design.RufoxSegmentedRow
 import org.rufox.next.core.design.RufoxShapes
-import org.rufox.next.core.design.RufoxStatusPill
 import org.rufox.next.core.design.RufoxTopTitle
-import org.rufox.next.core.design.StatusTone
 import org.rufox.next.core.design.rufoxTopScrollFade
 import org.rufox.next.core.model.BookmarkFolder
+import org.rufox.next.core.model.BookmarkFolderLogic
 import org.rufox.next.core.model.BookmarkSortOrder
 import org.rufox.next.core.model.RufoxBookmark
 import org.rufox.next.core.model.RufoxUrlResolver
-
-private data class FolderTreeRow(
-    val folder: BookmarkFolder,
-    val depth: Int
-)
+import java.util.UUID
 
 private data class PendingMovePayload(
     val folderIds: Set<String>,
@@ -120,7 +115,6 @@ fun BookmarksScreen(
     folders: List<BookmarkFolder>,
     bookmarks: List<RufoxBookmark>,
     sortOrder: BookmarkSortOrder,
-    statusMessage: String?,
     listState: LazyListState = rememberLazyListState(),
     hapticsEnabled: Boolean,
     onOpenUrl: (String) -> Unit,
@@ -130,17 +124,19 @@ fun BookmarksScreen(
     onChangeSortOrder: (BookmarkSortOrder) -> Unit,
     onAddBookmark: (title: String, url: String, folderId: String?) -> Unit,
     onUpdateBookmark: (id: String, title: String, url: String, folderId: String?) -> Unit,
-    onAddFolder: (name: String, parentId: String?) -> Unit,
+    onAddFolder: (id: String, name: String, parentId: String?) -> Unit,
     onRenameFolder: (folderId: String, name: String) -> Unit,
     onCommitOrder: (parentFolderId: String?, orderedEntries: List<Pair<Boolean, String>>) -> Unit,
     onMoveEntries: (folderIds: Set<String>, bookmarkIds: Set<String>, targetFolderId: String?) -> Unit,
     onDeleteEntries: (folderIds: Set<String>, bookmarkIds: Set<String>) -> Unit,
+    onDeleteBookmarkQuick: (RufoxBookmark) -> Unit = { onDeleteEntries(emptySet(), setOf(it.id)) },
     onExportBookmarksHtml: () -> Unit,
     onImportBookmarksHtml: () -> Unit,
     onBack: () -> Unit
 ) {
     val view = LocalView.current
     val ext = LocalRufoxColors.current
+    val glass = ext.glass
     val saveableStateHolder = rememberSaveableStateHolder()
 
     var activeFolderId by remember { mutableStateOf<String?>(null) }
@@ -151,14 +147,16 @@ fun BookmarksScreen(
 
     var showSortDialog by remember { mutableStateOf(false) }
     var showTransferDialog by remember { mutableStateOf(false) }
-    var showAddDialog by remember { mutableStateOf(false) }
+    var showAddMenu by remember { mutableStateOf(false) }
+    var creatingBookmark by remember { mutableStateOf(false) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
     var editingBookmark by remember { mutableStateOf<RufoxBookmark?>(null) }
     var editingFolder by remember { mutableStateOf<BookmarkFolder?>(null) }
     var pendingMove by remember { mutableStateOf<PendingMovePayload?>(null) }
     var pendingDelete by remember { mutableStateOf<PendingDeletePayload?>(null) }
 
     val foldersById = remember(folders) { folders.associateBy { it.id } }
-    val validFolderIds = remember(folders) { folders.map { it.id }.toSet() }
+    val validFolderIds = remember(folders) { BookmarkFolderLogic.validFolderIds(folders) }
     val activeFolder = activeFolderId?.let { foldersById[it] }
     if (activeFolderId != null && activeFolder == null) {
         activeFolderId = null
@@ -166,54 +164,15 @@ fun BookmarksScreen(
 
     val inSelectionMode = selectedKeys.isNotEmpty()
 
-    fun isDescendantOrSame(candidateId: String?, ancestorId: String): Boolean {
-        var cur = candidateId
-        var guard = 0
-        while (cur != null && guard < 64) {
-            if (cur == ancestorId) return true
-            cur = foldersById[cur]?.parentId
-            guard += 1
-        }
-        return false
-    }
-
-    fun folderBreadcrumb(folderId: String?): String {
-        val parts = mutableListOf<String>()
-        var cur = folderId
-        var guard = 0
-        while (cur != null && guard < 32) {
-            val f = foldersById[cur] ?: break
-            parts.add(f.name)
-            cur = f.parentId
-            guard += 1
-        }
-        return parts.asReversed().joinToString(" / ")
-    }
-
-    fun collectSubtreeFolderIds(rootFolderIds: Collection<String>): Set<String> {
-        val visited = rootFolderIds.toMutableSet()
-        val queue = ArrayDeque<String>()
-        rootFolderIds.forEach { queue.addLast(it) }
-        while (queue.isNotEmpty()) {
-            val cur = queue.removeFirst()
-            folders.forEach { child ->
-                if (child.parentId == cur && visited.add(child.id)) {
-                    queue.addLast(child.id)
-                }
-            }
-        }
-        return visited
-    }
-
     fun subtreeCounts(folderId: String): Pair<Int, Int> {
-        val allFolders = collectSubtreeFolderIds(listOf(folderId))
+        val allFolders = BookmarkFolderLogic.collectSubtreeFolderIds(folders, listOf(folderId))
         val subCount = (allFolders.size - 1).coerceAtLeast(0)
         val bmCount = bookmarks.count { it.folderId in allFolders }
         return subCount to bmCount
     }
 
     fun collectUrlsForFolder(folderId: String): List<String> {
-        val allFolders = collectSubtreeFolderIds(listOf(folderId))
+        val allFolders = BookmarkFolderLogic.collectSubtreeFolderIds(folders, listOf(folderId))
         return bookmarks
             .filter { it.folderId in allFolders }
             .sortedBy { it.position }
@@ -320,8 +279,8 @@ fun BookmarksScreen(
         handleBackAction()
     }
 
-    val activeBreadcrumb = remember(activeFolderId, foldersById) {
-        if (activeFolderId == null) null else folderBreadcrumb(activeFolderId)
+    val activeBreadcrumb = remember(activeFolderId, folders) {
+        if (activeFolderId == null) null else BookmarkFolderLogic.folderBreadcrumb(folders, activeFolderId)
     }
     val rootSummary = remember(folders, bookmarks, validFolderIds) {
         val fCount = folders.count { it.parentId == null || it.parentId !in validFolderIds }
@@ -334,6 +293,7 @@ fun BookmarksScreen(
         }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -351,12 +311,6 @@ fun BookmarksScreen(
                 activeBreadcrumb ?: rootSummary
             }
         )
-
-        if (!statusMessage.isNullOrBlank()) {
-            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                RufoxStatusPill(text = statusMessage, tone = StatusTone.OK)
-            }
-        }
 
         AnimatedContent(
             targetState = activeFolderId,
@@ -381,7 +335,7 @@ fun BookmarksScreen(
                 val canDropCheck: (String, String) -> Boolean = { sourceKey, targetFolderId ->
                     val entry = entries.firstOrNull { it.key == sourceKey }
                     when (entry) {
-                        is BookmarkListEntry.Folder -> !isDescendantOrSame(targetFolderId, entry.id)
+                        is BookmarkListEntry.Folder -> !BookmarkFolderLogic.isDescendantOrSame(folders, targetFolderId, entry.id)
                         is BookmarkListEntry.Bookmark -> true
                         null -> false
                     }
@@ -465,7 +419,7 @@ fun BookmarksScreen(
                                         else -> "Закладок: ${entry.bookmarkCount}"
                                     }
                                     if (query.isNotBlank() && entry.folder.parentId != null) {
-                                        val path = folderBreadcrumb(entry.folder.parentId)
+                                        val path = BookmarkFolderLogic.folderBreadcrumb(folders, entry.folder.parentId)
                                         if (path.isNotEmpty()) "$base · $path" else base
                                     } else {
                                         base
@@ -474,7 +428,7 @@ fun BookmarksScreen(
                                 is BookmarkListEntry.Bookmark -> {
                                     val host = RufoxUrlResolver.extractHost(entry.bookmark.url).ifEmpty { entry.bookmark.url }
                                     if (query.isNotBlank() && entry.bookmark.folderId != null) {
-                                        val path = folderBreadcrumb(entry.bookmark.folderId)
+                                        val path = BookmarkFolderLogic.folderBreadcrumb(folders, entry.bookmark.folderId)
                                         if (path.isNotEmpty()) "$host · $path" else host
                                     } else {
                                         host
@@ -781,19 +735,184 @@ fun BookmarksScreen(
                                 onExpandedChange = { searchExpanded = it },
                                 onQueryChange = { query = it }
                             )
-                            RufoxCircleButton(
-                                icon = Icons.Rounded.Add,
-                                contentDescription = "Добавить закладку или папку",
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                                hapticsEnabled = hapticsEnabled,
-                                onClick = { showAddDialog = true }
-                            )
+                            Box {
+                                RufoxCircleButton(
+                                    icon = Icons.Rounded.Add,
+                                    contentDescription = "Добавить закладку или папку",
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                    hapticsEnabled = hapticsEnabled,
+                                    onClick = { showAddMenu = true }
+                                )
+                                DropdownMenu(
+                                    expanded = showAddMenu,
+                                    onDismissRequest = { showAddMenu = false },
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    shape = RoundedCornerShape(18.dp)
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Добавить закладку") },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            showAddMenu = false
+                                            creatingBookmark = true
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Новая папка") },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            showAddMenu = false
+                                            showCreateFolderDialog = true
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    RufoxBookmarkEditorOverlay(
+        visible = creatingBookmark || editingBookmark != null,
+        editingBookmark = editingBookmark,
+        initialFolderId = activeFolderId,
+        folders = folders,
+        bookmarks = bookmarks,
+        hapticsEnabled = hapticsEnabled,
+        onSave = { id, title, rawUrl, folderId ->
+            if (id == null) {
+                onAddBookmark(title, rawUrl, folderId)
+            } else {
+                onUpdateBookmark(id, title, rawUrl, folderId)
+            }
+        },
+        onDelete = { bm -> onDeleteBookmarkQuick(bm) },
+        onCreateFolder = onAddFolder,
+        onDismiss = {
+            creatingBookmark = false
+            editingBookmark = null
+        }
+    )
+
+    val moveRequest = pendingMove
+    val moveExcluded = remember(folders, moveRequest?.folderIds) {
+        val fids = moveRequest?.folderIds.orEmpty()
+        if (fids.isEmpty()) emptySet() else BookmarkFolderLogic.collectSubtreeFolderIds(folders, fids)
+    }
+    RufoxBookmarkFolderPickerOverlay(
+        visible = moveRequest != null,
+        folders = folders,
+        bookmarks = bookmarks,
+        initialFolderId = moveRequest?.initialTargetFolderId,
+        excludedFolderIds = moveExcluded,
+        hapticsEnabled = hapticsEnabled,
+        onCreateFolder = onAddFolder,
+        onSelectFolder = { targetId ->
+            if (moveRequest != null) {
+                onMoveEntries(moveRequest.folderIds, moveRequest.bookmarkIds, targetId)
+            }
+            selectedKeys = emptySet()
+            pendingMove = null
+        },
+        onDismiss = { pendingMove = null }
+    )
+
+    if (showCreateFolderDialog) {
+        var folderTitle by remember { mutableStateOf(TextFieldValue("")) }
+        val focusRequester = remember { FocusRequester() }
+        LaunchedEffect(Unit) {
+            runCatching { focusRequester.requestFocus() }
+        }
+        BackHandler(enabled = true) { showCreateFolderDialog = false }
+        RufoxGlassDialogOverlay(
+            visible = true,
+            title = "Новая папка",
+            onDismiss = { showCreateFolderDialog = false },
+            buttons = {
+                RufoxPillButton(
+                    text = "Отмена",
+                    primary = false,
+                    containerColor = glass.modalInnerCardElevated,
+                    hapticsEnabled = hapticsEnabled
+                ) { showCreateFolderDialog = false }
+                RufoxPillButton(
+                    text = "Создать",
+                    hapticsEnabled = hapticsEnabled
+                ) {
+                    val clean = folderTitle.text.trim()
+                    if (clean.isNotBlank()) {
+                        onAddFolder(UUID.randomUUID().toString(), clean, activeFolderId)
+                        showCreateFolderDialog = false
+                    }
+                }
+            }
+        ) {
+            OutlinedTextField(
+                value = folderTitle,
+                onValueChange = { folderTitle = it },
+                label = { Text("Название папки") },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester)
+            )
+        }
+    }
+
+    editingFolder?.let { folder ->
+        var nameInput by remember(folder.id) {
+            mutableStateOf(TextFieldValue(folder.name, TextRange(0, folder.name.length)))
+        }
+        val focusRequester = remember(folder.id) { FocusRequester() }
+        LaunchedEffect(folder.id) {
+            runCatching { focusRequester.requestFocus() }
+        }
+        BackHandler(enabled = true) { editingFolder = null }
+        RufoxGlassDialogOverlay(
+            visible = true,
+            title = "Переименовать папку",
+            onDismiss = { editingFolder = null },
+            buttons = {
+                RufoxPillButton(
+                    text = "Отмена",
+                    primary = false,
+                    containerColor = glass.modalInnerCardElevated,
+                    hapticsEnabled = hapticsEnabled
+                ) { editingFolder = null }
+                RufoxPillButton(
+                    text = "Сохранить",
+                    hapticsEnabled = hapticsEnabled
+                ) {
+                    val clean = nameInput.text.trim()
+                    if (clean.isNotBlank()) {
+                        if (clean != folder.name) {
+                            onRenameFolder(folder.id, clean)
+                        }
+                        editingFolder = null
+                    }
+                }
+            }
+        ) {
+            OutlinedTextField(
+                value = nameInput,
+                onValueChange = { nameInput = it },
+                label = { Text("Название папки") },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester)
+            )
+        }
+    }
     }
 
     if (showSortDialog) {
@@ -866,267 +985,9 @@ fun BookmarksScreen(
         )
     }
 
-    if (showAddDialog) {
-        var modeFolder by remember { mutableStateOf(false) }
-        var title by remember { mutableStateOf("") }
-        var url by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showAddDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
-            title = { Text(if (modeFolder) "Новая папка" else "Новая закладка", style = MaterialTheme.typography.titleMedium) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        RufoxPillButton(text = "Закладка", primary = !modeFolder) { modeFolder = false }
-                        RufoxPillButton(text = "Папка", primary = modeFolder) { modeFolder = true }
-                    }
-                    OutlinedTextField(
-                        value = title,
-                        onValueChange = { title = it },
-                        label = { Text("Название") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (!modeFolder) {
-                        OutlinedTextField(
-                            value = url,
-                            onValueChange = { url = it },
-                            label = { Text("Адрес (https://...)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            },
-            dismissButton = { RufoxPillButton(text = "Отмена", primary = false) { showAddDialog = false } },
-            confirmButton = {
-                RufoxPillButton(text = "Добавить") {
-                    if (modeFolder) {
-                        if (title.isNotBlank()) {
-                            onAddFolder(title.trim(), activeFolderId)
-                            showAddDialog = false
-                        }
-                    } else if (url.isNotBlank()) {
-                        onAddBookmark(title.trim().ifEmpty { url.trim() }, url.trim(), activeFolderId)
-                        showAddDialog = false
-                    }
-                }
-            }
-        )
-    }
-
-    editingBookmark?.let { target ->
-        var titleInput by remember(target.id) { mutableStateOf(target.title) }
-        var urlInput by remember(target.id) { mutableStateOf(target.url) }
-        var folderChoice by remember(target.id) { mutableStateOf(target.folderId) }
-        val treeRows = remember(folders) { buildFolderTreeRows(folders, emptySet()) }
-        AlertDialog(
-            onDismissRequest = { editingBookmark = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
-            title = { Text("Изменить закладку", style = MaterialTheme.typography.titleMedium) },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .heightIn(max = 380.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = titleInput,
-                        onValueChange = { titleInput = it },
-                        label = { Text("Название") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = urlInput,
-                        onValueChange = { urlInput = it },
-                        label = { Text("Адрес") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (treeRows.isNotEmpty()) {
-                        RufoxSectionLabel(text = "Папка", muted = true)
-                        BookmarkFolderTreeSelector(
-                            rows = treeRows,
-                            selectedFolderId = folderChoice,
-                            hapticsEnabled = hapticsEnabled,
-                            onSelect = { folderChoice = it }
-                        )
-                    }
-                }
-            },
-            dismissButton = {
-                RufoxPillButton(text = "Удалить", primary = false, danger = true) {
-                    editingBookmark = null
-                    pendingDelete = PendingDeletePayload(emptySet(), setOf(target.id))
-                }
-            },
-            confirmButton = {
-                RufoxPillButton(text = "Сохранить") {
-                    if (urlInput.isNotBlank()) {
-                        onUpdateBookmark(
-                            target.id,
-                            titleInput.trim().ifEmpty { urlInput.trim() },
-                            urlInput.trim(),
-                            folderChoice
-                        )
-                        editingBookmark = null
-                    }
-                }
-            }
-        )
-    }
-
-    editingFolder?.let { folder ->
-        var nameInput by remember(folder.id) {
-            mutableStateOf(TextFieldValue(folder.name, TextRange(0, folder.name.length)))
-        }
-        val focusRequester = remember(folder.id) { FocusRequester() }
-        LaunchedEffect(folder.id) {
-            runCatching { focusRequester.requestFocus() }
-        }
-        var parentChoice by remember(folder.id) { mutableStateOf(folder.parentId) }
-        val excluded = remember(folders, folder.id) { collectSubtreeFolderIds(listOf(folder.id)) }
-        val treeRows = remember(folders, excluded) { buildFolderTreeRows(folders, excluded) }
-        AlertDialog(
-            onDismissRequest = { editingFolder = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
-            title = { Text("Редактировать папку", style = MaterialTheme.typography.titleMedium) },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .heightIn(max = 380.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = nameInput,
-                        onValueChange = { nameInput = it },
-                        label = { Text("Название папки") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focusRequester)
-                    )
-                    if (treeRows.isNotEmpty() || folder.parentId != null) {
-                        RufoxSectionLabel(text = "Расположение", muted = true)
-                        BookmarkFolderTreeSelector(
-                            rows = treeRows,
-                            selectedFolderId = parentChoice,
-                            hapticsEnabled = hapticsEnabled,
-                            onSelect = { parentChoice = it }
-                        )
-                    }
-                }
-            },
-            dismissButton = {
-                RufoxPillButton(text = "Удалить", primary = false, danger = true) {
-                    editingFolder = null
-                    pendingDelete = PendingDeletePayload(setOf(folder.id), emptySet())
-                }
-            },
-            confirmButton = {
-                RufoxPillButton(text = "Сохранить") {
-                    val clean = nameInput.text.trim()
-                    if (clean.isNotBlank()) {
-                        if (clean != folder.name) {
-                            onRenameFolder(folder.id, clean)
-                        }
-                        if (parentChoice != folder.parentId) {
-                            onMoveEntries(setOf(folder.id), emptySet(), parentChoice)
-                        }
-                        editingFolder = null
-                    }
-                }
-            }
-        )
-    }
-
-    pendingMove?.let { move ->
-        val excluded = remember(folders, move.folderIds) {
-            if (move.folderIds.isEmpty()) emptySet() else collectSubtreeFolderIds(move.folderIds)
-        }
-        val treeRows = remember(folders, excluded) { buildFolderTreeRows(folders, excluded) }
-        var targetChoice by remember(move) { mutableStateOf(move.initialTargetFolderId) }
-        var creatingNewFolder by remember { mutableStateOf(false) }
-        var newFolderName by remember { mutableStateOf("") }
-
-        AlertDialog(
-            onDismissRequest = { pendingMove = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RufoxShapes.Dialog,
-            title = { Text("Переместить в папку", style = MaterialTheme.typography.titleMedium) },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .heightIn(max = 380.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    BookmarkFolderTreeSelector(
-                        rows = treeRows,
-                        selectedFolderId = targetChoice,
-                        hapticsEnabled = hapticsEnabled,
-                        onSelect = { targetChoice = it }
-                    )
-                    if (creatingNewFolder) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedTextField(
-                                value = newFolderName,
-                                onValueChange = { newFolderName = it },
-                                label = { Text("Новая подпапка") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            RufoxCircleButton(
-                                icon = Icons.Rounded.Check,
-                                contentDescription = "Создать папку",
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                                hapticsEnabled = hapticsEnabled,
-                                onClick = {
-                                    val clean = newFolderName.trim()
-                                    if (clean.isNotBlank()) {
-                                        onAddFolder(clean, targetChoice)
-                                        newFolderName = ""
-                                        creatingNewFolder = false
-                                    }
-                                }
-                            )
-                        }
-                    } else {
-                        RufoxSegmentedRow(
-                            title = "Создать папку здесь",
-                            shape = RufoxShapes.Card,
-                            icon = Icons.Rounded.CreateNewFolder,
-                            hapticsEnabled = hapticsEnabled,
-                            onClick = { creatingNewFolder = true }
-                        )
-                    }
-                }
-            },
-            dismissButton = { RufoxPillButton(text = "Отмена", primary = false) { pendingMove = null } },
-            confirmButton = {
-                RufoxPillButton(text = "Переместить") {
-                    onMoveEntries(move.folderIds, move.bookmarkIds, targetChoice)
-                    selectedKeys = emptySet()
-                    pendingMove = null
-                }
-            }
-        )
-    }
-
     pendingDelete?.let { del ->
         val allRemovedFolders = remember(folders, del.folderIds) {
-            if (del.folderIds.isEmpty()) emptySet() else collectSubtreeFolderIds(del.folderIds)
+            if (del.folderIds.isEmpty()) emptySet() else BookmarkFolderLogic.collectSubtreeFolderIds(folders, del.folderIds)
         }
         val nestedBookmarksCount = remember(bookmarks, allRemovedFolders, del.bookmarkIds) {
             bookmarks.count { bm ->
@@ -1411,76 +1272,4 @@ private fun BookmarkEntryDropdownMenu(
             }
         )
     }
-}
-
-@Composable
-private fun BookmarkFolderTreeSelector(
-    rows: List<FolderTreeRow>,
-    selectedFolderId: String?,
-    hapticsEnabled: Boolean,
-    onSelect: (String?) -> Unit
-) {
-    val total = rows.size + 1
-    RufoxSegmentedGroup {
-        RufoxSegmentedRow(
-            title = "Закладки (корень)",
-            shape = RufoxShapes.segmented(0, total),
-            icon = Icons.Rounded.Folder,
-            hapticsEnabled = hapticsEnabled,
-            onClick = { onSelect(null) },
-            trailing = {
-                Icon(
-                    imageVector = if (selectedFolderId == null) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
-                    contentDescription = null,
-                    tint = if (selectedFolderId == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        )
-        rows.forEachIndexed { idx, row ->
-            val selected = selectedFolderId == row.folder.id
-            val indentPrefix = if (row.depth > 0) "  ".repeat(row.depth) + "↳ " else ""
-            RufoxSegmentedRow(
-                title = indentPrefix + row.folder.name,
-                shape = RufoxShapes.segmented(idx + 1, total),
-                icon = Icons.Rounded.Folder,
-                hapticsEnabled = hapticsEnabled,
-                onClick = { onSelect(row.folder.id) },
-                trailing = {
-                    Icon(
-                        imageVector = if (selected) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
-                        contentDescription = null,
-                        tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            )
-        }
-    }
-}
-
-private fun buildFolderTreeRows(
-    folders: List<BookmarkFolder>,
-    excludedIds: Set<String>
-): List<FolderTreeRow> {
-    val validIds = folders.map { it.id }.toSet()
-    val visited = mutableSetOf<String>()
-    val result = mutableListOf<FolderTreeRow>()
-
-    fun walk(parentId: String?, depth: Int) {
-        val children = if (parentId == null) {
-            folders.filter { it.parentId == null || it.parentId !in validIds }
-        } else {
-            folders.filter { it.parentId == parentId }
-        }.sortedWith(compareBy<BookmarkFolder> { it.position }.thenBy { it.name.lowercase() })
-
-        for (child in children) {
-            if (child.id in excludedIds || !visited.add(child.id)) continue
-            result.add(FolderTreeRow(child, depth))
-            if (depth < 16) {
-                walk(child.id, depth + 1)
-            }
-        }
-    }
-
-    walk(null, 0)
-    return result
 }

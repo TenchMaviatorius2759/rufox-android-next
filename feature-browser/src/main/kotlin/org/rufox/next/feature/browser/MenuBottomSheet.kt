@@ -5,15 +5,11 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -45,7 +41,6 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreateNewFolder
@@ -93,7 +88,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.rufox.next.core.design.LocalRufoxColors
 import org.rufox.next.core.design.RufoxAdaptiveGlassSurface
@@ -147,6 +141,7 @@ fun RufoxMenuBottomSheet(
     onCopyUrl: (String) -> Unit,
     onShareUrl: (String) -> Unit,
     onToggleBookmark: () -> Unit,
+    onEditBookmark: () -> Unit = {},
     onToggleDesktopTab: () -> Unit,
     onTranslatePage: () -> Unit,
     onLongPressTranslate: () -> Unit = onTranslatePage,
@@ -164,7 +159,6 @@ fun RufoxMenuBottomSheet(
     val glass = ext.glass
     val modalSpec = remember { RufoxGlassRole.MODAL_SHEET.spec() }
     var urlExpanded by remember(visible, activeTab?.url) { mutableStateOf(false) }
-    var urlCopied by remember(visible, activeTab?.url) { mutableStateOf(false) }
     val dragOffsetY = remember { Animatable(0f) }
     var sheetHeightPx by remember { mutableFloatStateOf(0f) }
     val dismissThresholdPx = with(density) { 92.dp.toPx() }
@@ -172,13 +166,6 @@ fun RufoxMenuBottomSheet(
     LaunchedEffect(visible) {
         if (visible) {
             dragOffsetY.snapTo(0f)
-        }
-    }
-
-    LaunchedEffect(urlCopied) {
-        if (urlCopied) {
-            delay(750L)
-            onDismiss()
         }
     }
 
@@ -315,16 +302,6 @@ fun RufoxMenuBottomSheet(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f)
                                         )
-                                        AnimatedVisibility(
-                                            visible = urlCopied,
-                                            enter = fadeIn(tween(180)) + scaleIn(
-                                                initialScale = 0.85f,
-                                                animationSpec = tween(220, easing = RufoxMotion.emphasizedDecelerate)
-                                            ),
-                                            exit = fadeOut(tween(120))
-                                        ) {
-                                            RufoxStatusPill(text = "Скопировано", tone = StatusTone.OK)
-                                        }
                                     }
                                     Text(
                                         text = activeTab.url,
@@ -341,14 +318,13 @@ fun RufoxMenuBottomSheet(
                                 ) {
                                     SiteInlineIconChip(
                                         icon = Icons.Rounded.ContentCopy,
-                                        contentDescription = if (urlCopied) "Скопировано" else "Копировать",
+                                        contentDescription = "Копировать",
                                         active = false,
-                                        confirmed = urlCopied,
                                         containerColor = innerChipBg,
                                         onClick = {
                                             RufoxHaptics.confirm(view, hapticsEnabled)
                                             onCopyUrl(activeTab.url)
-                                            urlCopied = true
+                                            onDismiss()
                                         },
                                         modifier = Modifier.weight(1f)
                                     )
@@ -366,12 +342,21 @@ fun RufoxMenuBottomSheet(
                                     )
                                     SiteInlineIconChip(
                                         icon = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                                        contentDescription = if (isBookmarked) "Удалить из закладок" else "В закладки",
+                                        contentDescription = if (isBookmarked) "Удалить из закладок (долгое нажатие — изменить)" else "В закладки",
                                         active = isBookmarked,
                                         containerColor = innerChipBg,
                                         onClick = {
                                             RufoxHaptics.confirm(view, hapticsEnabled)
                                             onToggleBookmark()
+                                        },
+                                        onLongClick = if (isBookmarked) {
+                                            {
+                                                RufoxHaptics.longPress(view, hapticsEnabled)
+                                                onDismiss()
+                                                onEditBookmark()
+                                            }
+                                        } else {
+                                            null
                                         },
                                         modifier = Modifier.weight(1f)
                                     )
@@ -674,19 +659,11 @@ fun RufoxContextMenuSheet(
         else -> "Ссылка"
     }
     var urlExpanded by remember(primaryUrl) { mutableStateOf(false) }
-    var urlCopied by remember(primaryUrl) { mutableStateOf(false) }
     val enterAnim = remember(primaryUrl) { Animatable(0f) }
 
     LaunchedEffect(primaryUrl) {
         RufoxHaptics.contextMenu(view, hapticsEnabled)
         enterAnim.animateTo(1f, RufoxMotion.fastSpatialSpec())
-    }
-
-    LaunchedEffect(urlCopied) {
-        if (urlCopied) {
-            delay(550L)
-            onDismiss()
-        }
     }
 
     val rows = remember(linkUri, srcUri, data.isImage, data.isVideo, cleanLinkText, primaryUrl, onOpenInGroup) {
@@ -820,8 +797,8 @@ fun RufoxContextMenuSheet(
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
                                 RufoxStatusPill(
-                                    text = if (urlCopied) "Скопировано" else typeLabel,
-                                    tone = if (urlCopied) StatusTone.OK else StatusTone.PRIMARY
+                                    text = typeLabel,
+                                    tone = StatusTone.PRIMARY
                                 )
                             }
                             Text(
@@ -840,14 +817,13 @@ fun RufoxContextMenuSheet(
                     ) {
                         SiteInlineIconChip(
                             icon = Icons.Rounded.ContentCopy,
-                            contentDescription = if (urlCopied) "Скопировано" else "Копировать адрес",
+                            contentDescription = "Копировать адрес",
                             active = false,
-                            confirmed = urlCopied,
                             containerColor = glass.modalInnerCardElevated,
                             onClick = {
                                 RufoxHaptics.confirm(view, hapticsEnabled)
                                 onCopyUrl(primaryUrl)
-                                urlCopied = true
+                                onDismiss()
                             },
                             modifier = Modifier.weight(1f)
                         )
@@ -1548,7 +1524,6 @@ private fun SiteInlineIconChip(
     contentDescription: String,
     active: Boolean,
     enabled: Boolean = true,
-    confirmed: Boolean = false,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
@@ -1557,28 +1532,18 @@ private fun SiteInlineIconChip(
     val ext = LocalRufoxColors.current
     val interactionSource = remember { MutableInteractionSource() }
     val bgColor by animateColorAsState(
-        targetValue = when {
-            confirmed -> ext.okSoft
-            active && enabled -> ext.primarySoft
-            else -> containerColor
-        },
+        targetValue = if (active && enabled) ext.primarySoft else containerColor,
         animationSpec = tween(durationMillis = 220, easing = RufoxMotion.emphasizedDecelerate),
         label = "siteChipBg"
     )
     val iconTint by animateColorAsState(
         targetValue = when {
             !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.34f)
-            confirmed -> ext.ok
             active -> MaterialTheme.colorScheme.primary
             else -> MaterialTheme.colorScheme.onSurface
         },
         animationSpec = tween(durationMillis = 220, easing = RufoxMotion.emphasizedDecelerate),
         label = "siteChipTint"
-    )
-    val confirmScale by animateFloatAsState(
-        targetValue = if (confirmed) 1.04f else 1f,
-        animationSpec = RufoxMotion.expressiveSpatialSpec(),
-        label = "siteChipConfirmScale"
     )
     val clickMod = when {
         !enabled -> Modifier
@@ -1597,36 +1562,18 @@ private fun SiteInlineIconChip(
     Box(
         modifier = modifier
             .height(44.dp)
-            .graphicsLayer {
-                scaleX = confirmScale
-                scaleY = confirmScale
-            }
             .then(if (enabled) Modifier.rufoxPressScale(interactionSource, pressedScale = 0.95f) else Modifier)
             .clip(RoundedCornerShape(14.dp))
             .background(bgColor)
             .then(clickMod),
         contentAlignment = Alignment.Center
     ) {
-        AnimatedContent(
-            targetState = confirmed,
-            transitionSpec = {
-                (fadeIn(tween(180)) + scaleIn(
-                    initialScale = 0.6f,
-                    animationSpec = tween(220, easing = RufoxMotion.emphasizedDecelerate)
-                )) togetherWith (fadeOut(tween(110)) + scaleOut(
-                    targetScale = 0.7f,
-                    animationSpec = tween(110)
-                ))
-            },
-            label = "siteChipIconMorph"
-        ) { isConfirmed ->
-            Icon(
-                imageVector = if (isConfirmed) Icons.Rounded.Check else icon,
-                contentDescription = contentDescription,
-                tint = iconTint,
-                modifier = Modifier.size(20.dp)
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = iconTint,
+            modifier = Modifier.size(20.dp)
+        )
     }
 }
 

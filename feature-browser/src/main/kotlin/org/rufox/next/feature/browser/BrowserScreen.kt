@@ -1070,8 +1070,8 @@ private fun UrlCapsuleWithOutlineProgress(
     val density = LocalDensity.current
     val swipeThresholdPx = with(density) { 48.dp.toPx() }
     val boundaryDetentPx = with(density) { 28.dp.toPx() }
-    val maxSwipeVisualPx = with(density) { 64.dp.toPx() }
-    val maxBoundaryVisualPx = with(density) { 22.dp.toPx() }
+    val maxSwipeVisualPx = with(density) { 26.dp.toPx() }
+    val maxBoundaryVisualPx = with(density) { 8.dp.toPx() }
     var dragAccumulated by remember { mutableFloatStateOf(0f) }
     var crossedDetent by remember { mutableStateOf(false) }
     var crossedBoundaryWall by remember { mutableStateOf(false) }
@@ -1163,7 +1163,7 @@ private fun UrlCapsuleWithOutlineProgress(
                         } else if (!nowWall && crossedBoundaryWall) {
                             crossedBoundaryWall = false
                         }
-                        val damped = (dragAccumulated * 0.18f).coerceIn(-maxBoundaryVisualPx, maxBoundaryVisualPx)
+                        val damped = (dragAccumulated * 0.10f).coerceIn(-maxBoundaryVisualPx, maxBoundaryVisualPx)
                         scope.launch { capsuleShiftAnim.snapTo(damped) }
                     } else {
                         crossedBoundaryWall = false
@@ -1174,7 +1174,7 @@ private fun UrlCapsuleWithOutlineProgress(
                         } else if (!nowCrossed && crossedDetent) {
                             crossedDetent = false
                         }
-                        val damped = (dragAccumulated * 0.42f).coerceIn(-maxSwipeVisualPx, maxSwipeVisualPx)
+                        val damped = (dragAccumulated * 0.28f).coerceIn(-maxSwipeVisualPx, maxSwipeVisualPx)
                         scope.launch { capsuleShiftAnim.snapTo(damped) }
                     }
                 }
@@ -1209,11 +1209,7 @@ private fun UrlCapsuleWithOutlineProgress(
         innerGlowColor = glowColor,
         innerGlowAlpha = ext.glass.innerGlowAlpha,
         shadowElevation = 10.dp,
-        modifier = modifier
-            .height(46.dp)
-            .graphicsLayer {
-                translationX = shiftPx
-            }
+        modifier = modifier.height(46.dp)
     ) {
         Box(
             modifier = Modifier
@@ -1286,10 +1282,11 @@ private fun UrlCapsuleWithOutlineProgress(
                     )
                 }
 
-                Row(
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxSize()
+                        .clipToBounds()
                         .combinedClickable(
                             onClick = {
                                 RufoxHaptics.tap(view, hapticsEnabled)
@@ -1301,50 +1298,79 @@ private fun UrlCapsuleWithOutlineProgress(
                             }
                         )
                         .padding(horizontal = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Start
+                    contentAlignment = Alignment.CenterStart
                 ) {
                     AnimatedContent(
                         targetState = Triple(tab?.id.orEmpty(), prefix, rootDomain),
                         contentKey = { it.first },
                         transitionSpec = { RufoxMotion.tabSwipeContentTransition(lastSwipeDirection) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                translationX = shiftPx
+                            },
                         label = "rufoxUrlSwipeText"
                     ) { (_, pfx, dom) ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        Text(
+                            text = buildAnnotatedString {
+                                if (pfx.isNotEmpty()) {
+                                    withStyle(SpanStyle(color = ext.urlMuted, fontWeight = FontWeight.Normal)) {
+                                        append(pfx)
+                                    }
+                                }
+                                withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)) {
+                                    append(dom)
+                                }
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (swipeHintAlpha > 0.05f && showPrevHint) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .size(22.dp)
+                                .graphicsLayer {
+                                    alpha = swipeHintAlpha
+                                    scaleX = 0.8f + 0.2f * swipeHintAlpha
+                                    scaleY = 0.8f + 0.2f * swipeHintAlpha
+                                }
+                                .clip(CircleShape)
+                                .background(if (crossedDetent) ext.primarySoft else capsuleBg),
+                            contentAlignment = Alignment.Center
                         ) {
-                            if (swipeHintAlpha > 0.1f && shiftPx > 0f) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = swipeHintAlpha),
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-                            Text(
-                                text = buildAnnotatedString {
-                                    if (pfx.isNotEmpty()) {
-                                        withStyle(SpanStyle(color = ext.urlMuted, fontWeight = FontWeight.Normal)) {
-                                            append(pfx)
-                                        }
-                                    }
-                                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)) {
-                                        append(dom)
-                                    }
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = null,
+                                tint = if (crossedDetent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp)
                             )
-                            if (swipeHintAlpha > 0.1f && shiftPx < 0f) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = swipeHintAlpha),
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
+                        }
+                    }
+
+                    if (swipeHintAlpha > 0.05f && showNextHint) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .size(22.dp)
+                                .graphicsLayer {
+                                    alpha = swipeHintAlpha
+                                    scaleX = 0.8f + 0.2f * swipeHintAlpha
+                                    scaleY = 0.8f + 0.2f * swipeHintAlpha
+                                }
+                                .clip(CircleShape)
+                                .background(if (crossedDetent) ext.primarySoft else capsuleBg),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = null,
+                                tint = if (crossedDetent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp)
+                            )
                         }
                     }
                 }

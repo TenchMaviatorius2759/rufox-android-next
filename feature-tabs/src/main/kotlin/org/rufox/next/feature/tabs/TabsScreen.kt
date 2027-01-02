@@ -28,7 +28,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -143,6 +142,7 @@ import org.rufox.next.core.design.RufoxAdaptiveGlassSurface
 import org.rufox.next.core.design.RufoxFaviconIcon
 import org.rufox.next.core.design.RufoxFloatingMenuOverlay
 import org.rufox.next.core.design.RufoxFloatingMenuRow
+import org.rufox.next.core.design.RufoxFloatingToastCapsule
 import org.rufox.next.core.design.RufoxGlassDialogOverlay
 import org.rufox.next.core.design.RufoxGlassRole
 import org.rufox.next.core.design.RufoxGlassStatusBarOverlay
@@ -3662,15 +3662,12 @@ fun RufoxUndoClosedTabBanner(
 ) {
     val view = LocalView.current
     val ext = LocalRufoxColors.current
-    val scope = rememberCoroutineScope()
-    val density = LocalDensity.current
-    val dismissThresholdXPx = with(density) { 68.dp.toPx() }
-    val dismissThresholdYPx = with(density) { 42.dp.toPx() }
     val actionKey = action?.id
-    val swipeOffsetX = remember(actionKey) { Animatable(0f) }
-    val swipeOffsetY = remember(actionKey) { Animatable(0f) }
+    var cachedAction by remember { mutableStateOf<UndoTabAction?>(null) }
+    if (action != null) {
+        cachedAction = action
+    }
     val countdownProgress = remember { Animatable(1f) }
-    var crossedDetent by remember(actionKey) { mutableStateOf(false) }
 
     LaunchedEffect(actionKey, action?.expiresAtMillis) {
         if (action != null) {
@@ -3687,170 +3684,75 @@ fun RufoxUndoClosedTabBanner(
         }
     }
 
-    AnimatedVisibility(
+    val displayed = action ?: cachedAction
+    RufoxFloatingToastCapsule(
         visible = action != null,
-        enter = slideInVertically(RufoxMotion.emphasizedSpec(320)) { it } + fadeIn(RufoxMotion.effectsSpec(240)),
-        exit = slideOutVertically(RufoxMotion.effectsSpec(220)) { it } + fadeOut(RufoxMotion.effectsSpec(180)),
+        contentKey = actionKey,
+        hapticsEnabled = hapticsEnabled,
+        onDismiss = onDismiss,
         modifier = modifier
     ) {
-        val current = action ?: return@AnimatedVisibility
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-            shadowElevation = 4.dp,
-            tonalElevation = 2.dp,
+        val current = displayed ?: return@RufoxFloatingToastCapsule
+        val ringTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+        val ringProgressColor = MaterialTheme.colorScheme.primary
+        AnimatedContent(
+            targetState = current.bannerTitle,
+            transitionSpec = {
+                fadeIn(tween(180)) togetherWith fadeOut(tween(120))
+            },
             modifier = Modifier
-                .fillMaxWidth()
-                .graphicsLayer {
-                    val sx = swipeOffsetX.value
-                    val sy = swipeOffsetY.value
-                    translationX = sx
-                    translationY = sy
-                    val alphaX = (1f - abs(sx) / (dismissThresholdXPx * 2.1f)).coerceIn(0.22f, 1f)
-                    val alphaY = (1f - sy.coerceAtLeast(0f) / (dismissThresholdYPx * 2.1f)).coerceIn(0.22f, 1f)
-                    alpha = minOf(alphaX, alphaY)
-                }
-                .pointerInput(actionKey, dismissThresholdXPx, dismissThresholdYPx, hapticsEnabled) {
-                    var dragAxis = 0
-                    detectDragGestures(
-                        onDragStart = {
-                            dragAxis = 0
-                        },
-                        onDragEnd = {
-                            val finalX = swipeOffsetX.value
-                            val finalY = swipeOffsetY.value
-                            crossedDetent = false
-                            when {
-                                dragAxis == 1 && abs(finalX) >= dismissThresholdXPx -> {
-                                    RufoxHaptics.confirm(view, hapticsEnabled)
-                                    scope.launch {
-                                        val exitTarget = if (finalX > 0f) dismissThresholdXPx * 4f else -dismissThresholdXPx * 4f
-                                        swipeOffsetX.animateTo(exitTarget, RufoxMotion.effectsSpec(200))
-                                        onDismiss()
-                                    }
-                                }
-                                dragAxis == 2 && finalY >= dismissThresholdYPx -> {
-                                    RufoxHaptics.confirm(view, hapticsEnabled)
-                                    scope.launch {
-                                        swipeOffsetY.animateTo(dismissThresholdYPx * 3.5f, RufoxMotion.effectsSpec(200))
-                                        onDismiss()
-                                    }
-                                }
-                                else -> {
-                                    scope.launch {
-                                        launch { swipeOffsetX.animateTo(0f, RufoxMotion.fastSpatialSpec()) }
-                                        launch { swipeOffsetY.animateTo(0f, RufoxMotion.fastSpatialSpec()) }
-                                    }
-                                }
-                            }
-                            dragAxis = 0
-                        },
-                        onDragCancel = {
-                            crossedDetent = false
-                            dragAxis = 0
-                            scope.launch {
-                                launch { swipeOffsetX.animateTo(0f, RufoxMotion.fastSpatialSpec()) }
-                                launch { swipeOffsetY.animateTo(0f, RufoxMotion.fastSpatialSpec()) }
-                            }
-                        },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            if (dragAxis == 0) {
-                                dragAxis = if (abs(dragAmount.x) >= abs(dragAmount.y)) 1 else 2
-                            }
-                            if (dragAxis == 1) {
-                                val nextX = swipeOffsetX.value + dragAmount.x
-                                val crossed = abs(nextX) >= dismissThresholdXPx
-                                if (crossed && !crossedDetent) {
-                                    crossedDetent = true
-                                    RufoxHaptics.tap(view, hapticsEnabled)
-                                } else if (!crossed && crossedDetent) {
-                                    crossedDetent = false
-                                }
-                                scope.launch { swipeOffsetX.snapTo(nextX) }
-                            } else {
-                                val nextY = (swipeOffsetY.value + dragAmount.y).coerceAtLeast(0f)
-                                val crossed = nextY >= dismissThresholdYPx
-                                if (crossed && !crossedDetent) {
-                                    crossedDetent = true
-                                    RufoxHaptics.tap(view, hapticsEnabled)
-                                } else if (!crossed && crossedDetent) {
-                                    crossedDetent = false
-                                }
-                                scope.launch { swipeOffsetY.snapTo(nextY) }
-                            }
-                        }
-                    )
-                }
+                .weight(1f)
+                .padding(start = 4.dp),
+            label = "undoBannerTitle"
+        ) { titleText ->
+            Text(
+                text = titleText,
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(ext.primarySoft)
+                .clickable {
+                    RufoxHaptics.confirm(view, hapticsEnabled)
+                    onUndo()
+                },
+            contentAlignment = Alignment.Center
         ) {
-            val ringTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
-            val ringProgressColor = MaterialTheme.colorScheme.primary
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .padding(start = 16.dp, end = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                AnimatedContent(
-                    targetState = current.bannerTitle,
-                    transitionSpec = {
-                        fadeIn(tween(180)) togetherWith fadeOut(tween(120))
-                    },
-                    modifier = Modifier.weight(1f),
-                    label = "undoBannerTitle"
-                ) { titleText ->
-                    Text(
-                        text = titleText,
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(ext.primarySoft)
-                        .clickable {
-                            RufoxHaptics.confirm(view, hapticsEnabled)
-                            onUndo()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val strokePx = 2.2.dp.toPx()
-                        val inset = strokePx / 2f
-                        val arcSize = Size(size.width - strokePx, size.height - strokePx)
-                        drawArc(
-                            color = ringTrackColor,
-                            startAngle = -90f,
-                            sweepAngle = 360f,
-                            useCenter = false,
-                            topLeft = Offset(inset, inset),
-                            size = arcSize,
-                            style = Stroke(width = strokePx, cap = StrokeCap.Round)
-                        )
-                        drawArc(
-                            color = ringProgressColor,
-                            startAngle = -90f,
-                            sweepAngle = 360f * countdownProgress.value.coerceIn(0f, 1f),
-                            useCenter = false,
-                            topLeft = Offset(inset, inset),
-                            size = arcSize,
-                            style = Stroke(width = strokePx, cap = StrokeCap.Round)
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Rounded.Undo,
-                        contentDescription = "Отменить",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val strokePx = 2.2.dp.toPx()
+                val inset = strokePx / 2f
+                val arcSize = Size(size.width - strokePx, size.height - strokePx)
+                drawArc(
+                    color = ringTrackColor,
+                    startAngle = -90f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = arcSize,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                )
+                drawArc(
+                    color = ringProgressColor,
+                    startAngle = -90f,
+                    sweepAngle = 360f * countdownProgress.value.coerceIn(0f, 1f),
+                    useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = arcSize,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                )
             }
+            Icon(
+                imageVector = Icons.Rounded.Undo,
+                contentDescription = "Отменить",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }

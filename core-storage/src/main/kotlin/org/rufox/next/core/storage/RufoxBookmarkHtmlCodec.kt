@@ -36,6 +36,8 @@ private sealed interface ExportNode {
 }
 
 object RufoxBookmarkHtmlCodec {
+    private const val MAX_IMPORT_CHARS = 10 * 1024 * 1024
+    private const val MAX_IMPORT_BOOKMARKS = 25_000
     private val tokenRegex = Regex(
         "(<h3\\b[^>]*>.*?</h3>)|(<dl\\b[^>]*>)|(</dl\\s*>)|(<a\\b[^>]*>.*?</a>)|(<dt\\b[^>]*>)",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
@@ -169,6 +171,7 @@ object RufoxBookmarkHtmlCodec {
     }
 
     fun importFromHtml(rawHtml: String): ImportedBookmarksData {
+        require(rawHtml.length <= MAX_IMPORT_CHARS) { "Файл закладок превышает лимит 10 МБ" }
         val foldersByKey = LinkedHashMap<Pair<String?, String>, BookmarkFolder>()
         val bookmarks = mutableListOf<RufoxBookmark>()
         val seenByFolderUrl = mutableSetOf<Pair<String?, String>>()
@@ -185,6 +188,7 @@ object RufoxBookmarkHtmlCodec {
         }
 
         for (match in tokenRegex.findAll(rawHtml)) {
+            if (bookmarks.size >= MAX_IMPORT_BOOKMARKS) break
             val h3Group = match.groups[1]?.value
             val dlOpenGroup = match.groups[2]?.value
             val dlCloseGroup = match.groups[3]?.value

@@ -75,7 +75,6 @@ import java.util.Locale
 @Composable
 fun ExtensionsScreen(
     extensions: List<InstalledExtensionInfo>,
-    statusMessage: String?,
     listState: LazyListState = rememberLazyListState(),
     hapticsEnabled: Boolean,
     onOpenAmoCatalog: () -> Unit,
@@ -121,11 +120,6 @@ fun ExtensionsScreen(
                         hapticsEnabled = hapticsEnabled,
                         onClick = { showUrlDialog = true }
                     )
-                }
-
-                if (!statusMessage.isNullOrBlank()) {
-                    Spacer(Modifier.height(8.dp))
-                    RufoxStatusPill(text = statusMessage, tone = StatusTone.PRIMARY)
                 }
 
                 RufoxSectionLabel(text = "Установленные (${extensions.size})", muted = true)
@@ -222,7 +216,6 @@ fun ExtensionsScreen(
 @Composable
 fun ExtensionDetailScreen(
     extension: InstalledExtensionInfo,
-    statusMessage: String? = null,
     listState: LazyListState = rememberLazyListState(),
     hapticsEnabled: Boolean,
     onToggleEnabled: (Boolean) -> Unit,
@@ -328,9 +321,6 @@ fun ExtensionDetailScreen(
                                 )
                             }
                         }
-                    }
-                    if (!statusMessage.isNullOrBlank()) {
-                        RufoxStatusPill(text = statusMessage, tone = StatusTone.PRIMARY)
                     }
                 }
             }
@@ -639,7 +629,6 @@ fun BackupScreen(
     listState: LazyListState = rememberLazyListState(),
     hapticsEnabled: Boolean,
     previewStats: ImportPreviewStats?,
-    statusMessage: String?,
     onRequestExport: (selection: BackupExportSelection, password: String?) -> Unit,
     onRequestPickImport: () -> Unit,
     onConfirmImport: (selection: BackupExportSelection) -> Unit,
@@ -803,19 +792,6 @@ fun BackupScreen(
                         hapticsEnabled = hapticsEnabled,
                         onClick = onRequestPickImport
                     )
-                }
-
-                AnimatedVisibility(
-                    visible = !statusMessage.isNullOrBlank(),
-                    enter = RufoxMotion.expandSectionEnter(),
-                    exit = RufoxMotion.expandSectionExit()
-                ) {
-                    if (!statusMessage.isNullOrBlank()) {
-                        Column {
-                            Spacer(Modifier.height(8.dp))
-                            RufoxStatusPill(text = statusMessage, tone = StatusTone.OK)
-                        }
-                    }
                 }
 
                 AnimatedVisibility(

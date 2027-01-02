@@ -11,6 +11,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.rufox.next.core.model.BackupExportSelection
 import org.rufox.next.core.model.BookmarkFolder
+import org.rufox.next.core.model.BookmarkFolderLogic
 import org.rufox.next.core.model.BookmarkSortOrder
 import org.rufox.next.core.model.BrowserSettings
 import org.rufox.next.core.model.DnsMode
@@ -220,37 +221,52 @@ class RufoxPreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun addBookmarkEntry(title: String, url: String, folderId: String?) {
+    suspend fun addBookmarkEntry(
+        title: String,
+        url: String,
+        folderId: String?,
+        id: String = UUID.randomUUID().toString()
+    ): RufoxBookmark {
+        var created = RufoxBookmark(
+            id = id,
+            title = title,
+            url = url,
+            folderId = folderId,
+            position = 0,
+            createdAt = System.currentTimeMillis()
+        )
         context.rufoxDataStore.edit { prefs ->
             val curFolders = decodeOrDefault<List<BookmarkFolder>>(prefs, keyBookmarkFolders, emptyList())
             val curBookmarks = decodeOrDefault<List<RufoxBookmark>>(prefs, keyBookmarks, emptyList())
             val nextPos = nextChildPosition(curFolders, curBookmarks, folderId)
-            val entry = RufoxBookmark(
-                id = UUID.randomUUID().toString(),
-                title = title,
-                url = url,
-                folderId = folderId,
-                position = nextPos,
-                createdAt = System.currentTimeMillis()
-            )
+            val entry = created.copy(position = nextPos)
+            created = entry
             prefs[keyBookmarks] = json.encodeToString(curBookmarks + entry)
         }
+        return created
     }
 
-    suspend fun addBookmarkFolderEntry(name: String, parentId: String?) {
+    suspend fun addBookmarkFolderEntry(
+        name: String,
+        parentId: String?,
+        id: String = UUID.randomUUID().toString()
+    ): BookmarkFolder {
+        var created = BookmarkFolder(
+            id = id,
+            name = name,
+            parentId = parentId,
+            position = 0,
+            createdAt = System.currentTimeMillis()
+        )
         context.rufoxDataStore.edit { prefs ->
             val curFolders = decodeOrDefault<List<BookmarkFolder>>(prefs, keyBookmarkFolders, emptyList())
             val curBookmarks = decodeOrDefault<List<RufoxBookmark>>(prefs, keyBookmarks, emptyList())
             val nextPos = nextChildPosition(curFolders, curBookmarks, parentId)
-            val entry = BookmarkFolder(
-                id = UUID.randomUUID().toString(),
-                name = name,
-                parentId = parentId,
-                position = nextPos,
-                createdAt = System.currentTimeMillis()
-            )
+            val entry = created.copy(position = nextPos)
+            created = entry
             prefs[keyBookmarkFolders] = json.encodeToString(curFolders + entry)
         }
+        return created
     }
 
     suspend fun commitBookmarkOrder(
@@ -302,21 +318,9 @@ class RufoxPreferencesRepository(private val context: Context) {
         context.rufoxDataStore.edit { prefs ->
             val curFolders = decodeOrDefault<List<BookmarkFolder>>(prefs, keyBookmarkFolders, emptyList())
             val curBookmarks = decodeOrDefault<List<RufoxBookmark>>(prefs, keyBookmarks, emptyList())
-            val byId = curFolders.associateBy { it.id }
-
-            fun isDescendantOrSame(candidate: String?, ancestor: String): Boolean {
-                var cur = candidate
-                var guard = 0
-                while (cur != null && guard < 64) {
-                    if (cur == ancestor) return true
-                    cur = byId[cur]?.parentId
-                    guard += 1
-                }
-                return false
-            }
 
             val validMoveFolders = folderIds.filterNot { fid ->
-                isDescendantOrSame(targetFolderId, fid)
+                BookmarkFolderLogic.isDescendantOrSame(curFolders, targetFolderId, fid)
             }.toSet()
 
             var nextPos = nextChildPosition(
@@ -353,17 +357,7 @@ class RufoxPreferencesRepository(private val context: Context) {
             val curFolders = decodeOrDefault<List<BookmarkFolder>>(prefs, keyBookmarkFolders, emptyList())
             val curBookmarks = decodeOrDefault<List<RufoxBookmark>>(prefs, keyBookmarks, emptyList())
 
-            val removedFolders = folderIds.toMutableSet()
-            val queue = ArrayDeque<String>()
-            folderIds.forEach { queue.addLast(it) }
-            while (queue.isNotEmpty()) {
-                val cur = queue.removeFirst()
-                curFolders.forEach { child ->
-                    if (child.parentId == cur && removedFolders.add(child.id)) {
-                        queue.addLast(child.id)
-                    }
-                }
-            }
+            val removedFolders = BookmarkFolderLogic.collectSubtreeFolderIds(curFolders, folderIds)
 
             val nextFolders = curFolders.filterNot { it.id in removedFolders }
             val nextBookmarks = curBookmarks.filterNot {

@@ -590,4 +590,38 @@ class DomainLogicTest {
             TabsFocusLogic.resolveMixedGridIndex(listOf(listOf("t1"), listOf("t2", "t3"), listOf("t4")), "t3")
         )
     }
+
+    @Test
+    fun bookmarkFolderLogicCountsHierarchyAndBlocksCycles() {
+        val rootA = BookmarkFolder(id = "f-bar", name = "Панель закладок", parentId = null, position = 0)
+        val childDesk = BookmarkFolder(id = "f-desk", name = "Desktop", parentId = "f-bar", position = 0)
+        val childMob = BookmarkFolder(id = "f-mob", name = "Mobile", parentId = "f-bar", position = 1)
+        val rootOther = BookmarkFolder(id = "f-other", name = "Другие", parentId = null, position = 1)
+        val folders = listOf(rootA, childDesk, childMob, rootOther)
+        val bookmarks = listOf(
+            RufoxBookmark(id = "b1", title = "Root", url = "https://root.example", folderId = null),
+            RufoxBookmark(id = "b2", title = "Bar", url = "https://bar.example", folderId = "f-bar"),
+            RufoxBookmark(id = "b3", title = "Desk", url = "https://desk.example", folderId = "f-desk"),
+            RufoxBookmark(id = "b4", title = "Mob1", url = "https://m1.example", folderId = "f-mob"),
+            RufoxBookmark(id = "b5", title = "Mob2", url = "https://m2.example", folderId = "f-mob")
+        )
+
+        assertEquals(1, BookmarkFolderLogic.countBookmarksInSubtree(folders, bookmarks, null))
+        assertEquals(4, BookmarkFolderLogic.countBookmarksInSubtree(folders, bookmarks, "f-bar"))
+        assertEquals(1, BookmarkFolderLogic.countBookmarksInSubtree(folders, bookmarks, "f-desk"))
+        assertEquals(2, BookmarkFolderLogic.countBookmarksInSubtree(folders, bookmarks, "f-mob"))
+        assertEquals(0, BookmarkFolderLogic.countBookmarksInSubtree(folders, bookmarks, "f-other"))
+
+        assertEquals(listOf("f-bar", "f-other"), BookmarkFolderLogic.childFolders(folders, null).map { it.id })
+        assertEquals(listOf("f-desk", "f-mob"), BookmarkFolderLogic.childFolders(folders, "f-bar").map { it.id })
+        assertEquals(
+            listOf("f-other"),
+            BookmarkFolderLogic.childFolders(folders, null, excludedIds = setOf("f-bar")).map { it.id }
+        )
+
+        assertTrue(BookmarkFolderLogic.isDescendantOrSame(folders, "f-mob", "f-bar"))
+        assertTrue(BookmarkFolderLogic.isDescendantOrSame(folders, "f-bar", "f-bar"))
+        assertFalse(BookmarkFolderLogic.isDescendantOrSame(folders, "f-other", "f-bar"))
+        assertEquals("Панель закладок / Mobile", BookmarkFolderLogic.folderBreadcrumb(folders, "f-mob"))
+    }
 }

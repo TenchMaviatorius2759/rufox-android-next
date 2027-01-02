@@ -2,10 +2,13 @@ package org.rufox.next
 
 import android.app.Activity
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.PersistableBundle
 import android.provider.OpenableColumns
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.BackEventCompat
@@ -32,7 +35,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -52,6 +54,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -111,15 +114,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.GeckoRuntime
 import org.rufox.next.core.design.LocalRufoxColors
+import org.rufox.next.core.design.RufoxBookmarkEditorOverlay
 import org.rufox.next.core.design.RufoxCircleButton
 import org.rufox.next.core.design.RufoxFaviconIcon
 import org.rufox.next.core.design.RufoxFloatingMenuOverlay
 import org.rufox.next.core.design.RufoxFloatingMenuRow
+import org.rufox.next.core.design.RufoxFloatingNotice
+import org.rufox.next.core.design.RufoxFloatingNoticeBanner
 import org.rufox.next.core.design.RufoxGlassDialogOverlay
 import org.rufox.next.core.design.RufoxHaptics
 import org.rufox.next.core.design.RufoxIcons
 import org.rufox.next.core.design.RufoxMotion
 import org.rufox.next.core.design.RufoxNewTabGlassPopover
+import org.rufox.next.core.design.RufoxNoticeTone
 import org.rufox.next.core.design.RufoxPillButton
 import org.rufox.next.core.design.RufoxSegmentedGroup
 import org.rufox.next.core.design.RufoxSegmentedRow
@@ -218,6 +225,7 @@ import org.rufox.next.feature.settings.TranslatorSettingsScreen
 import org.rufox.next.feature.tabs.RufoxTabGroupDialog
 import org.rufox.next.feature.tabs.RufoxUndoClosedTabBanner
 import org.rufox.next.feature.tabs.TabsScreen
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
@@ -262,6 +270,7 @@ fun RufoxAppRoot(
     pendingDownload: PendingDownloadRequest?,
     pendingWebPrompt: WebPromptRequest?,
     pendingExtensionOptionsUrl: String?,
+    pendingActivityNotice: Pair<String, Boolean>? = null,
     extensionsRevision: Int,
     popupRouteRequest: Int,
     onClearExternalUrl: () -> Unit,
@@ -272,6 +281,7 @@ fun RufoxAppRoot(
     onClearPendingDownload: (closeStream: Boolean) -> Unit,
     onClearWebPrompt: () -> Unit,
     onClearExtensionOptionsUrl: () -> Unit,
+    onClearActivityNotice: () -> Unit = {},
     onOpenSystemNotifications: () -> Unit,
     onInstallMinistryRootCa: () -> Unit = {},
     onUpdateSecureScreen: (Boolean) -> Unit,
@@ -324,14 +334,12 @@ fun RufoxAppRoot(
     var needsImportPassword by remember { mutableStateOf(false) }
     var parsedImportPayload by remember { mutableStateOf<RufoxBackupPayload?>(null) }
     var importPreviewStats by remember { mutableStateOf<ImportPreviewStats?>(null) }
-    var backupStatus by remember { mutableStateOf<String?>(null) }
-    var bookmarksStatus by remember { mutableStateOf<String?>(null) }
-    var downloadsStatus by remember { mutableStateOf<String?>(null) }
-    var historyStatus by remember { mutableStateOf<String?>(null) }
+    var floatingNotice by remember { mutableStateOf<RufoxFloatingNotice?>(null) }
+    var nextNoticeId by remember { mutableLongStateOf(1L) }
+    var editingBrowserBookmark by remember { mutableStateOf<RufoxBookmark?>(null) }
 
     var cookieGroups by remember { mutableStateOf<List<DomainCookieGroup>>(emptyList()) }
     var cookiesLoading by remember { mutableStateOf(false) }
-    var cookieStatus by remember { mutableStateOf<String?>(null) }
     var pendingCookieExportText by remember { mutableStateOf<Pair<String, Int>?>(null) }
     var lockedCookieEnvelope by remember { mutableStateOf<JSONObject?>(null) }
     var lockedCookieWrongPassword by remember { mutableStateOf(false) }
@@ -342,7 +350,6 @@ fun RufoxAppRoot(
 
     var installedExtensions by remember { mutableStateOf<List<InstalledExtensionInfo>>(emptyList()) }
     var selectedExtensionId by remember { mutableStateOf<String?>(null) }
-    var extensionStatus by remember { mutableStateOf<String?>(null) }
 
     val activeTab = engineState.activeTab
     val activeEngine = stored.settings.search.activeEngine()
@@ -520,9 +527,108 @@ fun RufoxAppRoot(
         }
     }
 
-    fun copyToClipboard(text: String) {
+    fun showNotice(
+        message: String,
+        tone: RufoxNoticeTone = RufoxNoticeTone.NEUTRAL,
+        icon: ImageVector? = null,
+        actionLabel: String? = null,
+        durationMillis: Long = if (tone == RufoxNoticeTone.PROGRESS) 0L else 3200L,
+        onAction: (() -> Unit)? = null
+    ) {
+        val now = System.currentTimeMillis()
+        floatingNotice = RufoxFloatingNotice(
+            id = nextNoticeId++,
+            message = message,
+            tone = tone,
+            icon = icon,
+            actionLabel = actionLabel,
+            durationMillis = durationMillis,
+            createdAtMillis = now,
+            expiresAtMillis = if (durationMillis > 0L) now + durationMillis else 0L,
+            onAction = onAction
+        )
+    }
+
+    fun dismissNotice() {
+        floatingNotice = null
+    }
+
+    fun deleteBookmarkWithUndo(target: RufoxBookmark) {
+        scope.launch {
+            repository.deleteBookmarkEntries(emptySet(), setOf(target.id))
+            if (stored.settings.syncHomeWithBookmarks) {
+                repository.updateHome(
+                    transformFolders = { it },
+                    transformShortcuts = { list -> list.filterNot { it.url == target.url } }
+                )
+            }
+            showNotice(
+                message = "Удалено из закладок",
+                tone = RufoxNoticeTone.NEUTRAL,
+                icon = Icons.Rounded.BookmarkBorder,
+                actionLabel = "Вернуть",
+                durationMillis = 4000L
+            ) {
+                scope.launch {
+                    repository.updateBookmarks { list ->
+                        if (list.any { it.id == target.id }) list else list + target
+                    }
+                    if (stored.settings.syncHomeWithBookmarks) {
+                        repository.updateHome(
+                            transformFolders = { it },
+                            transformShortcuts = { list ->
+                                if (list.none { it.url == target.url }) {
+                                    val color = RufoxDefaults.groupPalette[list.size % RufoxDefaults.groupPalette.size]
+                                    list + HomeShortcut(
+                                        id = UUID.randomUUID().toString(),
+                                        title = target.title,
+                                        url = target.url,
+                                        badgeText = target.title.trim().take(2).uppercase(),
+                                        colorArgb = color
+                                    )
+                                } else {
+                                    list
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun copyToClipboard(text: String, noticeLabel: String = "Ссылка скопирована") {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("URL", text))
+        val clip = ClipData.newPlainText("URL", text)
+        if (effectivePrivate && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            clip.description.extras = PersistableBundle().apply {
+                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
+        }
+        cm.setPrimaryClip(clip)
+        showNotice(
+            message = noticeLabel,
+            tone = RufoxNoticeTone.OK,
+            icon = Icons.Rounded.ContentCopy,
+            durationMillis = 2400L
+        )
+    }
+
+    fun readBoundedUtf8Text(uri: Uri, maxBytes: Int = 10 * 1024 * 1024): String {
+        val stream = context.contentResolver.openInputStream(uri) ?: error("Пустой файл")
+        return stream.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) error("Файл слишком большой (макс. ${maxBytes / (1024 * 1024)} МБ)")
+                out.write(buf, 0, read)
+            }
+            out.toString(StandardCharsets.UTF_8.name())
+        }
     }
 
     fun readClipboardText(): String? {
@@ -537,7 +643,11 @@ fun RufoxAppRoot(
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, text)
         }
-        context.startActivity(Intent.createChooser(shareIntent, "Поделиться ссылкой"))
+        runCatching {
+            context.startActivity(Intent.createChooser(shareIntent, "Поделиться ссылкой"))
+        }.onFailure {
+            showNotice("Нет приложения для отправки", tone = RufoxNoticeTone.WARN)
+        }
     }
 
     fun startSnippetTranslation(rawText: String, providerOverride: TranslatorProvider? = null) {
@@ -673,8 +783,20 @@ fun RufoxAppRoot(
     LaunchedEffect(pendingExtensionError) {
         val err = pendingExtensionError
         if (!err.isNullOrBlank()) {
-            extensionStatus = err
+            showNotice(err, tone = RufoxNoticeTone.ERROR, durationMillis = 4200L)
             onClearExtensionError()
+        }
+    }
+
+    LaunchedEffect(pendingActivityNotice) {
+        val notice = pendingActivityNotice
+        if (notice != null) {
+            showNotice(
+                message = notice.first,
+                tone = if (notice.second) RufoxNoticeTone.ERROR else RufoxNoticeTone.OK,
+                durationMillis = 4200L
+            )
+            onClearActivityNotice()
         }
     }
 
@@ -752,7 +874,7 @@ fun RufoxAppRoot(
         val selectionCopy = pendingExportSelection
         pendingExportPassword = null
         if (uri != null) {
-            backupStatus = "Сбор данных и шифрование…"
+            showNotice("Сбор данных и шифрование…", tone = RufoxNoticeTone.PROGRESS)
             scope.launch {
                 runCatching {
                     val exportedCookies: List<RufoxCookieItem> = if (selectionCopy.includeCookies) {
@@ -794,13 +916,14 @@ fun RufoxAppRoot(
                         } ?: error("Не удалось записать файл")
                     }
                     val encLabel = if (passwordCopy.isNullOrEmpty()) "JSON" else "AES-256-GCM"
-                    backupStatus = if (exportedCookies.isNotEmpty()) {
+                    val msg = if (exportedCookies.isNotEmpty()) {
                         "Экспорт завершён ($encLabel · cookie: ${exportedCookies.size})"
                     } else {
                         "Экспорт завершён ($encLabel)"
                     }
+                    showNotice(msg, tone = RufoxNoticeTone.OK)
                 }.onFailure {
-                    backupStatus = "Ошибка экспорта: ${it.localizedMessage}"
+                    showNotice("Ошибка экспорта: ${it.localizedMessage}", tone = RufoxNoticeTone.ERROR, durationMillis = 4500L)
                 }
             }
         }
@@ -819,9 +942,9 @@ fun RufoxAppRoot(
                             out.write(pending.first.toByteArray(StandardCharsets.UTF_8))
                         } ?: error("Не удалось записать файл")
                     }
-                    cookieStatus = "Экспортировано cookie: ${pending.second}"
+                    showNotice("Экспортировано cookie: ${pending.second}", tone = RufoxNoticeTone.OK)
                 }.onFailure {
-                    cookieStatus = "Ошибка экспорта: ${it.localizedMessage}"
+                    showNotice("Ошибка экспорта: ${it.localizedMessage}", tone = RufoxNoticeTone.ERROR, durationMillis = 4500L)
                 }
             }
         }
@@ -833,10 +956,7 @@ fun RufoxAppRoot(
         if (uri != null) {
             scope.launch {
                 runCatching {
-                    val raw = withContext(Dispatchers.IO) {
-                        context.contentResolver.openInputStream(uri)?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }
-                            ?: error("Пустой файл")
-                    }
+                    val raw = withContext(Dispatchers.IO) { readBoundedUtf8Text(uri) }
                     withContext(Dispatchers.Default) { RufoxCookieTransfer.read(raw) }
                 }.onSuccess { parsed ->
                     when (parsed) {
@@ -846,14 +966,14 @@ fun RufoxAppRoot(
                         }
                         is RufoxCookieFile.Plain -> {
                             if (parsed.cookies.isEmpty()) {
-                                cookieStatus = "В файле не найдено cookie"
+                                showNotice("В файле не найдено cookie", tone = RufoxNoticeTone.WARN)
                             } else {
                                 pendingCookieImportList = parsed.cookies
                             }
                         }
                     }
                 }.onFailure {
-                    cookieStatus = "Не удалось прочитать файл cookie: ${it.localizedMessage}"
+                    showNotice("Не удалось прочитать файл cookie: ${it.localizedMessage}", tone = RufoxNoticeTone.ERROR, durationMillis = 4500L)
                 }
             }
         }
@@ -865,10 +985,7 @@ fun RufoxAppRoot(
         if (uri != null) {
             scope.launch {
                 runCatching {
-                    val raw = withContext(Dispatchers.IO) {
-                        context.contentResolver.openInputStream(uri)?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }
-                            ?: error("Пустой файл")
-                    }
+                    val raw = withContext(Dispatchers.IO) { readBoundedUtf8Text(uri) }
                     if (RufoxBackupCrypto.isEncryptedBackup(raw)) {
                         pendingRawImportJson = raw
                         needsImportPassword = true
@@ -886,10 +1003,10 @@ fun RufoxAppRoot(
                             existingContainers = stored.containers,
                             existingHistory = stored.history
                         )
-                        backupStatus = null
+                        dismissNotice()
                     }
                 }.onFailure {
-                    backupStatus = "Ошибка чтения файла: ${it.localizedMessage}"
+                    showNotice("Ошибка чтения файла: ${it.localizedMessage}", tone = RufoxNoticeTone.ERROR, durationMillis = 4500L)
                 }
             }
         }
@@ -908,7 +1025,7 @@ fun RufoxAppRoot(
                         } ?: error("Не удалось прочитать файл")
                         file
                     }
-                    extensionStatus = "Установка расширения…"
+                    showNotice("Установка расширения…", tone = RufoxNoticeTone.PROGRESS)
                     RufoxWebExtensionManager.installExtensionFromUri(
                         runtime = runtime,
                         uri = tempFile.toURI().toString(),
@@ -923,16 +1040,16 @@ fun RufoxAppRoot(
                                     )
                                 )
                             }
-                            extensionStatus = "Установлено: ${ext.name}"
+                            showNotice("Установлено: ${ext.name}", tone = RufoxNoticeTone.OK)
                             refreshExtensions()
                         },
                         onError = { err ->
                             tempFile.delete()
-                            extensionStatus = err
+                            showNotice(err, tone = RufoxNoticeTone.ERROR, durationMillis = 4500L)
                         }
                     )
                 }.onFailure {
-                    extensionStatus = "Ошибка файла: ${it.localizedMessage}"
+                    showNotice("Ошибка файла: ${it.localizedMessage}", tone = RufoxNoticeTone.ERROR, durationMillis = 4500L)
                 }
             }
         }
@@ -952,9 +1069,9 @@ fun RufoxAppRoot(
                             out.write(html.toByteArray(StandardCharsets.UTF_8))
                         } ?: error("Не удалось записать файл")
                     }
-                    bookmarksStatus = "Экспортировано закладок: ${stored.bookmarks.size}"
+                    showNotice("Экспортировано закладок: ${stored.bookmarks.size}", tone = RufoxNoticeTone.OK)
                 }.onFailure {
-                    bookmarksStatus = "Ошибка экспорта: ${it.localizedMessage}"
+                    showNotice("Ошибка экспорта: ${it.localizedMessage}", tone = RufoxNoticeTone.ERROR, durationMillis = 4500L)
                 }
             }
         }
@@ -966,10 +1083,7 @@ fun RufoxAppRoot(
         if (uri != null) {
             scope.launch {
                 runCatching {
-                    val raw = withContext(Dispatchers.IO) {
-                        context.contentResolver.openInputStream(uri)?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }
-                            ?: error("Пустой файл")
-                    }
+                    val raw = withContext(Dispatchers.IO) { readBoundedUtf8Text(uri) }
                     val parsed = withContext(Dispatchers.Default) {
                         RufoxBookmarkHtmlCodec.importFromHtml(raw)
                     }
@@ -977,9 +1091,9 @@ fun RufoxAppRoot(
                         importedFolders = parsed.folders,
                         importedBookmarks = parsed.bookmarks
                     )
-                    bookmarksStatus = "Импортировано: +$addedBookmarks закладок, +$addedFolders папок"
+                    showNotice("Импортировано: +$addedBookmarks закладок, +$addedFolders папок", tone = RufoxNoticeTone.OK)
                 }.onFailure {
-                    bookmarksStatus = "Ошибка импорта: ${it.localizedMessage}"
+                    showNotice("Ошибка импорта: ${it.localizedMessage}", tone = RufoxNoticeTone.ERROR, durationMillis = 4500L)
                 }
             }
         }
@@ -1283,6 +1397,7 @@ fun RufoxAppRoot(
                 translateSheetOpen = false
                 activeGroupMenuOpen = false
                 addressEditorOpen = false
+                editingBrowserBookmark = null
                 pendingAddressGroupId = null
                 onClearContextMenu()
             }
@@ -1894,7 +2009,6 @@ fun RufoxAppRoot(
                                             cookieAutoDelete = stored.settings.cookieAutoDelete,
                                             keptSites = keptSet,
                                             isLoading = cookiesLoading,
-                                            statusMessage = cookieStatus,
                                             listState = listState,
                                             hapticsEnabled = stored.settings.hapticsEnabled,
                                             onToggleAutoDelete = { enabled ->
@@ -1919,23 +2033,24 @@ fun RufoxAppRoot(
                                             onRefresh = { refreshCookies() },
                                             onRemoveSingleCookie = { item ->
                                                 RufoxCookieBridge.removeCookies(runtime, listOf(item)) {
-                                                    cookieStatus = "Удалена cookie: ${item.name}"
+                                                    showNotice("Удалена cookie: ${item.name}", tone = RufoxNoticeTone.OK)
                                                     refreshCookies()
                                                 }
                                             },
                                             onClearSite = { baseDomain, everything ->
                                                 RufoxCookieBridge.clearBaseDomain(runtime, baseDomain, everything) {
-                                                    cookieStatus = if (everything) {
+                                                    val msg = if (everything) {
                                                         "Cookie и данные сайта очищены: $baseDomain"
                                                     } else {
                                                         "Cookie очищены: $baseDomain"
                                                     }
+                                                    showNotice(msg, tone = RufoxNoticeTone.OK)
                                                     refreshCookies()
                                                 }
                                             },
                                             onClearAllCookies = {
                                                 RufoxGeckoRuntime.clearAllCookies(runtime) {
-                                                    cookieStatus = "Все cookie и хранилища очищены"
+                                                    showNotice("Все cookie и хранилища очищены", tone = RufoxNoticeTone.OK)
                                                     refreshCookies()
                                                 }
                                             },
@@ -1953,14 +2068,14 @@ fun RufoxAppRoot(
                                                         pendingCookieExportText = text to cookies.size
                                                         createCookieExportLauncher.launch("rufox-cookies-$date.json")
                                                     }.onFailure {
-                                                        cookieStatus = "Ошибка экспорта: ${it.localizedMessage}"
+                                                        showNotice("Ошибка экспорта: ${it.localizedMessage}", tone = RufoxNoticeTone.ERROR, durationMillis = 4500L)
                                                     }
                                                 }
                                             },
                                             onExportSiteCookies = { baseDomain, pass ->
                                                 RufoxCookieBridge.listUnpartitionedSite(runtime, baseDomain) { siteCookies ->
                                                     if (siteCookies.isEmpty()) {
-                                                        cookieStatus = "Нет собственных cookie для $baseDomain"
+                                                        showNotice("Нет собственных cookie для $baseDomain", tone = RufoxNoticeTone.WARN)
                                                     } else {
                                                         scope.launch {
                                                             runCatching {
@@ -1971,7 +2086,7 @@ fun RufoxAppRoot(
                                                                 pendingCookieExportText = text to siteCookies.size
                                                                 createCookieExportLauncher.launch("rufox-site-cookies-$date.json")
                                                             }.onFailure {
-                                                                cookieStatus = "Ошибка экспорта: ${it.localizedMessage}"
+                                                                showNotice("Ошибка экспорта: ${it.localizedMessage}", tone = RufoxNoticeTone.ERROR, durationMillis = 4500L)
                                                             }
                                                         }
                                                     }
@@ -1980,10 +2095,7 @@ fun RufoxAppRoot(
                                             onImportCookies = {
                                                 openCookieImportLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                                             },
-                                            onBack = {
-                                                cookieStatus = null
-                                                navigateBack()
-                                            }
+                                            onBack = { navigateBack() }
                                         )
                                     }
                                     SettingsDestination.CONTAINERS -> ContainersScreen(
@@ -2028,6 +2140,7 @@ fun RufoxAppRoot(
                                         },
                                         onClearContainerData = { cid ->
                                             RufoxGeckoRuntime.clearContainerData(runtime, cid)
+                                            showNotice("Данные контейнера очищены", tone = RufoxNoticeTone.OK)
                                         },
                                         onDeleteContainer = { cid ->
                                             tabController.closeTabsInContainer(cid)
@@ -2049,23 +2162,19 @@ fun RufoxAppRoot(
                                         downloads = stored.downloads,
                                         downloadFolderPath = stored.settings.downloads.downloadFolderPath,
                                         deletePolicy = stored.settings.downloads.deletePolicy,
-                                        statusMessage = downloadsStatus,
                                         listState = listState,
                                         hapticsEnabled = stored.settings.hapticsEnabled,
                                         onOpenDownload = { item ->
                                             if (!downloadManager.openDownload(item)) {
-                                                downloadsStatus = "Файл удалён с устройства и убран из списка"
+                                                showNotice("Файл удалён с устройства и убран из списка", tone = RufoxNoticeTone.WARN)
                                             }
                                         },
                                         onShareDownload = { item ->
                                             if (!downloadManager.shareDownload(item)) {
-                                                downloadsStatus = "Файл удалён с устройства и убран из списка"
+                                                showNotice("Файл удалён с устройства и убран из списка", tone = RufoxNoticeTone.WARN)
                                             }
                                         },
-                                        onCopyUrl = { url ->
-                                            copyToClipboard(url)
-                                            downloadsStatus = "Ссылка скопирована"
-                                        },
+                                        onCopyUrl = { url -> copyToClipboard(url) },
                                         onPauseDownload = { id -> downloadManager.pauseDownload(id) },
                                         onResumeDownload = { item -> downloadManager.resumeDownload(item) },
                                         onRetryDownload = { item -> downloadManager.retryDownload(item) },
@@ -2075,10 +2184,7 @@ fun RufoxAppRoot(
                                         },
                                         onClearFinished = { deleteFiles -> downloadManager.clearFinishedDownloads(stored.downloads, deleteFiles) },
                                         onOpenDownloadSettings = { navigate(AppRoute.Settings(SettingsDestination.DOWNLOADS)) },
-                                        onBack = {
-                                            downloadsStatus = null
-                                            navigateBack()
-                                        }
+                                        onBack = { navigateBack() }
                                     )
                                     SettingsDestination.DOWNLOADS -> DownloadsSettingsScreen(
                                         settings = stored.settings,
@@ -2104,7 +2210,6 @@ fun RufoxAppRoot(
                                             listState = listState,
                                             hapticsEnabled = stored.settings.hapticsEnabled,
                                             previewStats = importPreviewStats,
-                                            statusMessage = backupStatus,
                                             onRequestExport = { selection, password ->
                                                 pendingExportSelection = selection
                                                 pendingExportPassword = password
@@ -2144,11 +2249,12 @@ fun RufoxAppRoot(
                                                                 add("настройки")
                                                             }
                                                         }
-                                                        backupStatus = if (parts.isNotEmpty()) {
+                                                        val importMsg = if (parts.isNotEmpty()) {
                                                             "Импорт выполнен (${parts.joinToString(" · ")})"
                                                         } else {
                                                             "Импорт завершён (новых записей не найдено)"
                                                         }
+                                                        showNotice(importMsg, tone = RufoxNoticeTone.OK)
                                                         parsedImportPayload = null
                                                         importPreviewStats = null
                                                         refreshCookies()
@@ -2183,7 +2289,6 @@ fun RufoxAppRoot(
                                     )
                                     SettingsDestination.EXTENSIONS -> ExtensionsScreen(
                                         extensions = installedExtensions,
-                                        statusMessage = extensionStatus,
                                         listState = listState,
                                         hapticsEnabled = stored.settings.hapticsEnabled,
                                         onOpenAmoCatalog = {
@@ -2193,7 +2298,7 @@ fun RufoxAppRoot(
                                             pickXpiLauncher.launch(arrayOf("application/x-xpinstall", "application/zip", "*/*"))
                                         },
                                         onInstallFromUrl = { url ->
-                                            extensionStatus = "Загрузка и установка…"
+                                            showNotice("Загрузка и установка…", tone = RufoxNoticeTone.PROGRESS)
                                             RufoxWebExtensionManager.installExtensionFromUri(
                                                 runtime = runtime,
                                                 uri = url,
@@ -2208,10 +2313,10 @@ fun RufoxAppRoot(
                                                             )
                                                         )
                                                     }
-                                                    extensionStatus = "Установлено: ${ext.name}"
+                                                    showNotice("Установлено: ${ext.name}", tone = RufoxNoticeTone.OK)
                                                     refreshExtensions()
                                                 },
-                                                onError = { err -> extensionStatus = err }
+                                                onError = { err -> showNotice(err, tone = RufoxNoticeTone.ERROR, durationMillis = 4500L) }
                                             )
                                         },
                                         onOpenExtensionDetail = { extInfo ->
@@ -2230,7 +2335,6 @@ fun RufoxAppRoot(
                                         if (selected != null) {
                                             ExtensionDetailScreen(
                                                 extension = selected,
-                                                statusMessage = extensionStatus,
                                                 listState = listState,
                                                 hapticsEnabled = stored.settings.hapticsEnabled,
                                                 onToggleEnabled = { next ->
@@ -2244,13 +2348,14 @@ fun RufoxAppRoot(
                                                     }
                                                 },
                                                 onCheckUpdate = {
-                                                    extensionStatus = "Проверка обновлений…"
+                                                    showNotice("Проверка обновлений…", tone = RufoxNoticeTone.PROGRESS)
                                                     RufoxWebExtensionManager.updateExtensionById(runtime, selected.id) { updatedVersion ->
-                                                        extensionStatus = if (updatedVersion != null) {
+                                                        val updMsg = if (updatedVersion != null) {
                                                             "Обновлено до версии $updatedVersion"
                                                         } else {
                                                             "Установлена последняя доступная версия (${selected.version})"
                                                         }
+                                                        showNotice(updMsg, tone = RufoxNoticeTone.OK)
                                                         refreshExtensions()
                                                     }
                                                 },
@@ -2272,15 +2377,12 @@ fun RufoxAppRoot(
                                                 onUninstall = {
                                                     RufoxWebExtensionManager.uninstallExtensionById(runtime, selected.id) {
                                                         scope.launch { repository.removeExtensionMeta(selected.id) }
-                                                        extensionStatus = "Расширение удалено"
+                                                        showNotice("Расширение удалено", tone = RufoxNoticeTone.NEUTRAL)
                                                         refreshExtensions()
                                                         navigateBack()
                                                     }
                                                 },
-                                                onBack = {
-                                                    extensionStatus = null
-                                                    navigateBack()
-                                                }
+                                                onBack = { navigateBack() }
                                             )
                                         } else {
                                             LaunchedEffect(Unit) { navigateBack() }
@@ -2298,7 +2400,6 @@ fun RufoxAppRoot(
                                         folders = stored.bookmarkFolders,
                                         bookmarks = stored.bookmarks,
                                         sortOrder = stored.settings.bookmarkSortOrder,
-                                        statusMessage = bookmarksStatus,
                                         listState = listState,
                                         hapticsEnabled = stored.settings.hapticsEnabled,
                                         onOpenUrl = { url ->
@@ -2317,10 +2418,7 @@ fun RufoxAppRoot(
                                             }
                                         },
                                         onOpenUrls = { urls, isPriv -> openUrlsBatch(urls, isPriv) },
-                                        onCopyUrl = { url ->
-                                            copyToClipboard(url)
-                                            bookmarksStatus = "Ссылка скопирована"
-                                        },
+                                        onCopyUrl = { url -> copyToClipboard(url) },
                                         onShareUrl = { url -> shareText(url) },
                                         onChangeSortOrder = { order ->
                                             scope.launch {
@@ -2331,6 +2429,7 @@ fun RufoxAppRoot(
                                             val resolved = RufoxUrlResolver.resolveInput(rawUrl, activeEngine)
                                             scope.launch {
                                                 repository.addBookmarkEntry(title, resolved, folderId)
+                                                showNotice("Закладка добавлена", tone = RufoxNoticeTone.OK, icon = Icons.Rounded.Bookmark)
                                             }
                                         },
                                         onUpdateBookmark = { id, title, rawUrl, folderId ->
@@ -2341,11 +2440,12 @@ fun RufoxAppRoot(
                                                         if (it.id == id) it.copy(title = title, url = resolved, folderId = folderId) else it
                                                     }
                                                 }
+                                                showNotice("Закладка обновлена", tone = RufoxNoticeTone.OK, icon = Icons.Rounded.Bookmark)
                                             }
                                         },
-                                        onAddFolder = { name, parentId ->
+                                        onAddFolder = { id, name, parentId ->
                                             scope.launch {
-                                                repository.addBookmarkFolderEntry(name, parentId)
+                                                repository.addBookmarkFolderEntry(name, parentId, id)
                                             }
                                         },
                                         onRenameFolder = { folderId, name ->
@@ -2366,27 +2466,26 @@ fun RufoxAppRoot(
                                         onMoveEntries = { folderIds, bookmarkIds, targetFolderId ->
                                             scope.launch {
                                                 repository.moveBookmarkEntries(folderIds, bookmarkIds, targetFolderId)
+                                                showNotice("Перемещено", tone = RufoxNoticeTone.OK)
                                             }
                                         },
                                         onDeleteEntries = { folderIds, bookmarkIds ->
                                             scope.launch {
                                                 repository.deleteBookmarkEntries(folderIds, bookmarkIds)
+                                                showNotice("Удалено", tone = RufoxNoticeTone.NEUTRAL)
                                             }
                                         },
+                                        onDeleteBookmarkQuick = { bm -> deleteBookmarkWithUndo(bm) },
                                         onExportBookmarksHtml = {
                                             exportBookmarksHtmlLauncher.launch("rufox-bookmarks.html")
                                         },
                                         onImportBookmarksHtml = {
                                             importBookmarksHtmlLauncher.launch(arrayOf("text/html", "application/xhtml+xml", "*/*"))
                                         },
-                                        onBack = {
-                                            bookmarksStatus = null
-                                            navigateBack()
-                                        }
+                                        onBack = { navigateBack() }
                                     )
                                     SettingsDestination.HISTORY -> HistoryScreen(
                                         history = stored.history,
-                                        statusMessage = historyStatus,
                                         listState = listState,
                                         hapticsEnabled = stored.settings.hapticsEnabled,
                                         onOpenUrl = { url ->
@@ -2405,26 +2504,33 @@ fun RufoxAppRoot(
                                             }
                                         },
                                         onOpenUrls = { urls, isPriv -> openUrlsBatch(urls, isPriv) },
-                                        onCopyUrl = { url ->
-                                            copyToClipboard(url)
-                                            historyStatus = "Ссылка скопирована"
-                                        },
+                                        onCopyUrl = { url -> copyToClipboard(url) },
                                         onShareUrl = { url -> shareText(url) },
                                         onBookmarkItem = { title, url ->
-                                            scope.launch { repository.addBookmarkEntry(title, url, null) }
-                                            historyStatus = "Добавлено в закладки"
+                                            scope.launch {
+                                                val created = repository.addBookmarkEntry(title, url, null)
+                                                showNotice(
+                                                    message = "Добавлено в закладки",
+                                                    tone = RufoxNoticeTone.OK,
+                                                    icon = Icons.Rounded.Bookmark,
+                                                    actionLabel = "Изменить",
+                                                    durationMillis = 4200L
+                                                ) {
+                                                    editingBrowserBookmark = created
+                                                }
+                                            }
                                         },
                                         onDeleteItems = { keys ->
                                             scope.launch { repository.removeHistoryEntries(keys) }
                                         },
                                         onClearHistoryRange = { range ->
                                             val cutoff = range.cutoffMillis(System.currentTimeMillis())
-                                            scope.launch { repository.clearHistorySince(cutoff) }
+                                            scope.launch {
+                                                repository.clearHistorySince(cutoff)
+                                                showNotice("История очищена", tone = RufoxNoticeTone.OK)
+                                            }
                                         },
-                                        onBack = {
-                                            historyStatus = null
-                                            navigateBack()
-                                        }
+                                        onBack = { navigateBack() }
                                     )
                                 }
                             }
@@ -2694,43 +2800,47 @@ fun RufoxAppRoot(
             onShareUrl = { shareText(it) },
             onToggleBookmark = {
                 val tab = activeTab ?: return@RufoxMenuBottomSheet
-                scope.launch {
-                    val existed = stored.bookmarks.any { it.url == tab.url }
-                    repository.updateBookmarks { list ->
-                        if (list.any { it.url == tab.url }) {
-                            list.filterNot { it.url == tab.url }
-                        } else {
-                            listOf(
-                                RufoxBookmark(
-                                    id = UUID.randomUUID().toString(),
-                                    title = tab.title,
-                                    url = tab.url,
-                                    createdAt = System.currentTimeMillis()
-                                )
-                            ) + list
+                val existing = stored.bookmarks.firstOrNull { it.url == tab.url }
+                if (existing != null) {
+                    deleteBookmarkWithUndo(existing)
+                } else {
+                    scope.launch {
+                        val created = repository.addBookmarkEntry(tab.title, tab.url, null)
+                        if (stored.settings.syncHomeWithBookmarks) {
+                            repository.updateHome(
+                                transformFolders = { it },
+                                transformShortcuts = { list ->
+                                    if (list.none { it.url == tab.url }) {
+                                        val color = RufoxDefaults.groupPalette[list.size % RufoxDefaults.groupPalette.size]
+                                        list + HomeShortcut(
+                                            id = UUID.randomUUID().toString(),
+                                            title = tab.title,
+                                            url = tab.url,
+                                            badgeText = tab.title.trim().take(2).uppercase(),
+                                            colorArgb = color
+                                        )
+                                    } else {
+                                        list
+                                    }
+                                }
+                            )
+                        }
+                        showNotice(
+                            message = "Добавлено в закладки",
+                            tone = RufoxNoticeTone.OK,
+                            icon = Icons.Rounded.Bookmark,
+                            actionLabel = "Изменить",
+                            durationMillis = 4200L
+                        ) {
+                            editingBrowserBookmark = created
                         }
                     }
-                    if (stored.settings.syncHomeWithBookmarks) {
-                        repository.updateHome(
-                            transformFolders = { it },
-                            transformShortcuts = { list ->
-                                if (existed) {
-                                    list.filterNot { it.url == tab.url }
-                                } else if (list.none { it.url == tab.url }) {
-                                    val color = RufoxDefaults.groupPalette[list.size % RufoxDefaults.groupPalette.size]
-                                    list + HomeShortcut(
-                                        id = UUID.randomUUID().toString(),
-                                        title = tab.title,
-                                        url = tab.url,
-                                        badgeText = tab.title.trim().take(2).uppercase(),
-                                        colorArgb = color
-                                    )
-                                } else {
-                                    list
-                                }
-                            }
-                        )
-                    }
+                }
+            },
+            onEditBookmark = {
+                val tabUrl = activeTab?.url
+                if (!tabUrl.isNullOrBlank()) {
+                    editingBrowserBookmark = stored.bookmarks.firstOrNull { it.url == tabUrl }
                 }
             },
             onToggleDesktopTab = { tabController.toggleDesktopModeForActiveTab() },
@@ -2902,7 +3012,7 @@ fun RufoxAppRoot(
                         body = null
                     )
                 },
-                onCopyText = { copyToClipboard(it) },
+                onCopyText = { copyToClipboard(it, "Текст скопирован") },
                 onCopyUrl = { copyToClipboard(it) },
                 onShareUrl = { shareText(it) }
             )
@@ -3287,7 +3397,7 @@ fun RufoxAppRoot(
                                     lockedCookieEnvelope = null
                                     lockedCookieWrongPassword = false
                                     if (cookies.isEmpty()) {
-                                        cookieStatus = "В файле не найдено cookie"
+                                        showNotice("В файле не найдено cookie", tone = RufoxNoticeTone.WARN)
                                     } else {
                                         pendingCookieImportList = cookies
                                     }
@@ -3296,7 +3406,7 @@ fun RufoxAppRoot(
                                         lockedCookieWrongPassword = true
                                     } else {
                                         lockedCookieEnvelope = null
-                                        cookieStatus = "Файл повреждён или не поддерживается"
+                                        showNotice("Файл повреждён или не поддерживается", tone = RufoxNoticeTone.ERROR, durationMillis = 4200L)
                                     }
                                 }
                             }
@@ -3330,7 +3440,7 @@ fun RufoxAppRoot(
                         val listCopy = incomingCookies
                         pendingCookieImportList = null
                         RufoxCookieBridge.setCookies(runtime, listCopy) { written ->
-                            cookieStatus = "Импортировано cookie: $written из ${listCopy.size}"
+                            showNotice("Импортировано cookie: $written из ${listCopy.size}", tone = RufoxNoticeTone.OK)
                             refreshCookies()
                         }
                     }
@@ -3425,7 +3535,7 @@ fun RufoxAppRoot(
                                 )
                                 needsImportPassword = false
                                 pendingRawImportJson = null
-                                backupStatus = null
+                                dismissNotice()
                             }.onFailure {
                                 passErr = "Неверный пароль или повреждённый файл"
                             }
@@ -3499,7 +3609,7 @@ fun RufoxAppRoot(
                     startSnippetTranslation(activeSnippet.originalText, providerOverride = activeSnippet.provider)
                 },
                 onCopyResult = { translated ->
-                    copyToClipboard(translated)
+                    copyToClipboard(translated, "Перевод скопирован")
                 },
                 onDismiss = { snippetTranslation = null }
             )
@@ -3617,17 +3727,71 @@ fun RufoxAppRoot(
             onDismiss = { tabButtonMenuCanClose = null }
         )
 
+        RufoxBookmarkEditorOverlay(
+            visible = editingBrowserBookmark != null && !isInPipMode,
+            editingBookmark = editingBrowserBookmark,
+            folders = stored.bookmarkFolders,
+            bookmarks = stored.bookmarks,
+            hapticsEnabled = stored.settings.hapticsEnabled,
+            onSave = { id, title, rawUrl, folderId ->
+                val resolved = RufoxUrlResolver.resolveInput(rawUrl, activeEngine)
+                val oldUrl = editingBrowserBookmark?.url
+                if (id != null) {
+                    scope.launch {
+                        repository.updateBookmarks { list ->
+                            list.map {
+                                if (it.id == id) it.copy(title = title, url = resolved, folderId = folderId) else it
+                            }
+                        }
+                        if (stored.settings.syncHomeWithBookmarks && oldUrl != null) {
+                            repository.updateHome(
+                                transformFolders = { it },
+                                transformShortcuts = { list ->
+                                    list.map { sc ->
+                                        if (sc.url == oldUrl) {
+                                            sc.copy(
+                                                title = title,
+                                                url = resolved,
+                                                badgeText = title.trim().take(2).uppercase()
+                                            )
+                                        } else {
+                                            sc
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                        showNotice(
+                            message = "Закладка обновлена",
+                            tone = RufoxNoticeTone.OK,
+                            icon = Icons.Rounded.Bookmark,
+                            durationMillis = 2600L
+                        )
+                    }
+                }
+            },
+            onDelete = { bm -> deleteBookmarkWithUndo(bm) },
+            onCreateFolder = { id, name, parentId ->
+                scope.launch { repository.addBookmarkFolderEntry(name, parentId, id) }
+            },
+            onDismiss = { editingBrowserBookmark = null }
+        )
+
         val hasUndoBlockingOverlay = engineState.isInFullscreen || activeExtensionPopup != null ||
             addressEditorOpen || findBarOpen || menuOpen || siteInfoOpen ||
             translateSheetOpen || snippetTranslation != null || historySheetForward != null ||
             addressMenuFromBrowser != null || tabButtonMenuCanClose != null ||
-            contextMenuData != null || containerPickerUrl != null || pendingDownload != null
+            contextMenuData != null || containerPickerUrl != null || pendingDownload != null ||
+            editingBrowserBookmark != null
         val showUndoClosedBanner = engineState.lastUndoAction != null &&
             !engineState.isInFullscreen &&
             !isInPipMode &&
             currentRoute !is AppRoute.Settings &&
             !hasUndoBlockingOverlay
-        val undoBannerBottomPadding = when {
+        val showFloatingNotice = floatingNotice != null && !engineState.isInFullscreen && !isInPipMode
+        val floatingBottomPadding = when {
+            editingBrowserBookmark != null -> 76.dp
+            currentRoute is AppRoute.Settings -> 78.dp
             activeGroupMenuOpen -> 22.dp
             currentRoute == AppRoute.Tabs -> 148.dp
             currentRoute == AppRoute.Home -> 80.dp
@@ -3635,19 +3799,29 @@ fun RufoxAppRoot(
             else -> 80.dp
         }
         Box(modifier = Modifier.fillMaxSize()) {
-            RufoxUndoClosedTabBanner(
-                action = if (showUndoClosedBanner) engineState.lastUndoAction else null,
-                hapticsEnabled = stored.settings.hapticsEnabled,
-                timeoutMillis = 3500,
-                onUndo = {
-                    tabController.undoLastAction(select = currentRoute == AppRoute.Browser)
-                },
-                onDismiss = { tabController.dismissLastUndoAction() },
+            Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(start = 16.dp, end = 16.dp, bottom = undoBannerBottomPadding)
-            )
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                    .padding(start = 16.dp, end = 16.dp, bottom = floatingBottomPadding),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                RufoxUndoClosedTabBanner(
+                    action = if (showUndoClosedBanner) engineState.lastUndoAction else null,
+                    hapticsEnabled = stored.settings.hapticsEnabled,
+                    timeoutMillis = 3500,
+                    onUndo = {
+                        tabController.undoLastAction(select = currentRoute == AppRoute.Browser)
+                    },
+                    onDismiss = { tabController.dismissLastUndoAction() }
+                )
+                RufoxFloatingNoticeBanner(
+                    notice = if (showFloatingNotice) floatingNotice else null,
+                    hapticsEnabled = stored.settings.hapticsEnabled,
+                    onDismiss = { dismissNotice() }
+                )
+            }
         }
 
         if (!pendingExternalUrl.isNullOrBlank() && stored.settings.askExternalLinkMode) {
