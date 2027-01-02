@@ -55,8 +55,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.automirrored.rounded.VolumeOff
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Check
@@ -67,7 +65,6 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Share
@@ -1910,18 +1907,15 @@ fun RufoxAppRoot(
                                         tabController.closeTabs(ids)
                                     },
                                     onCloseAllTabsOnPage = { page ->
-                                        val unpinned = engineState.tabs.filter { t ->
-                                            !t.isPinned && when (page) {
+                                        val matching = engineState.tabs.filter { t ->
+                                            when (page) {
                                                 TabsPage.NORMAL -> !t.isPrivate && t.contextId == null
                                                 TabsPage.INCOGNITO -> t.isPrivate
                                                 TabsPage.CONTAINERS -> !t.isPrivate && t.contextId != null
                                             }
                                         }
-                                        unpinned.forEach { RufoxTabThumbnailCache.remove(it.id) }
-                                        val closedAny = tabController.closeAllTabsOnPage(page)
-                                        if (!closedAny) {
-                                            showNotice("Закреплённые вкладки не закрываются массово", tone = RufoxNoticeTone.NEUTRAL, icon = Icons.Rounded.PushPin)
-                                        }
+                                        matching.forEach { RufoxTabThumbnailCache.remove(it.id) }
+                                        tabController.closeAllTabsOnPage(page)
                                     },
                                     onCreateTab = { isPriv, ctxId ->
                                         pendingHomeGroupId = null
@@ -1958,24 +1952,6 @@ fun RufoxAppRoot(
                                         navigate(AppRoute.Browser)
                                     },
                                     onClearRecentlyClosedTabs = { tabController.clearRecentlyClosedTabs() },
-                                    onTogglePinTab = { tid ->
-                                        val pinned = tabController.togglePinTab(tid)
-                                        showNotice(
-                                            message = if (pinned) "Вкладка закреплена" else "Вкладка откреплена",
-                                            tone = RufoxNoticeTone.OK,
-                                            icon = Icons.Rounded.PushPin,
-                                            durationMillis = 2200L
-                                        )
-                                    },
-                                    onToggleTabMute = { tid ->
-                                        val muted = tabController.toggleTabAudioMute(tid)
-                                        showNotice(
-                                            message = if (muted) "Звук вкладки выключен" else "Звук вкладки включён",
-                                            tone = RufoxNoticeTone.NEUTRAL,
-                                            icon = if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                                            durationMillis = 2000L
-                                        )
-                                    },
                                     onCopyTabUrl = { copyToClipboard(it) },
                                     onShareTabUrl = { shareText(it) }
                                 )
@@ -2708,9 +2684,6 @@ fun RufoxAppRoot(
                 onSelectTab = { tid ->
                     activeGroupMenuOpen = false
                     tabController.selectTab(tid)
-                },
-                onToggleTabMute = { tid ->
-                    tabController.toggleTabAudioMute(tid)
                 },
                 onCloseTab = { tid ->
                     RufoxTabThumbnailCache.remove(tid)

@@ -169,7 +169,6 @@ class RufoxTabController(
     val activeScrollY: StateFlow<Int> = _activeScrollY.asStateFlow()
     private var restored = false
     private var activeMediaSession: MediaSession? = null
-    private val tabMediaSessions = HashMap<String, MediaSession>()
     private var currentMediaState: MediaPlaybackState = MediaPlaybackState()
     @Volatile
     private var currentMediaArtwork: Bitmap? = null
@@ -507,7 +506,7 @@ class RufoxTabController(
         if (saved.tabs.isEmpty() || _state.value.tabs.isNotEmpty()) return
         val safeTabs = saved.tabs
             .filter { it.url != "about:blank" && RufoxUrlResolver.isSafeNavigableUrl(it.url) }
-            .map { it.copy(isPlayingMedia = false, isAudioMuted = false, isLoading = false, progress = 0) }
+            .map { it.copy(isLoading = false, progress = 0) }
         if (safeTabs.isEmpty()) return
         val prunedGroups = TabPartitionLogic.pruneEmptyGroups(safeTabs, saved.groups)
         val activeId = saved.activeTabId?.takeIf { id -> safeTabs.any { it.id == id } } ?: safeTabs.lastOrNull()?.id
@@ -1073,7 +1072,6 @@ class RufoxTabController(
             session.mediaSessionDelegate = null
             runCatching { session.close() }
         }
-        tabMediaSessions.remove(tabId)
         committedUrls.remove(tabId)
         recentActiveTabIds.remove(tabId)
         paintCurtainRunnables.remove(tabId)?.let { mainHandler.removeCallbacks(it) }
@@ -1081,52 +1079,6 @@ class RufoxTabController(
             pipKeepActiveTabId = null
         }
         RufoxWebExtensionManager.detachSession(tabId)
-    }
-
-    fun togglePinTab(tabId: String): Boolean {
-        var nextPinned = false
-        var changed = false
-        _state.update { cur ->
-            val target = cur.tabs.firstOrNull { it.id == tabId } ?: return@update cur
-            nextPinned = !target.isPinned
-            changed = true
-            val updatedTab = target.copy(
-                isPinned = nextPinned,
-                groupId = if (nextPinned) null else target.groupId
-            )
-            val withoutTarget = cur.tabs.filterNot { it.id == tabId }
-            val nextTabs = if (nextPinned) {
-                val lastPinnedIdx = withoutTarget.indexOfLast {
-                    it.isPinned && it.isPrivate == target.isPrivate && it.contextId == target.contextId
-                }
-                val list = ArrayList<RufoxTab>(cur.tabs.size)
-                list.addAll(withoutTarget)
-                if (lastPinnedIdx >= 0) list.add(lastPinnedIdx + 1, updatedTab) else list.add(0, updatedTab)
-                list
-            } else {
-                val lastPinnedIdx = withoutTarget.indexOfLast {
-                    it.isPinned && it.isPrivate == target.isPrivate && it.contextId == target.contextId
-                }
-                val list = ArrayList<RufoxTab>(cur.tabs.size)
-                list.addAll(withoutTarget)
-                list.add((lastPinnedIdx + 1).coerceAtMost(list.size), updatedTab)
-                list
-            }
-            cur.copy(
-                tabs = nextTabs,
-                groups = TabPartitionLogic.pruneEmptyGroups(nextTabs, cur.groups)
-            )
-        }
-        if (changed) persistCurrent()
-        return nextPinned
-    }
-
-    fun toggleTabAudioMute(tabId: String): Boolean {
-        val tab = _state.value.tabs.firstOrNull { it.id == tabId } ?: return false
-        val nextMuted = !tab.isAudioMuted
-        runCatching { tabMediaSessions[tabId]?.muteAudio(nextMuted) }
-        updateTab(tabId) { it.copy(isAudioMuted = nextMuted) }
-        return nextMuted
     }
 
     fun reloadActiveTab() {
@@ -1544,7 +1496,7 @@ class RufoxTabController(
     fun closeAllTabsOnPage(page: TabsPage): Boolean {
         val cur = _state.value
         val matching = cur.tabs.filter { tab ->
-            !tab.isPinned && when (page) {
+            when (page) {
                 TabsPage.NORMAL -> !tab.isPrivate && tab.contextId == null
                 TabsPage.INCOGNITO -> tab.isPrivate
                 TabsPage.CONTAINERS -> !tab.isPrivate && tab.contextId != null
@@ -2475,7 +2427,6 @@ class RufoxTabController(
         session.mediaSessionDelegate = object : MediaSession.Delegate {
             override fun onActivated(session: GeckoSession, mediaSession: MediaSession) {
                 if (sessions[tabId] !== session) return
-                tabMediaSessions[tabId] = mediaSession
                 val switchedTab = currentMediaState.tabId != tabId
                 activeMediaSession = mediaSession
                 if (switchedTab) {
@@ -2483,10 +2434,6 @@ class RufoxTabController(
                     currentMediaArtwork = null
                 }
                 val currentTab = _state.value.tabs.firstOrNull { it.id == tabId }
-                if (currentTab?.isAudioMuted == true) {
-                    runCatching { mediaSession.muteAudio(true) }
-                }
-                updateTab(tabId) { it.copy(isPlayingMedia = true) }
                 val tabTitle = currentTab?.title ?: "Медиа"
                 val host = currentTab?.let { RufoxUrlResolver.extractHost(it.url) }.orEmpty()
                 currentMediaState = MediaPlaybackState(
@@ -2501,10 +2448,6 @@ class RufoxTabController(
 
             override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) {
                 if (sessions[tabId] !== session) return
-                if (tabMediaSessions[tabId] === mediaSession) {
-                    tabMediaSessions.remove(tabId)
-                }
-                updateTab(tabId) { it.copy(isPlayingMedia = false) }
                 if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
                     clearActiveMediaState()
                 }
@@ -2595,20 +2538,13 @@ class RufoxTabController(
 
             override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
                 if (sessions[tabId] !== session) return
-                tabMediaSessions[tabId] = mediaSession
                 activeMediaSession = mediaSession
-                val currentTab = _state.value.tabs.firstOrNull { it.id == tabId }
-                if (currentTab?.isAudioMuted == true) {
-                    runCatching { mediaSession.muteAudio(true) }
-                }
-                updateTab(tabId) { it.copy(isPlayingMedia = true) }
                 currentMediaState = currentMediaState.copy(tabId = tabId, isPlaying = true, isActive = true)
                 onMediaPlaybackChanged(currentMediaState)
             }
 
             override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
                 if (sessions[tabId] !== session) return
-                updateTab(tabId) { it.copy(isPlayingMedia = false) }
                 if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
                     currentMediaState = currentMediaState.copy(isPlaying = false, isActive = true)
                     onMediaPlaybackChanged(currentMediaState)
@@ -2617,7 +2553,6 @@ class RufoxTabController(
 
             override fun onStop(session: GeckoSession, mediaSession: MediaSession) {
                 if (sessions[tabId] !== session) return
-                updateTab(tabId) { it.copy(isPlayingMedia = false) }
                 if (activeMediaSession === mediaSession || currentMediaState.tabId == tabId) {
                     clearActiveMediaState()
                 }

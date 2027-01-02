@@ -608,13 +608,12 @@ object TabPartitionLogic {
             .toSet()
         val emittedGroups = HashSet<String>()
         val result = ArrayList<RufoxTab>(partition.size)
-        partition.filter { it.isPinned }.forEach { result.add(it) }
-        partition.filterNot { it.isPinned }.forEach { tab ->
+        partition.forEach { tab ->
             val gid = tab.groupId
             if (gid != null && gid in knownGroupIds) {
                 if (emittedGroups.add(gid)) {
                     partition.forEach { member ->
-                        if (!member.isPinned && member.groupId == gid) {
+                        if (member.groupId == gid) {
                             result.add(member)
                         }
                     }

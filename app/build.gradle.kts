@@ -15,8 +15,8 @@ android {
         applicationId = "org.rufox.next"
         minSdk = 29
         targetSdk = 36
-        versionCode = 44
-        versionName = "0.9.33"
+        versionCode = 45
+        versionName = "0.9.34"
 
         ndk {
             abiFilters += "arm64-v8a"

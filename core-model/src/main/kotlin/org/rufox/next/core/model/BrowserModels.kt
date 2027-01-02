@@ -280,14 +280,11 @@ data class RufoxTab(
     val contextId: String? = null,
     val groupId: String? = null,
     val isDesktopMode: Boolean = false,
-    val isPinned: Boolean = false,
     val isLoading: Boolean = false,
     val progress: Int = 0,
     val canGoBack: Boolean = false,
     val canGoForward: Boolean = false,
     val isSecure: Boolean = true,
-    val isPlayingMedia: Boolean = false,
-    val isAudioMuted: Boolean = false,
     val createdAt: Long = 0L
 )
 

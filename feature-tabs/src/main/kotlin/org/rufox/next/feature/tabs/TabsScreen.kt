@@ -30,7 +30,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.drag
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -58,13 +57,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -72,8 +69,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.VolumeOff
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckBox
@@ -84,7 +79,6 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.FolderOff
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Undo
@@ -244,8 +238,6 @@ fun TabsScreen(
     onDeleteGroup: (String) -> Unit,
     onRestoreRecentlyClosedTab: (ClosedTabSnapshot) -> Unit = {},
     onClearRecentlyClosedTabs: () -> Unit = {},
-    onTogglePinTab: (String) -> Unit = {},
-    onToggleTabMute: (String) -> Unit = {},
     onCopyTabUrl: (String) -> Unit = {},
     onShareTabUrl: (String) -> Unit = {}
 ) {
@@ -408,7 +400,6 @@ fun TabsScreen(
                     onSelectTab = onSelectTab,
                     onOpenTabMenu = { managingTab = it },
                     onCloseTab = onCloseTab,
-                    onToggleTabMute = onToggleTabMute,
                     onOpenGroupFolder = { grp -> openedGroupId = grp.id },
                     onOpenGroupMenu = { grp -> menuGroup = grp },
                     onDeleteGroup = onDeleteGroup,
@@ -832,48 +823,26 @@ fun TabsScreen(
                         .height(0.8.dp)
                         .background(glass.seamColor)
                 )
-                if (shownManagingTab.isPlayingMedia || shownManagingTab.isAudioMuted) {
+                if (shownManagingTab.groupId == null) {
                     RufoxFloatingMenuRow(
-                        title = if (shownManagingTab.isAudioMuted) "Включить звук" else "Выключить звук",
-                        icon = if (shownManagingTab.isAudioMuted) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                        title = "Создать новую группу",
+                        icon = Icons.Rounded.CreateNewFolder,
                         hapticsEnabled = hapticsEnabled,
                         onClick = {
                             managingTab = null
-                            onToggleTabMute(shownManagingTab.id)
+                            onCreateGroupForTab(shownManagingTab.id)
                         }
                     )
-                }
-                RufoxFloatingMenuRow(
-                    title = if (shownManagingTab.isPinned) "Открепить вкладку" else "Закрепить вкладку",
-                    icon = Icons.Rounded.PushPin,
-                    hapticsEnabled = hapticsEnabled,
-                    onClick = {
-                        managingTab = null
-                        onTogglePinTab(shownManagingTab.id)
-                    }
-                )
-                if (!shownManagingTab.isPinned) {
-                    if (shownManagingTab.groupId == null) {
-                        RufoxFloatingMenuRow(
-                            title = "Создать новую группу",
-                            icon = Icons.Rounded.CreateNewFolder,
-                            hapticsEnabled = hapticsEnabled,
-                            onClick = {
-                                managingTab = null
-                                onCreateGroupForTab(shownManagingTab.id)
-                            }
-                        )
-                    } else {
-                        RufoxFloatingMenuRow(
-                            title = "Убрать из группы",
-                            icon = Icons.Rounded.FolderOff,
-                            hapticsEnabled = hapticsEnabled,
-                            onClick = {
-                                managingTab = null
-                                onMoveTabToGroup(shownManagingTab.id, null)
-                            }
-                        )
-                    }
+                } else {
+                    RufoxFloatingMenuRow(
+                        title = "Убрать из группы",
+                        icon = Icons.Rounded.FolderOff,
+                        hapticsEnabled = hapticsEnabled,
+                        onClick = {
+                            managingTab = null
+                            onMoveTabToGroup(shownManagingTab.id, null)
+                        }
+                    )
                 }
                 RufoxFloatingMenuRow(
                     title = "Копировать ссылку",
@@ -1054,7 +1023,6 @@ fun RufoxTabGroupDialog(
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
     onCloseTabs: (Set<String>) -> Unit = { ids -> ids.forEach(onCloseTab) },
-    onToggleTabMute: (String) -> Unit = {},
     onAddTabInGroup: (groupId: String) -> Unit,
     onReorderTab: (draggedTabId: String, targetTabId: String, insertAfter: Boolean) -> Unit,
     onRemoveTabFromGroup: (tabId: String) -> Unit,
@@ -1587,7 +1555,6 @@ fun RufoxTabGroupDialog(
                                                 onSelectTab(tab.id)
                                             }
                                         },
-                                        onToggleMute = { onToggleTabMute(tab.id) },
                                         onClose = { onCloseTab(tab.id) }
                                     )
                                     if (isHoverTarget) {
@@ -1828,7 +1795,6 @@ private fun ChromeTabsGrid(
     onSelectTab: (String) -> Unit,
     onOpenTabMenu: (RufoxTab) -> Unit,
     onCloseTab: (String) -> Unit,
-    onToggleTabMute: (String) -> Unit,
     onOpenGroupFolder: (RufoxTabGroup) -> Unit,
     onOpenGroupMenu: (RufoxTabGroup) -> Unit,
     onDeleteGroup: (String) -> Unit,
@@ -1846,14 +1812,12 @@ private fun ChromeTabsGrid(
     val dockReserveDp = if (hasUndoBanner) 216.dp else 156.dp
     val dockReservePx = with(density) { (navBottomDp + dockReserveDp).roundToPx() }
 
-    val pinnedTabs = remember(pageTabs) { pageTabs.filter { it.isPinned } }
     val gridItems = remember(pageTabs, pageGroups) {
-        val unpinned = pageTabs.filterNot { it.isPinned }
-        val groupedById = unpinned.filter { it.groupId != null }.groupBy { it.groupId }
+        val groupedById = pageTabs.filter { it.groupId != null }.groupBy { it.groupId }
         val groupsById = pageGroups.associateBy { it.id }
         val emittedGroups = HashSet<String>()
         buildList<ChromeGridItem> {
-            unpinned.forEach { tab ->
+            pageTabs.forEach { tab ->
                 val gid = tab.groupId
                 val grp = if (gid != null) groupsById[gid] else null
                 if (gid != null && grp != null) {
@@ -1922,7 +1886,7 @@ private fun ChromeTabsGrid(
     val draggedGroupItem = draggingGroupId?.let { gid -> visibleGroupItems.firstOrNull { it.group.id == gid } }
 
     Box(modifier = modifier) {
-        if (gridItems.isEmpty() && pinnedTabs.isEmpty()) {
+        if (gridItems.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1949,94 +1913,6 @@ private fun ChromeTabsGrid(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (pinnedTabs.isNotEmpty()) {
-                    item(key = "pinned_tabs_strip", span = { GridItemSpan(maxLineSpan) }) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(bottom = 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            pinnedTabs.forEach { pTab ->
-                                val isPinnedActive = pTab.id == activeTabId
-                                val pHost = remember(pTab.url) {
-                                    RufoxUrlResolver.extractHost(pTab.url).removePrefix("www.").ifBlank { pTab.url }
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .height(40.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (isPinnedActive) MaterialTheme.colorScheme.primaryContainer
-                                            else MaterialTheme.colorScheme.surfaceContainerHigh
-                                        )
-                                        .then(
-                                            if (isPinnedActive) Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
-                                            else Modifier
-                                        )
-                                        .combinedClickable(
-                                            onClick = {
-                                                RufoxHaptics.tap(view, hapticsEnabled)
-                                                onSelectTab(pTab.id)
-                                            },
-                                            onLongClick = {
-                                                RufoxHaptics.longPress(view, hapticsEnabled)
-                                                onOpenTabMenu(pTab)
-                                            }
-                                        )
-                                        .padding(start = 8.dp, end = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    RufoxFaviconIcon(
-                                        url = pTab.url,
-                                        fallbackText = pHost.take(2),
-                                        fallbackColor = MaterialTheme.colorScheme.surfaceContainer,
-                                        size = 20.dp,
-                                        cornerRadius = 6.dp
-                                    )
-                                    Text(
-                                        text = pTab.title.ifBlank { pHost },
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                        color = if (isPinnedActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 108.dp)
-                                    )
-                                    if (pTab.isPlayingMedia || pTab.isAudioMuted) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(22.dp)
-                                                .clip(CircleShape)
-                                                .background(LocalRufoxColors.current.primarySoft)
-                                                .clickable {
-                                                    RufoxHaptics.tap(view, hapticsEnabled)
-                                                    onToggleTabMute(pTab.id)
-                                                },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = if (pTab.isAudioMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                                                contentDescription = if (pTab.isAudioMuted) "Включить звук" else "Выключить звук",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(13.dp)
-                                            )
-                                        }
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Rounded.PushPin,
-                                            contentDescription = "Закреплена",
-                                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.78f),
-                                            modifier = Modifier.size(13.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
                 items(gridItems, key = { it.key }) { item ->
                     when (item) {
                         is ChromeGridItem.GroupCard -> {
@@ -2574,7 +2450,6 @@ private fun ChromeTabsGrid(
                                         }
                                     },
                                     onLongClickMenu = { onOpenTabMenu(tab) },
-                                    onToggleMute = { onToggleTabMute(tab.id) },
                                     onClose = { onCloseTab(tab.id) }
                                 )
                                 if (isTabReorderHighlight) {
@@ -2726,14 +2601,6 @@ private fun ChromeGroupFolderCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                if (!selectionMode && tabs.any { it.isPlayingMedia }) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                        contentDescription = "Воспроизводится звук",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
                 if (selectionMode) {
                     Box(
                         modifier = Modifier
@@ -2874,7 +2741,6 @@ private fun ChromeTabCardSurface(
     hapticsEnabled: Boolean,
     onClick: () -> Unit,
     onLongClickMenu: (() -> Unit)? = null,
-    onToggleMute: (() -> Unit)? = null,
     onClose: () -> Unit
 ) {
     val view = LocalView.current
@@ -2955,29 +2821,6 @@ private fun ChromeTabCardSurface(
                     }
                 }
             } else {
-                if ((tab.isPlayingMedia || tab.isAudioMuted) && onToggleMute != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (tab.isAudioMuted) MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f)
-                                else LocalRufoxColors.current.primarySoft
-                            )
-                            .clickable {
-                                RufoxHaptics.tap(view, hapticsEnabled)
-                                onToggleMute()
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (tab.isAudioMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                            contentDescription = if (tab.isAudioMuted) "Включить звук" else "Выключить звук",
-                            tint = if (tab.isAudioMuted) headerFg.copy(alpha = 0.72f) else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-                }
                 Box(
                     modifier = Modifier
                         .size(26.dp)

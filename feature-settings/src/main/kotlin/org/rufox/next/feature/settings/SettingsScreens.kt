@@ -3007,7 +3007,7 @@ fun ExitClearScreen(
                 RufoxSegmentedGroup {
                     RufoxSwitchRow(
                         title = "Открытые вкладки",
-                        subtitle = "Закрыть все вкладки, включая закреплённые и Инкогнито",
+                        subtitle = "Закрыть все вкладки, включая Инкогнито",
                         checked = cfg.clearOpenTabs,
                         shape = RufoxShapes.segmented(0, 5),
                         hapticsEnabled = settings.hapticsEnabled,
