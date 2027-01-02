@@ -1231,7 +1231,7 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread {
                     if (finishApp) {
                         RufoxNotificationHub.updatePrivateTabsNotification(applicationContext, 0)
-                        RufoxMediaPlaybackService.shutdownService(applicationContext)
+                        RufoxMediaPlaybackService.sync(applicationContext, MediaPlaybackState())
                         finishAndRemoveTask()
                     } else {
                         pendingActivityNotice = "Выбранные данные очищены" to false
